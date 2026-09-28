@@ -80,7 +80,7 @@ internal static class PortfolioDigest
         int TotalNonDeterministicColumns,
         int GeneratablePackageCount,
         int PackagesWithGenerationGaps,
-        List<KeyCount> GenerationGapReasons,
+        List<KeyCount> GenerationGapCategories,
         List<KeyCount> GenerationGapKinds,
         List<PackageDigestRow> Packages);
 
@@ -149,8 +149,19 @@ internal static class PortfolioDigest
             TotalNonDeterministicColumns: nonDeterministic.Count,
             GeneratablePackageCount: inventory.Count(r => GapCountFor(r.PackageName, perPackageGenerationGaps) == 0),
             PackagesWithGenerationGaps: inventory.Count(r => GapCountFor(r.PackageName, perPackageGenerationGaps) > 0),
-            GenerationGapReasons: Tally(perPackageGenerationGaps.Values.SelectMany(gaps => gaps).Select(g => Shorten(g.Reason))),
-            // Portfolio-wide, not per-package, same footing as GenerationGapReasons above -- this is
+            // Phase 7.2 of the independent-review fix plan: this USED to tally `Shorten(g.Reason)`,
+            // but a gap's Reason is free-form prose written for a human reading THIS package's own
+            // report -- it routinely embeds the exact connection-manager/component/table name the
+            // gap is about (e.g. "Connection manager 'CM_ADO_SSISDemo' carries an encrypted
+            // sensitive value" -- the identifier survives Shorten's own " -- " cut intact), which
+            // violates this file's own allow-list rule at the top of the class. Tallied by GapKind
+            // instead (an already-safe, fixed Microsoft/tool vocabulary term -- see
+            // GenerationGapKinds below), plus one fixed, non-leaking category for every gap that
+            // has no GapKind at all (most Tier-3/advisory gaps): "Advisory" or "Unclassified
+            // (missing tool support)", both pointing the reader at generation-readiness.md rather
+            // than repeating any of the gap's own free text here.
+            GenerationGapCategories: Tally(perPackageGenerationGaps.Values.SelectMany(gaps => gaps).Select(GapCategory)),
+            // Portfolio-wide, not per-package, same footing as GenerationGapCategories above -- this is
             // the "which component type recurs" signal chunk 4 exists to surface: a GapKind showing
             // up across several packages is the case FOR promoting it out of the AI-fill workflow
             // (Tier 1/2, one package at a time) and into the deterministic emitter (Tier 3, built
@@ -192,6 +203,19 @@ internal static class PortfolioDigest
 
     private static int GapCountFor(string packageName, Dictionary<string, List<GenerationGap>> perPackageGenerationGaps) =>
         perPackageGenerationGaps.TryGetValue(packageName, out var gaps) ? gaps.Count(IsBlockingGap) : 0;
+
+    /// <summary>
+    /// The safe, fixed-vocabulary label for one generation gap -- never its own Reason text. A
+    /// classified gap (Script Task, Script Component column, Lookup join key, ...) uses its
+    /// GapKind verbatim, already a closed Microsoft/tool vocabulary term. An unclassified one
+    /// (most Tier-3 "not supported" gaps and every non-blocking advisory) gets one of two fixed
+    /// labels -- neither of which repeats anything from the gap's own free-form Reason, which is
+    /// where a connection-manager/component/table/path name would otherwise leak (see the
+    /// GenerationGapCategories field's own doc comment above).
+    /// </summary>
+    private static string GapCategory(GenerationGap gap) => gap.Kind != GapKind.Unclassified
+        ? gap.Kind.ToString()
+        : gap.IsBlocking ? "Unclassified (missing tool support -- see generation-readiness.md)" : "Advisory (see generation-readiness.md)";
 
     /// <summary>An unmapped Reason is tool-authored prose; only its first clause is kept, both to fit the digest and to avoid carrying along any element detail appended later in the sentence.</summary>
     private static string Shorten(string reason)
@@ -240,7 +264,7 @@ internal static class PortfolioDigest
         Section(sb, "OBSERVABLE EFFECT KINDS", d.EffectKinds, 0, 8);
         Section(sb, "EXPRESSION FUNCTIONS", d.ExpressionFunctions, 0, 12);
         Section(sb, "FINDINGS BY SEVERITY", d.FindingsBySeverity, 0, 5);
-        Section(sb, "GENERATION GAP REASONS (ssisx generate)", d.GenerationGapReasons, 0, 10);
+        Section(sb, "GENERATION GAP CATEGORIES (ssisx generate)", d.GenerationGapCategories, 0, 10);
         Section(sb, "GENERATION GAP KINDS (recurrence = promote to the emitter)", d.GenerationGapKinds, 0, 8);
 
         if (d.NonMicrosoftComponentTypes.Count > 0)
@@ -303,7 +327,7 @@ internal static class PortfolioDigest
             sb.AppendLine($"| {p.Pseudonym} | {p.Classification} | {p.Score} | {p.Tasks} | {p.Components} | {p.Scripts} | {p.Coverage} | {p.Findings} | {(p.GenerationGaps == 0 ? "0 (ready)" : p.GenerationGaps.ToString())} |");
         }
         sb.AppendLine();
-        AppendTable(sb, "Generation gap reasons (ssisx generate)", d.GenerationGapReasons);
+        AppendTable(sb, "Generation gap categories (ssisx generate)", d.GenerationGapCategories);
         AppendTable(sb, "Generation gap kinds (recurrence = promote to the emitter)", d.GenerationGapKinds);
         AppendTable(sb, "Findings by rule", d.FindingsByRule);
         AppendTable(sb, "Expression casts", d.ExpressionCasts);
