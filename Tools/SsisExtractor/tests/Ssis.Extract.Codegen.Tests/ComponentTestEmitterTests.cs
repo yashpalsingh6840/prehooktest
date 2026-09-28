@@ -137,12 +137,15 @@ public class ComponentTestEmitterTests
             "MyPackage.Tests", "MyPackage", "MyPackage.Sql", "MyRow",
             "OLECMD_SetFlag", "EXEC dbo.usp_SetFlag {0}", ["CustomerID"], columns);
 
+        var customerIdLiteral = TransformTestEmitter.RepresentativeLiteral("int", "CustomerID");
+        var notesLiteral = TransformTestEmitter.RepresentativeLiteral("string", "Notes");
+
         Assert.NotNull(file);
-        Assert.Contains("new MyRow { CustomerID = 7, Notes = \"Sample\" },", file!.Content);
+        Assert.Contains($"new MyRow {{ CustomerID = {customerIdLiteral}, Notes = {notesLiteral} }},", file!.Content);
         Assert.Contains("row => new object?[] { row.CustomerID }", file.Content);
         Assert.Contains("Assert.Equal(2, uow.ExecutedParameterizedSql.Count);", file.Content);
         Assert.Contains("Assert.Equal(\"EXEC dbo.usp_SetFlag {0}\", call.Sql);", file.Content);
-        Assert.Contains("Assert.Equal(new object?[] { 7 }, call.Parameters);", file.Content);
+        Assert.Contains($"Assert.Equal(new object?[] {{ {customerIdLiteral} }}, call.Parameters);", file.Content);
     }
 
     [Fact]
@@ -297,8 +300,11 @@ public class ComponentTestEmitterTests
         var file = ComponentTestEmitter.EmitMulticastTest(
             "MyPackage.Tests", "MyPackage", "MyPackage.Csv", "MyRow", "DFT_FixedWidthImport", columns, branches);
 
+        var customerIdLiteral = TransformTestEmitter.RepresentativeLiteral("string", "CustomerID");
+        var countryCodeLiteral = TransformTestEmitter.RepresentativeLiteral("string", "CountryCode");
+
         Assert.NotNull(file);
-        Assert.Contains("new MyRow { CustomerID = \"Sample\", CountryCode = \"Sample\" },", file!.Content);
+        Assert.Contains($"new MyRow {{ CustomerID = {customerIdLiteral}, CountryCode = {countryCodeLiteral} }},", file!.Content);
         Assert.Contains("new ConditionalSplitBranch<MyRow, CustomerFixedImport>(\"Multicast Output 1\", new CustomerFixedImportTransform(), new SqlBulkSink<CustomerFixedImport>(Options.Create(new BulkCopyOptions()), NullLogger<SqlBulkSink<CustomerFixedImport>>.Instance)),", file.Content);
         Assert.Contains("new FlatFileBulkSink<AuditTrail>(tempFile1, true, null,", file.Content);
         Assert.Contains("Assert.Single(uow.BulkInserts);", file.Content);

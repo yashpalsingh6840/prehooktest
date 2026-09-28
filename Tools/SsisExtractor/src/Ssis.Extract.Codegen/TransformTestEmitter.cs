@@ -214,8 +214,8 @@ public static class TransformTestEmitter
                         break;
                     }
 
-                    env[edge.FromColumnName] = RepresentativeOracleValue(ssisType);
-                    AssignRowLiteral(edge.FromColumnName, RepresentativeLiteral(clrType.ClrTypeName));
+                    env[edge.FromColumnName] = RepresentativeOracleValue(ssisType, edge.FromColumnName);
+                    AssignRowLiteral(edge.FromColumnName, RepresentativeLiteral(clrType.ClrTypeName, edge.FromColumnName));
                 }
 
                 if (unresolved || referencedNames.Any(n => !env.ContainsKey(n)))
@@ -300,7 +300,7 @@ public static class TransformTestEmitter
                     continue;
                 }
 
-                var literal = RepresentativeLiteral(clrType.ClrTypeName);
+                var literal = RepresentativeLiteral(clrType.ClrTypeName, column.PipelineColumnName);
                 AssignRowLiteral(column.PipelineColumnName, literal);
                 assertions.Add($"        Assert.Equal({literal}, result.{destId});");
             }
@@ -357,49 +357,96 @@ public static class TransformTestEmitter
 
     /// <summary>One representative literal per CLR type this pilot's row/entity properties can
     /// take -- deliberately the SAME small, fixed values <c>ssisx testgen</c>'s own NormalValue
-    /// uses (via <see cref="RepresentativeOracleValue"/>), so a human reading both a testgen file
-    /// and a starter test recognizes the same convention. <c>internal</c> (not <c>private</c>) so
-    /// <see cref="ComponentTestEmitter"/> can reuse the exact same values for a sink/source starter
-    /// test's own synthesized rows, rather than a second, independently-drifting literal set.</summary>
-    internal static string RepresentativeLiteral(string clrTypeName) => clrTypeName switch
+    /// uses (via <see cref="RepresentativeOracleValue"/>) when <paramref name="columnName"/> is
+    /// omitted, so a human reading both a testgen file and a starter test recognizes the same
+    /// convention. <c>internal</c> (not <c>private</c>) so <see cref="ComponentTestEmitter"/> can
+    /// reuse the exact same values for a sink/source starter test's own synthesized rows, rather
+    /// than a second, independently-drifting literal set.
+    ///
+    /// <para><b>Phase 6.1 (independent-review fix plan):</b> when <paramref name="columnName"/> is
+    /// supplied, the literal is derived deterministically from the column's OWN name instead of a
+    /// single shared constant -- a string becomes <c>"{Col}_1"</c>, a numeric type becomes
+    /// <c>1 + StableSeed(columnName)</c>. This is what lets a starter test built from these values
+    /// actually notice a swapped assignment (e.g. <c>FirstName</c>/<c>LastName</c> transposed in a
+    /// concatenation, or a CSV header mapped to the wrong property) -- with every column carrying
+    /// the SAME literal, two columns of the same CLR type were interchangeable and a swap between
+    /// them was invisible to every assertion built on top of this method. Omitting the column name
+    /// keeps the old, single-shared-value behaviour for a caller (e.g. a synthesized row that has no
+    /// real column identity, like a Multicast/OLE DB Command stub) that genuinely has none to key
+    /// off, or where two rows/columns being interchangeable is intentional (e.g.
+    /// <see cref="ComponentTestEmitter.EmitSqlSinkTest"/>'s two identical synthesized rows).</para>
+    /// </summary>
+    internal static string RepresentativeLiteral(string clrTypeName, string? columnName = null)
     {
-        "string" => "\"Sample\"",
-        "short" => "(short)7",
-        "int" => "7",
-        "long" => "7L",
-        "float" => "7.5f",
-        "double" => "7.5",
-        "decimal" => "7.5m",
-        "bool" => "true",
-        "DateOnly" => "new DateOnly(2020, 6, 15)",
-        "DateTime" => "new DateTime(2020, 6, 15, 12, 0, 0)",
-        // A varbinary/image-typed destination column, added 2026-09-17: real, evidenced (the
-        // real GitHub portfolio wwi-ssis' own DailyETLMain, unblocked by Phase 5's cross-database
-        // source fix -- this component-test path had simply never been reached with a byte[]
-        // column before, since every earlier flow reaching it either had no such column or was
-        // itself blocked by an unrelated gap first). Any literal 3-byte array is representative;
-        // this test only ever proves the sink writes it through, not any specific content.
-        "byte[]" => "new byte[] { 1, 2, 3 }",
-        _ => throw new NotSupportedException($"TransformTestEmitter has no representative literal for CLR type '{clrTypeName}' -- add one before relying on it for a starter test."),
-    };
+        var seed = columnName is null ? 7 : StableSeed(columnName);
+        return clrTypeName switch
+        {
+            "string" => columnName is null ? "\"Sample\"" : Literal($"{columnName}_1"),
+            "short" => $"(short){seed}",
+            "int" => $"{seed}",
+            "long" => $"{seed}L",
+            "float" => $"{seed}.5f",
+            "double" => $"{seed}.5",
+            "decimal" => $"{seed}.5m",
+            "bool" => "true",
+            "DateOnly" => $"new DateOnly(2020, 6, {1 + (seed % 28)})",
+            "DateTime" => $"new DateTime(2020, 6, {1 + (seed % 28)}, 12, 0, 0)",
+            // A varbinary/image-typed destination column, added 2026-09-17: real, evidenced (the
+            // real GitHub portfolio wwi-ssis' own DailyETLMain, unblocked by Phase 5's cross-database
+            // source fix -- this component-test path had simply never been reached with a byte[]
+            // column before, since every earlier flow reaching it either had no such column or was
+            // itself blocked by an unrelated gap first). Any literal 3-byte array is representative;
+            // this test only ever proves the sink writes it through, not any specific content.
+            "byte[]" => "new byte[] { 1, 2, 3 }",
+            _ => throw new NotSupportedException($"TransformTestEmitter has no representative literal for CLR type '{clrTypeName}' -- add one before relying on it for a starter test."),
+        };
+    }
+
+    /// <summary>A small, deterministic, positive integer derived from a column's own name --
+    /// stable across repeated generation runs (never <c>Random</c>/a GUID), so two columns with
+    /// different names get different numeric seeds and two runs of the SAME column get the SAME
+    /// seed. Deliberately a plain rolling sum, not a cryptographic hash -- this only needs to be
+    /// distinct enough to catch a swap between two named columns, not collision-proof.</summary>
+    private static int StableSeed(string columnName)
+    {
+        unchecked
+        {
+            var hash = 17;
+            foreach (var c in columnName) hash = hash * 31 + c;
+            // 1..97, never 0 (so every numeric literal stays non-zero and every DateOnly/DateTime
+            // day-of-month stays in 1..28, valid for every month).
+            return 1 + (Math.Abs(hash) % 97);
+        }
+    }
 
     /// <summary>The SsisValue-typed counterpart of <see cref="RepresentativeLiteral"/>, for
     /// feeding <see cref="Ssis.Runtime.Expressions.SsisExpression.Evaluate"/> the same
     /// representative input a referenced row property was assigned. <c>internal</c> (not
     /// <c>private</c>) so <see cref="RouterTestEmitter"/> can independently evaluate a Conditional
     /// Split case's own FriendlyExpression against the identical representative values, rather
-    /// than a second, independently-drifting set.</summary>
-    internal static SsisValue RepresentativeOracleValue(SsisType type) => type switch
+    /// than a second, independently-drifting set.
+    ///
+    /// <para>Phase 6.1: when <paramref name="columnName"/> is supplied, this uses the EXACT SAME
+    /// <see cref="StableSeed"/>-derived value <see cref="RepresentativeLiteral"/> emits as the row's
+    /// own C# literal for that column -- necessary, not cosmetic: this value feeds the oracle
+    /// evaluator to compute an EXPECTED result, and that expectation must describe the SAME input
+    /// the generated row literal actually holds, or a distinct-per-column literal would make every
+    /// existing oracle-checked assertion wrong instead of stronger.</para></summary>
+    internal static SsisValue RepresentativeOracleValue(SsisType type, string? columnName = null)
     {
-        SsisType.WStr or SsisType.Str => SsisValue.OfString("Sample", type),
-        SsisType.I2 or SsisType.I4 or SsisType.I8 => SsisValue.OfInt(7, type),
-        SsisType.R4 => SsisValue.OfFloat(7.5f),
-        SsisType.R8 => SsisValue.OfDouble(7.5),
-        SsisType.Numeric => SsisValue.OfDecimal(7.5m),
-        SsisType.Bool => SsisValue.OfBool(true),
-        SsisType.DbTimeStamp or SsisType.DbDate => SsisValue.OfDate(new DateTime(2020, 6, 15, 12, 0, 0), type),
-        _ => throw new ArgumentOutOfRangeException(nameof(type)),
-    };
+        var seed = columnName is null ? 7 : StableSeed(columnName);
+        return type switch
+        {
+            SsisType.WStr or SsisType.Str => SsisValue.OfString(columnName is null ? "Sample" : $"{columnName}_1", type),
+            SsisType.I2 or SsisType.I4 or SsisType.I8 => SsisValue.OfInt(seed, type),
+            SsisType.R4 => SsisValue.OfFloat(seed + 0.5f),
+            SsisType.R8 => SsisValue.OfDouble(seed + 0.5),
+            SsisType.Numeric => SsisValue.OfDecimal(seed + 0.5m),
+            SsisType.Bool => SsisValue.OfBool(true),
+            SsisType.DbTimeStamp or SsisType.DbDate => SsisValue.OfDate(new DateTime(2020, 6, 1 + (seed % 28), 12, 0, 0), type),
+            _ => throw new ArgumentOutOfRangeException(nameof(type)),
+        };
+    }
 
     /// <summary>A representative raw string value and its C# expected-value literal for one Data
     /// Conversion target type -- one per type <see cref="TransformEmitter.WrapDataConversion"/>

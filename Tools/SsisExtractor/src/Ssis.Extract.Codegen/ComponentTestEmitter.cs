@@ -622,7 +622,7 @@ public static class ComponentTestEmitter
         foreach (var column in sourceColumns)
         {
             if (column.Type is not { } clrType) continue;
-            literalsByName[column.PipelineColumnName] = TransformTestEmitter.RepresentativeLiteral(clrType.ClrTypeName);
+            literalsByName[column.PipelineColumnName] = TransformTestEmitter.RepresentativeLiteral(clrType.ClrTypeName, column.PipelineColumnName);
         }
 
         if (parameterColumnNames.Count == 0) return null;
@@ -857,7 +857,7 @@ public static class ComponentTestEmitter
         foreach (var column in sourceColumns)
         {
             if (column.Type is not { } clrType) continue;
-            literalsByName[column.PipelineColumnName] = TransformTestEmitter.RepresentativeLiteral(clrType.ClrTypeName);
+            literalsByName[column.PipelineColumnName] = TransformTestEmitter.RepresentativeLiteral(clrType.ClrTypeName, column.PipelineColumnName);
         }
         if (literalsByName.Count == 0) return null;
 

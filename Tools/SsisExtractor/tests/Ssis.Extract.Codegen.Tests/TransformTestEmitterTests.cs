@@ -60,8 +60,11 @@ public class TransformTestEmitterTests
         var file = Assert.Single(result.Files);
         Assert.Equal("TargetTransformTests.cs", file.RelativePath);
 
-        // The plain passthrough column.
-        Assert.Contains("ID = 7,", file.Content);
+        // The plain passthrough column -- distinct per column name since Phase 6.1 (independent-
+        // review fix plan): computed via the same RepresentativeLiteral this emitter itself calls,
+        // rather than a hardcoded value that would silently drift the moment the seed algorithm
+        // changes.
+        Assert.Contains($"ID = {TransformTestEmitter.RepresentativeLiteral("int", "ID")},", file.Content);
         // Both converted columns' raw source properties, with a canonical, cleanly-parseable value.
         Assert.Contains("CustomerIdText = \"123\",", file.Content);
         Assert.Contains("SignupDateText = \"2020-06-15\",", file.Content);
@@ -175,7 +178,7 @@ public class TransformTestEmitterTests
         // the Data Conversion outputs directly, and the plain "ID" passthrough.
         Assert.Contains("Assert.Equal((int?)123, result.CustomerId_i4);", file.Content);
         Assert.Contains("Assert.Equal((DateOnly?)new DateOnly(2020, 6, 15), result.SignupDate_dt);", file.Content);
-        Assert.Contains("ID = 7,", file.Content);
+        Assert.Contains($"ID = {TransformTestEmitter.RepresentativeLiteral("int", "ID")},", file.Content);
 
         CodeAssertions.AssertNoSyntaxErrors(file.Content);
     }
