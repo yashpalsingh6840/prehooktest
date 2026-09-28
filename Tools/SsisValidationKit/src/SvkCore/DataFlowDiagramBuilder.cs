@@ -40,8 +40,14 @@ public static class DataFlowDiagramBuilder
         {
             var fromId = MermaidUtil.SanitizeId(e.FromRefId);
             var toId = MermaidUtil.SanitizeId(e.ToRefId);
-            var label = e.ColumnCount == 1 ? "1 col" : $"{e.ColumnCount} cols";
-            sb.AppendLine($"    {fromId} -->|\"{label}\"| {toId}");
+            // Phase 7.4: labeled by the sending output's own NAME (e.g. a Conditional Split
+            // case's output name, or "Multicast Output 2"), not the column count -- several real
+            // edges (a Row Count/error-output-only hop) have ColumnCount==0, which used to render
+            // as the meaningless "0 cols" and, on a component with several outputs, a bare count
+            // never said WHICH branch the arrow was. Falls back to the column count only when the
+            // output genuinely has no name (unevidenced, but the field is nullable).
+            var label = e.FromOutputName ?? (e.ColumnCount == 1 ? "1 col" : $"{e.ColumnCount} cols");
+            sb.AppendLine($"    {fromId} -->|\"{MermaidUtil.EscapeLabel(label, max: 30)}\"| {toId}");
         }
 
         return sb.ToString();

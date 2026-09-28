@@ -16,7 +16,7 @@ public static class WalkthroughCommand
 
     public static int Run(string[] args)
     {
-        string? spec = null, outDir = null, claimsDir = null;
+        string? spec = null, outDir = null, claimsDir = null, gapsPath = null;
         var packages = new List<string>();
 
         for (var i = 0; i < args.Length; i++)
@@ -27,6 +27,12 @@ public static class WalkthroughCommand
                 case "--out": outDir = CliArgs.Require(args, ref i); break;
                 case "--claims": claimsDir = CliArgs.Require(args, ref i); break;
                 case "--package": packages.AddRange(CliArgs.SplitPackages(CliArgs.Require(args, ref i))); break;
+                // Phase 7.4/7.5 of the independent-review fix plan: an OPTIONAL pointer at a
+                // prior `ssisx generate` run's own gaps.json, for the "At a glance" header's gap
+                // counts. Parsed as plain JSON (Package/IsBlocking fields only) -- never a
+                // reference to Ssis.Extract.Codegen, which SvkCore/SvkCli must never depend on
+                // (see SvkCore.csproj's own governance-boundary comment).
+                case "--gaps": gapsPath = CliArgs.Require(args, ref i); break;
                 case "--help": PrintHelp(); return 0;
                 default: Console.Error.WriteLine($"error: unknown option '{args[i]}'."); return 2;
             }
@@ -38,6 +44,7 @@ public static class WalkthroughCommand
             return 2;
         }
         claimsDir ??= Path.Combine(outDir, "walkthrough", "claims");
+        var gapCountsByPackage = LoadGapCounts(gapsPath);
 
         List<Ssis.Extract.Model.Package.PackageSpec> loaded;
         try
@@ -82,7 +89,8 @@ public static class WalkthroughCommand
                     File.WriteAllText(claimsPath, JsonSerializer.Serialize(ordered, JsonOptions));
                 }
 
-                var md = WalkthroughBuilder.BuildMarkdown(pkg, steps, dataFlowRules, claims);
+                gapCountsByPackage.TryGetValue(pkg.ObjectName, out var gapCounts);
+                var md = WalkthroughBuilder.BuildMarkdown(pkg, steps, dataFlowRules, claims, gapCounts);
                 var mdPath = Path.Combine(outDir, "walkthrough", $"{pkg.ObjectName}.walkthrough.md");
                 Directory.CreateDirectory(Path.GetDirectoryName(mdPath)!);
                 File.WriteAllText(mdPath, md);
@@ -115,13 +123,37 @@ public static class WalkthroughCommand
         return list.ToDictionary(c => c.RuleId, StringComparer.Ordinal);
     }
 
+    /// <summary>Reads gaps.json (an `ssisx generate` output) as plain JSON -- only the two fields
+    /// this needs (Package, IsBlocking), never Ssis.Extract.Codegen's own GapSpec type, which
+    /// SvkCli must not reference (see SvkCore.csproj's governance-boundary comment). Absent/
+    /// missing --gaps is not an error: the "At a glance" header just omits the gap-count row.</summary>
+    private static Dictionary<string, WalkthroughGapCounts> LoadGapCounts(string? path)
+    {
+        var result = new Dictionary<string, WalkthroughGapCounts>(StringComparer.Ordinal);
+        if (path is null || !File.Exists(path)) return result;
+
+        var rows = JsonSerializer.Deserialize<List<GapRow>>(File.ReadAllText(path), JsonOptions) ?? [];
+        foreach (var group in rows.GroupBy(r => r.Package, StringComparer.Ordinal))
+        {
+            var blocking = group.Count(r => r.IsBlocking);
+            result[group.Key] = new WalkthroughGapCounts(blocking, group.Count() - blocking);
+        }
+        return result;
+    }
+
+    private sealed record GapRow(string Package, bool IsBlocking);
+
     private static void PrintHelp() => Console.WriteLine("""
-        svk walkthrough --spec <extract-out-dir> --out <dir> [--claims <dir>] [--package <name>[,<name>...]]
+        svk walkthrough --spec <extract-out-dir> --out <dir> [--claims <dir>] [--package <name>[,<name>...]] [--gaps <gaps.json>]
 
         One markdown document per package, in real SSIS execution order, calling out
         parallel-execution groups and linking each Data Flow component to its matching
         `ssisx conformance` rule ID. Regenerates the walkthrough .md on every run; the
         claims file (default <out>/walkthrough/claims/<Package>.claims.json) is written
         once, stubbed, and never overwritten again -- record Status/Reviewer/Note there.
+
+        --gaps points at a prior `ssisx generate` run's own gaps.json -- when supplied, each
+        package's "At a glance" header shows its blocking/advisory gap count from that run.
+        Optional; the walkthrough is fully useful without it.
         """);
 }
