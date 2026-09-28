@@ -583,23 +583,23 @@ public static class TransformTestEmitter
 
             if (sourceType.ClrTypeName == "double" && column.Type.ClrTypeName == "int")
                 result[column.PipelineColumnName] = new CoercionRepresentative("2.5", "2",
-                    $"{column.ExternalColumnName} <- SsisFn.NarrowR8ToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even)");
+                    $"SsisFn.NarrowR8ToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even)");
             else if (sourceType.ClrTypeName == "long" && column.Type.ClrTypeName == "int")
                 result[column.PipelineColumnName] = new CoercionRepresentative("42L", "42",
-                    $"{column.ExternalColumnName} <- SsisFn.NarrowI8ToI4({column.PipelineColumnName}) (checked narrowing cast)");
+                    $"SsisFn.NarrowI8ToI4({column.PipelineColumnName}) (checked narrowing cast)");
             else if (sourceType.ClrTypeName == "decimal" && column.Type.ClrTypeName == "int")
                 result[column.PipelineColumnName] = new CoercionRepresentative("2.5m", "2",
-                    $"{column.ExternalColumnName} <- SsisFn.NarrowNumericToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even)");
+                    $"SsisFn.NarrowNumericToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even)");
             else if (sourceType.ClrTypeName == "float" && column.Type.ClrTypeName == "int")
                 result[column.PipelineColumnName] = new CoercionRepresentative("2.5f", "2",
-                    $"{column.ExternalColumnName} <- SsisFn.NarrowR4ToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even)");
+                    $"SsisFn.NarrowR4ToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even)");
             else if (sourceType.ClrTypeName == "int" && column.Type.ClrTypeName == "decimal")
                 result[column.PipelineColumnName] = new CoercionRepresentative("42", "42m",
-                    $"{column.ExternalColumnName} <- SsisFn.WidenI4ToNumeric({column.PipelineColumnName}) (lossless widening)");
+                    $"SsisFn.WidenI4ToNumeric({column.PipelineColumnName}) (lossless widening)");
             else if (sourceType.ClrTypeName == "string" && column.Type.ClrTypeName == "int"
                      && parsedWstrToI4Columns.Contains(column.PipelineColumnName))
                 result[column.PipelineColumnName] = new CoercionRepresentative("\" 12.5 \"", "12",
-                    $"{column.ExternalColumnName} <- SsisFn.ParseWstrToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even, whitespace-tolerant)");
+                    $"SsisFn.ParseWstrToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even, whitespace-tolerant)");
         }
 
         return result;
