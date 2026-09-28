@@ -97,17 +97,34 @@ public static class TransformTestEmitter
 {
     public static EmitResult Emit(TransformTestRequest request)
     {
-        // Neither a Derived Column nor a Data Conversion -- nothing for this pilot to compute an
-        // expected value against yet (a pure passthrough flow's own "test" would just restate the
-        // mapping with no independent check of anything). Not a gap: there is genuinely nothing
-        // missing here, this shape is simply out of THIS emitter's pilot scope.
         var derivedColumns = request.DerivedColumns ?? [];
         var dataConversions = request.DataConversions ?? [];
-        if (derivedColumns.Count == 0 && dataConversions.Count == 0) return new EmitResult([], []);
 
         var gaps = new List<GenerationGap>();
         var lineage = LineageBuilder.Build(request.Pipeline);
         var columnTypes = TransformEmitter.BuildColumnTypeLookup(request.Pipeline);
+
+        // Phase 6.2 (independent-review fix plan): a flow with NEITHER a Derived Column NOR a
+        // Data Conversion can still carry TransformEmitter's own numeric-passthrough-coercion
+        // family (NarrowR8ToI4/NarrowI8ToI4/NarrowNumericToI4/NarrowR4ToI4/WidenI4ToNumeric/
+        // ParseWstrToI4 -- see that emitter's own doc comment for the measured rounding rules
+        // each one reproduces). Before this, such a column fell straight into the plain-
+        // passthrough branch below, which asserts `result.X == row.X` -- true but VACUOUS for a
+        // coercion, since it never actually exercises the SsisFn.* call at all (row.X and
+        // result.X are different CLR types on a coercion column, so a plain passthrough assertion
+        // could never even compile there in the first place -- this pilot simply skipped the
+        // column with a gap). Detected here, mirroring TransformEmitter's OWN detection exactly
+        // (same source/destination CLR type pairing, same DestinationComponent), so the two can
+        // never disagree about which columns are coercions.
+        var coercionColumns = DetectCoercionColumns(request);
+
+        // Neither a Derived Column, a Data Conversion, nor a coercion column -- nothing for this
+        // pilot to compute an expected value against yet (a pure passthrough flow's own "test"
+        // would just restate the mapping with no independent check of anything). Not a gap: there
+        // is genuinely nothing missing here, this shape is simply out of THIS emitter's pilot
+        // scope.
+        if (derivedColumns.Count == 0 && dataConversions.Count == 0 && coercionColumns.Count == 0)
+            return new EmitResult([], []);
 
         // A Conditional Split/Multicast branch can carry BOTH a shared upstream Derived Column
         // and its own per-branch one (e.g. SyntheticConditionalSplitRemerge.dtsx) -- first
@@ -290,6 +307,18 @@ public static class TransformTestEmitter
                 // TransformEmitter resolves it as `row.{trueSourceColumn}`, not a same-named one.
                 gaps.Add(new GenerationGap($"{request.EntityName}.{column.ExternalColumnName}",
                     "starter test not generated for this column -- it is produced by a Copy Column (Microsoft.CopyMap) component, which this pilot does not cover yet. Add an assertion by hand.", IsBlocking: false));
+            }
+            else if (coercionColumns.TryGetValue(column.PipelineColumnName, out var coercion))
+            {
+                // Phase 6.2: a plain-passthrough numeric/string coercion column -- the row's own
+                // literal is the RAW (pre-coercion) value TransformEmitter's own doc comment
+                // measured against real SSIS (a midpoint, so the ties-to-even rounding rule is
+                // genuinely exercised, not just an ordinary non-midpoint value that any naive
+                // rounding would also get right), and the expected result is what SsisFn.* itself
+                // is documented to produce for that exact input.
+                AssignRowLiteral(column.PipelineColumnName, coercion.RawLiteral);
+                assertions.Add($"        // {column.ExternalColumnName} <- {coercion.Description}");
+                assertions.Add($"        Assert.Equal({coercion.ExpectedLiteral}, result.{destId});");
             }
             else
             {
@@ -525,4 +554,56 @@ public static class TransformTestEmitter
     }
 
     private static string Literal(string s) => "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+
+    /// <summary>Phase 6.2 (independent-review fix plan): mirrors <see cref="TransformEmitter"/>'s
+    /// OWN numeric-passthrough-coercion detection exactly (same source/destination CLR type
+    /// pairing, resolved from the SAME <see cref="TransformTestRequest.DestinationComponent"/>) so
+    /// the two can never disagree about which columns are coercions. Keyed by RAW pipeline column
+    /// name; each value is a measured midpoint raw/expected pairing for the ONE <c>SsisFn.*</c>
+    /// helper that pairing routes to -- a midpoint (2.5, not e.g. 3.2) deliberately, so the
+    /// generated assertion genuinely exercises the round-to-nearest-TIES-TO-EVEN rule
+    /// <c>SsisFnEmitter</c>'s own doc comments measured against real dtexec runs, not merely a
+    /// value any naive rounding would also get right.</summary>
+    private static Dictionary<string, CoercionRepresentative> DetectCoercionColumns(TransformTestRequest request)
+    {
+        var result = new Dictionary<string, CoercionRepresentative>(StringComparer.Ordinal);
+        if (request.DestinationComponent.ComponentClassId == "Microsoft.FlatFileDestination") return result;
+
+        var resolved = PipelineResolver.ResolveDestinationInput(request.DestinationComponent);
+        var inputColumnsByRefId = request.DestinationComponent.Inputs.FirstOrDefault()?.Columns
+            .ToDictionary(c => c.RefId) ?? [];
+        var parsedWstrToI4Columns = TransformEmitter.DetectParsedWstrToI4Columns(request.DestinationComponent);
+
+        foreach (var column in resolved.Columns)
+        {
+            if (column.Type is null) continue;
+            if (!inputColumnsByRefId.TryGetValue(column.PipelineColumnRefId, out var inputColumn)) continue;
+            var sourceType = SsisPipelineTypeMap.Resolve(inputColumn.CachedDataType);
+            if (sourceType is null || sourceType.ClrTypeName == column.Type.ClrTypeName) continue;
+
+            if (sourceType.ClrTypeName == "double" && column.Type.ClrTypeName == "int")
+                result[column.PipelineColumnName] = new CoercionRepresentative("2.5", "2",
+                    $"{column.ExternalColumnName} <- SsisFn.NarrowR8ToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even)");
+            else if (sourceType.ClrTypeName == "long" && column.Type.ClrTypeName == "int")
+                result[column.PipelineColumnName] = new CoercionRepresentative("42L", "42",
+                    $"{column.ExternalColumnName} <- SsisFn.NarrowI8ToI4({column.PipelineColumnName}) (checked narrowing cast)");
+            else if (sourceType.ClrTypeName == "decimal" && column.Type.ClrTypeName == "int")
+                result[column.PipelineColumnName] = new CoercionRepresentative("2.5m", "2",
+                    $"{column.ExternalColumnName} <- SsisFn.NarrowNumericToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even)");
+            else if (sourceType.ClrTypeName == "float" && column.Type.ClrTypeName == "int")
+                result[column.PipelineColumnName] = new CoercionRepresentative("2.5f", "2",
+                    $"{column.ExternalColumnName} <- SsisFn.NarrowR4ToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even)");
+            else if (sourceType.ClrTypeName == "int" && column.Type.ClrTypeName == "decimal")
+                result[column.PipelineColumnName] = new CoercionRepresentative("42", "42m",
+                    $"{column.ExternalColumnName} <- SsisFn.WidenI4ToNumeric({column.PipelineColumnName}) (lossless widening)");
+            else if (sourceType.ClrTypeName == "string" && column.Type.ClrTypeName == "int"
+                     && parsedWstrToI4Columns.Contains(column.PipelineColumnName))
+                result[column.PipelineColumnName] = new CoercionRepresentative("\" 12.5 \"", "12",
+                    $"{column.ExternalColumnName} <- SsisFn.ParseWstrToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even, whitespace-tolerant)");
+        }
+
+        return result;
+    }
+
+    private readonly record struct CoercionRepresentative(string RawLiteral, string ExpectedLiteral, string Description);
 }
