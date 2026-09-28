@@ -56,6 +56,26 @@ public sealed record AggregateSourceTestCandidate(
 /// entityName is already the join key the SQL sink test uses too).</summary>
 public sealed record FlatFileSinkCandidate(FlatFileFlowSink Sink, string EntityName, PipelineComponentSpec DestinationComponent);
 
+/// <summary>Whether one Data Flow Task's own flow (in <c>PackagePlanner.PackagePlan.Flows</c>)
+/// ended up wired into <c>Program.cs</c> at all. <see cref="Reason"/> is the FIRST blocking gap
+/// whose own <c>Location</c> equals the flow's own task name -- every whole-flow rejection in
+/// <c>PackageGenerator.Generate</c>'s per-flow loop reports its gap that way, so this is a
+/// reliable (not a guessed) match. Null on a wired flow, and also null on an unwired one whose
+/// own rejection happened to report under a different Location (rare -- a column-level gap on an
+/// otherwise-wired flow never counts as "unwired" here at all, by construction: see
+/// <see cref="PackageGenerateResult.FlowDispositions"/>'s own doc comment).</summary>
+public sealed record FlowDisposition(string FlowName, bool Wired, string? Reason);
+
+/// <summary>Phase 7.3 of the independent-review fix plan -- one pipeline component's own outcome,
+/// tallied portfolio-wide by <c>GenerateCommand</c>'s own per-package report. Four buckets, in the
+/// order a reader most wants them: <c>Translated</c> (this tool generated real logic for it --
+/// most components), <c>Passthrough</c> (a recognized "no transform work" component --
+/// <c>TransformEmitter.IsRecognizedPassthroughComponent</c>, e.g. Sort/Merge/RowCount),
+/// <c>Seam</c> (a Script Task/Component -- <see cref="GapKind.ScriptTask"/>/
+/// <see cref="GapKind.ScriptComponentColumn"/>, real source ported by a human, not this tool),
+/// <c>Gapped</c> (a component this tool could not translate at all, and NOT a seam).</summary>
+public sealed record ComponentDisposition(string ComponentName, string ComponentClassId, string Bucket);
+
 public sealed record PackageGenerateResult(
     string PackageName,
     List<GeneratedFile> Files,
@@ -73,6 +93,20 @@ public sealed record PackageGenerateResult(
     /// <c>GenerateCommand.WriteFixedFiles</c>'s own doc comment for the rest of that wiring.
     /// Defaults to empty so every existing caller/test is unaffected.</summary>
     public List<GeneratedFile> SiblingFiles { get; init; } = [];
+
+    /// <summary>Phase 7.3 (L1/L2) of the independent-review fix plan. One entry per
+    /// <c>PackagePlan.Flows</c> item (a Data Flow Task, whatever shape it resolved to --
+    /// single-destination, Conditional Split, Multicast, Lookup, Aggregate, SCD, Merge Join,
+    /// Union, OLE DB Command) saying whether it made it into <c>Program.cs</c>. Computed purely
+    /// from the SAME <c>wired*</c> dictionaries <c>Generate</c>'s own per-flow loop already
+    /// populates -- no new tracking, just reading back what already exists. Defaults to empty so
+    /// every existing caller/test is unaffected.</summary>
+    public List<FlowDisposition> FlowDispositions { get; init; } = [];
+
+    /// <summary>Phase 7.3 (L1/L2). Every pipeline component across the whole package (not just
+    /// wired flows), classified per <see cref="ComponentDisposition"/>'s own doc comment. Defaults
+    /// to empty so every existing caller/test is unaffected.</summary>
+    public List<ComponentDisposition> ComponentDispositions { get; init; } = [];
 }
 
 /// <summary>
@@ -1359,7 +1393,45 @@ public static partial class PackageGenerator
         if (testFiles.Count > 0)
             testFiles.Add(TestProjectEmitter.Emit(package.ObjectName));
 
-        return new PackageGenerateResult(package.ObjectName, files, gaps, targetServer, targetDatabase) { SiblingFiles = testFiles };
+        // Phase 7.3 (L1/L2): built by reading back the SAME wired*/gaps state the loop above
+        // already produced -- one entry per plan.Flows item, wired or not, and (for an unwired
+        // one) the first blocking gap whose own Location names that flow's task exactly, which is
+        // how every whole-flow rejection above reports itself.
+        var flowDispositions = plan.Flows.Select(f =>
+        {
+            var wired = wiredFlows.ContainsKey(f) || wiredSplits.ContainsKey(f) || wiredMulticasts.ContainsKey(f)
+                || wiredOleDbCommands.ContainsKey(f) || wiredScds.ContainsKey(f);
+            var reason = wired ? null : gaps.FirstOrDefault(g => g.IsBlocking && g.Location == f.TaskName)?.Reason;
+            return new FlowDisposition(f.TaskName, wired, reason);
+        }).ToList();
+
+        // Phase 7.3: every pipeline component in the package, classified. A component is
+        // "gapped"/"seam" whenever a blocking gap names it as evidence (EvidenceRefId) or by its
+        // own Location -- checked before the passthrough allow-list, since a component can be
+        // BOTH recognized-passthrough-shaped AND still gapped for an unrelated reason (rare, but
+        // never silently miscounted as "translated" if so).
+        var componentDispositions = allExecutables
+            .Where(e => e.DataFlowTask?.Pipeline is not null)
+            .SelectMany(e => e.DataFlowTask!.Pipeline!.Components)
+            .Select(comp =>
+            {
+                var matchingGap = gaps.FirstOrDefault(g => g.IsBlocking &&
+                    (g.EvidenceRefId == comp.RefId || g.Location == comp.Name));
+                var bucket = matchingGap switch
+                {
+                    { Kind: GapKind.ScriptTask or GapKind.ScriptComponentColumn } => "Seam",
+                    not null => "Gapped",
+                    null => TransformEmitter.IsRecognizedPassthroughComponent(comp) ? "Passthrough" : "Translated",
+                };
+                return new ComponentDisposition(comp.Name, comp.ComponentClassId, bucket);
+            }).ToList();
+
+        return new PackageGenerateResult(package.ObjectName, files, gaps, targetServer, targetDatabase)
+        {
+            SiblingFiles = testFiles,
+            FlowDispositions = flowDispositions,
+            ComponentDispositions = componentDispositions,
+        };
     }
 
     private static void Merge(List<GeneratedFile> files, List<GenerationGap> gaps, EmitResult result)

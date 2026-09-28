@@ -206,7 +206,9 @@ internal static class GenerateCommand
             try
             {
                 result = PackageGenerator.Generate(package, namespacePrefix, decisions, seams, skipTests, includeNotifications);
-                Console.WriteLine($"  done ({stopwatch.ElapsedMilliseconds}ms, {result.Files.Count} file(s), {result.Gaps.Count} gap(s))");
+                Console.WriteLine($"  {SummaryLine(result, stopwatch.ElapsedMilliseconds)}");
+                foreach (var unwiredLine in UnwiredLines(result))
+                    Console.WriteLine($"  {unwiredLine}");
             }
             catch (Exception ex)
             {
@@ -652,6 +654,40 @@ internal static class GenerateCommand
         return copied;
     }
 
+    /// <summary>
+    /// Phase 7.3 (L1/L2) of the independent-review fix plan. The old per-package console line
+    /// (<c>"done (Nms, F file(s), G gap(s))"</c>) said nothing about how much of the package's own
+    /// data flow actually wired, or which one gap kind dominates -- a reader had to open
+    /// generate-report.md and count by hand. This reads it straight off
+    /// <see cref="PackageGenerateResult.FlowDispositions"/>/<see cref="PackageGenerateResult.Gaps"/>,
+    /// which <c>PackageGenerator.Generate</c> already computed; nothing here re-derives anything.
+    /// </summary>
+    private static string SummaryLine(PackageGenerateResult result, long elapsedMs)
+    {
+        var wired = result.FlowDispositions.Count(f => f.Wired);
+        var total = result.FlowDispositions.Count;
+        var blocking = result.Gaps.Count(g => g.IsBlocking);
+        var advisory = result.Gaps.Count - blocking;
+        var byKind = result.Gaps
+            .GroupBy(g => g.Kind)
+            .Select(g => (Kind: g.Key, Count: g.Count()))
+            .OrderByDescending(x => x.Count)
+            .ToList();
+        var kindTally = byKind.Count == 0 ? "" : $" [{string.Join(", ", byKind.Select(k => $"{k.Kind} {k.Count}"))}]";
+        var dominant = byKind.Count == 0 ? "none" : byKind[0].Kind.ToString();
+        var flowPart = total == 0 ? "" : $", {wired}/{total} flow(s) wired";
+        return $"done {result.PackageName} ({elapsedMs}ms): {result.Files.Count} file(s){flowPart}, {result.Gaps.Count} gap(s) = {blocking} blocking{kindTally} + {advisory} advisory -- dominant: {dominant}";
+    }
+
+    /// <summary>One line per flow that never made it into Program.cs, naming the flow and its
+    /// first blocking reason (truncated -- the full text is in generate-report.md/the flow's own
+    /// work packet). Empty when every flow wired, which is the common case and prints nothing.</summary>
+    private static IEnumerable<string> UnwiredLines(PackageGenerateResult result) =>
+        result.FlowDispositions.Where(f => !f.Wired)
+            .Select(f => $"unwired: {f.FlowName} -- {Truncate(f.Reason ?? "(no matching blocking gap found)", 120)}");
+
+    private static string Truncate(string s, int max) => s.Length <= max ? s : string.Concat(s.AsSpan(0, max - 3), "...");
+
     private static void WriteReport(string path, List<PackageGenerateResult> results, List<PackageLoader.LoadFailure> loadFailures, List<(string Package, string DiagnosticPath)> crashedPackages, List<GenerationGap> fixedFileGaps, List<GapSpec> allGaps, List<(string Package, GapDecisionOutcome Outcome)> decisionOutcomes)
     {
         var sb = new StringBuilder();
@@ -671,6 +707,27 @@ internal static class GenerateCommand
         foreach (var r in results.OrderBy(r => r.PackageName, StringComparer.Ordinal))
             sb.AppendLine($"| {r.PackageName} | {r.Files.Count} | {r.SiblingFiles.Count} | {r.Gaps.Count} |");
         sb.AppendLine();
+
+        // Phase 7.3 (L1/L2): component disposition -- what happened to every pipeline component
+        // in every package, not just whether the flow it belongs to wired. Four buckets, see
+        // ComponentDisposition's own doc comment: Translated (real generated logic), Passthrough
+        // (a recognized no-transform component), Seam (a Script Task/Component ported by a
+        // human), Gapped (this tool could not translate it).
+        var anyComponents = results.Any(r => r.ComponentDispositions.Count > 0);
+        if (anyComponents)
+        {
+            sb.AppendLine("## Component disposition -- what happened to every pipeline component");
+            sb.AppendLine();
+            sb.AppendLine("| Package | Translated | Passthrough | Seam | Gapped |");
+            sb.AppendLine("|---|---|---|---|---|");
+            foreach (var r in results.OrderBy(r => r.PackageName, StringComparer.Ordinal).Where(r => r.ComponentDispositions.Count > 0))
+            {
+                var byBucket = r.ComponentDispositions.GroupBy(c => c.Bucket).ToDictionary(g => g.Key, g => g.Count());
+                int Count(string bucket) => byBucket.TryGetValue(bucket, out var n) ? n : 0;
+                sb.AppendLine($"| {r.PackageName} | {Count("Translated")} | {Count("Passthrough")} | {Count("Seam")} | {Count("Gapped")} |");
+            }
+            sb.AppendLine();
+        }
 
         sb.AppendLine("## Gaps -- not silently dropped, each has a reason");
         sb.AppendLine();
