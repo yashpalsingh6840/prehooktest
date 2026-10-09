@@ -22,7 +22,10 @@ public sealed record SourceTouchPoint(
     /// "Extended Properties=...HDR=YES/NO" -- resolved once here so SampleDataWriter never needs
     /// connection-manager context of its own. Null (unresolvable connection manager) is treated
     /// the same as "true" downstream -- HDR=YES is the one real evidenced default.</summary>
-    bool? ExcelHasHeaderRow = null);
+    bool? ExcelHasHeaderRow = null,
+    /// <summary>What the rest of the flow needs from this source's values (Data Conversion
+    /// targets to parse as, Conditional Split literals to hit) -- see <see cref="SourceHints"/>.</summary>
+    SourceHints? Hints = null);
 
 public sealed record DestinationTouchPoint(
     string ComponentName,
@@ -45,4 +48,6 @@ public sealed class PackagePlan
     public required List<SourceTouchPoint> Sources { get; init; }
     public required List<DestinationTouchPoint> Destinations { get; init; }
     public required List<LookupTouchPoint> Lookups { get; init; }
+    public List<SplitProbe> Splits { get; init; } = [];
+    public List<JoinKeyPair> Joins { get; init; } = [];
 }

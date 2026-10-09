@@ -21,6 +21,12 @@
          Ssis.Extract.Cli here would violate this boundary even if it compiled. -->
     <ProjectReference Include="..\..\..\SsisExtractor\src\Ssis.Extract.Model\Ssis.Extract.Model.csproj" />
     <ProjectReference Include="..\..\..\SsisExtractor\src\Ssis.Extract.Dtsx\Ssis.Extract.Dtsx.csproj" />
+    <!-- Phase 7.5 governance note: Ssis.Runtime.Expressions (the portable, GAC-free SSIS
+         expression parser/evaluator that gate 2 already uses) is ALSO allowed, so sample data can
+         harvest literals from Conditional Split cases and check how many rows reach each output.
+         It is a pure library with no dependency on codegen or the CLI, so the boundary above (never
+         Ssis.Extract.Codegen or Ssis.Extract.Cli) is unchanged. -->
+    <ProjectReference Include="..\..\..\SsisExtractor\src\Ssis.Runtime.Expressions\Ssis.Runtime.Expressions.csproj" />
   </ItemGroup>
 
   <ItemGroup>

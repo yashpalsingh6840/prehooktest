@@ -145,7 +145,14 @@ public static class SampleDataCommand
         <out>/sampledata/<Package>/, plus a runnable schema.sql per package and (for any
         Lookup with a resolvable join key) a reference table seeded so both the match and
         no-match paths get exercised. Re-running with the same --seed reproduces byte-
-        identical output.
+        identical output (including the .xlsx bytes).
+
+        The data is biased to exercise the flow around each source, not just fill columns:
+        text that feeds a Data Conversion parses to the target type (one row in ten is
+        deliberately unparseable), values compared by a Conditional Split case are drawn from
+        that case's own literals (and one step either side of a numeric boundary), and the
+        two sides of a Merge Join draw keys from one shared pool. sampledata-report.md lists
+        how many rows reach each split output and WARNS when an output receives none.
 
         --for-gaps (requires --fills): auto-closes every LocalFileSourceData gap in the given
         gaps.json (from a prior `ssisx generate` run) by copying the matching svk sample into

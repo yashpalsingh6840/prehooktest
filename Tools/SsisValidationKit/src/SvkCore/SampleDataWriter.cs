@@ -23,10 +23,15 @@ public static class SampleDataWriter
             written.Add(WriteLookupReference(plan, lookup, outDir, rows, seed, keyPoolsByInputColumn));
         }
 
+        var joinPools = BuildJoinPools(plan, rows, seed);
+        var generated = new Dictionary<string, List<Dictionary<string, object?>>>(StringComparer.Ordinal);
+        var sqlFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var src in plan.Sources)
         {
-            written.Add(WriteSource(plan, src, outDir, rows, seed, keyPoolsByInputColumn));
+            written.Add(WriteSource(plan, src, outDir, rows, seed, keyPoolsByInputColumn, joinPools, generated, sqlFileNames));
         }
+
+        written.AddRange(BuildRoutingReport(plan, generated));
 
         var schemaLines = WriteDestinations(plan, outDir, written);
         if (schemaLines.Count > 0)
@@ -84,7 +89,10 @@ public static class SampleDataWriter
         return $"lookup reference '{lookup.ComponentName}' -> {Path.GetFileName(refPath)} (table {refTableName}, {refRows.Count} rows)";
     }
 
-    private static string WriteSource(PackagePlan plan, SourceTouchPoint src, string outDir, int rows, int seed, Dictionary<string, SharedKeyPool> keyPoolsByInputColumn)
+    private static string WriteSource(
+        PackagePlan plan, SourceTouchPoint src, string outDir, int rows, int seed, Dictionary<string, SharedKeyPool> keyPoolsByInputColumn,
+        Dictionary<(string Source, string Column), (JoinKeyPool Pool, bool IsLeft)> joinPools,
+        Dictionary<string, List<Dictionary<string, object?>>> generated, HashSet<string> sqlFileNames)
     {
         // The generated Excel Source reader has no null-handling at all (ssisx generate tracks
         // no nullability for this source type -- CLAUDE.md's own "remaining known gaps" list),
@@ -95,8 +103,9 @@ public static class SampleDataWriter
         var rowsData = new List<Dictionary<string, object?>>();
         for (var i = 0; i < rows; i++)
         {
-            rowsData.Add(GenerateRow(plan.PackageName, src.ComponentName, src.Columns, seed, i, keyPoolsByInputColumn, allowNull));
+            rowsData.Add(GenerateRow(plan.PackageName, src.ComponentName, src.Columns, seed, i, keyPoolsByInputColumn, allowNull, src.Hints, joinPools));
         }
+        generated[src.ComponentName] = rowsData;
 
         if (src.Kind is TouchPointKind.FlatFileSource && IsFixedWidthWithoutHeader(src.Format))
         {
@@ -122,7 +131,12 @@ public static class SampleDataWriter
         }
 
         var tableName = Naming.NormalizeTableName(src.TargetTableOrFile ?? src.ComponentName);
-        var sqlPath = Path.Combine(outDir, $"{Naming.SafeFileName(src.ComponentName)}.sql");
+        // Named after the queried table (what a person looks for), not the component; a second
+        // source reading the same table falls back to the component name so nothing overwrites.
+        var tableFileStem = Naming.SafeFileName(tableName.Replace("[", "").Replace("]", ""));
+        var sqlStem = sqlFileNames.Add(tableFileStem) ? tableFileStem : Naming.SafeFileName(src.ComponentName);
+        sqlFileNames.Add(sqlStem);
+        var sqlPath = Path.Combine(outDir, $"{sqlStem}.sql");
         File.WriteAllText(sqlPath, RenderSqlSeed(tableName, src.Columns, rowsData));
         return $"{src.Kind} '{src.ComponentName}' -> {Path.GetFileName(sqlPath)} (table {tableName}, {rows} rows)";
     }
@@ -150,11 +164,33 @@ public static class SampleDataWriter
         return schemaLines;
     }
 
-    private static Dictionary<string, object?> GenerateRow(string packageName, string componentName, IReadOnlyList<ColumnSchema> columns, int seed, int rowIndex, Dictionary<string, SharedKeyPool>? keyPoolsByInputColumn, bool allowNull = true)
+    private static Dictionary<string, object?> GenerateRow(
+        string packageName, string componentName, IReadOnlyList<ColumnSchema> columns, int seed, int rowIndex,
+        Dictionary<string, SharedKeyPool>? keyPoolsByInputColumn, bool allowNull = true, SourceHints? hints = null,
+        Dictionary<(string Source, string Column), (JoinKeyPool Pool, bool IsLeft)>? joinPools = null)
     {
         var row = new Dictionary<string, object?>();
         foreach (var col in columns)
         {
+            if (joinPools is not null && joinPools.TryGetValue((componentName, col.Name), out var join))
+            {
+                row[col.Name] = join.IsLeft ? join.Pool.LeftKey(rowIndex) : join.Pool.RightKey(rowIndex);
+                continue;
+            }
+
+            // A value harvested from a downstream split case wins over a Lookup key pool that is
+            // keyed by column NAME alone (the pool cannot tell which source feeds the Lookup).
+            if (hints is not null && col.PipelineDataType is not null
+                && hints.Preferred.TryGetValue(col.Name, out var earlyPreferred) && earlyPreferred.Count > 0 && rowIndex % 5 < 3)
+            {
+                hints.ParseAs.TryGetValue(col.Name, out var earlyTarget);
+                if (ConvertPreferred(earlyPreferred[rowIndex % earlyPreferred.Count], col.PipelineDataType, earlyTarget) is { } early)
+                {
+                    row[col.Name] = early;
+                    continue;
+                }
+            }
+
             if (keyPoolsByInputColumn is not null && keyPoolsByInputColumn.TryGetValue(col.Name, out var pool))
             {
                 row[col.Name] = pool.MainFlowKeyForRow(rowIndex);
@@ -168,9 +204,114 @@ public static class SampleDataWriter
             }
 
             var rng = ValueSynthesizer.RngFor(packageName, componentName, col.Name, seed, rowIndex);
+            if (hints is not null)
+            {
+                hints.ParseAs.TryGetValue(col.Name, out var parseTarget);
+                // 3 rows in 5 take a value harvested from a downstream split case, so every
+                // output is reachable; the rest keep the ordinary (or parseable) synthesis.
+                if (hints.Preferred.TryGetValue(col.Name, out var preferred) && preferred.Count > 0 && rowIndex % 5 < 3
+                    && ConvertPreferred(preferred[rowIndex % preferred.Count], col.PipelineDataType, parseTarget) is { } chosen)
+                {
+                    row[col.Name] = chosen;
+                    continue;
+                }
+
+                if (parseTarget is not null)
+                {
+                    row[col.Name] = SampleDataBias.IsUnparseableRow(rowIndex)
+                        ? SampleDataBias.UnparseableText
+                        : SampleDataBias.ParseableValue(parseTarget, rng);
+                    continue;
+                }
+            }
+
             row[col.Name] = ValueSynthesizer.Synthesize(col.PipelineDataType, col.Length, col.Precision, col.Scale, rng, allowNull);
         }
         return row;
+    }
+
+    /// <summary>A harvested literal as a value for one column: a string stays a string (only for
+    /// text columns), a number is rendered as text for a text/parsed column or cast to the
+    /// column's own numeric type. Null when the literal does not fit the column.</summary>
+    private static object? ConvertPreferred(object literal, string? pipelineType, string? parseTarget)
+    {
+        var isText = pipelineType is null || pipelineType.ToLowerInvariant() is "wstr" or "str";
+        if (literal is string s) return isText && parseTarget is null ? s : null;
+        if (literal is not double n) return null;
+        if (isText) return n % 1 == 0 ? ((long)n).ToString(CultureInfo.InvariantCulture) : n.ToString(CultureInfo.InvariantCulture);
+        return pipelineType!.ToLowerInvariant() switch
+        {
+            "i2" => (short)n,
+            "i4" => (int)n,
+            "i8" => (long)n,
+            "r4" => (float)n,
+            "r8" => n,
+            "numeric" or "decimal" => (decimal)n,
+            _ => null,
+        };
+    }
+
+    private static Dictionary<(string Source, string Column), (JoinKeyPool Pool, bool IsLeft)> BuildJoinPools(PackagePlan plan, int rows, int seed)
+    {
+        var pools = new Dictionary<(string, string), (JoinKeyPool, bool)>();
+        foreach (var join in plan.Joins)
+        {
+            var left = plan.Sources.FirstOrDefault(s => s.ComponentName == join.LeftSource);
+            var right = plan.Sources.FirstOrDefault(s => s.ComponentName == join.RightSource);
+            var leftColumn = left?.Columns.FirstOrDefault(c => c.Name == join.LeftColumn);
+            if (left is null || right is null || leftColumn is null) continue;
+
+            string? parseTarget = null;
+            left.Hints?.ParseAs.TryGetValue(join.LeftColumn, out parseTarget);
+            var rng = ValueSynthesizer.RngFor(plan.PackageName, join.JoinComponentName, join.LeftColumn, seed, rowIndex: 0);
+            var pool = new JoinKeyPool(
+                matchableCount: Math.Max(3, rows / 2),
+                onlyCount: Math.Max(2, rows / 5),
+                keyFactory: r => parseTarget is not null
+                    ? SampleDataBias.ParseableValue(parseTarget, r)
+                    : ValueSynthesizer.Synthesize(leftColumn.PipelineDataType ?? "i4", leftColumn.Length, leftColumn.Precision, leftColumn.Scale, r, allowNull: false) ?? r.Next(1, 100_000),
+                rng: rng);
+            pools[(join.LeftSource, join.LeftColumn)] = (pool, true);
+            pools[(join.RightSource, join.RightColumn)] = (pool, false);
+        }
+        return pools;
+    }
+
+    /// <summary>Lines for the sample-data report: how many rows reach each Conditional Split
+    /// output, and how many rows are deliberately unparseable for a Data Conversion. A split
+    /// output that receives no sample row at all is a WARNING -- that branch is untested.</summary>
+    private static List<string> BuildRoutingReport(PackagePlan plan, Dictionary<string, List<Dictionary<string, object?>>> generated)
+    {
+        var lines = new List<string>();
+        foreach (var src in plan.Sources.Where(s => s.Hints is { ParseAs.Count: > 0 }))
+        {
+            if (!generated.TryGetValue(src.ComponentName, out var rowsData)) continue;
+            foreach (var (column, target) in src.Hints!.ParseAs)
+            {
+                var bad = rowsData.Count(r => r.TryGetValue(column, out var v)
+                    && SampleDataBias.ParseAs(Convert.ToString(v, CultureInfo.InvariantCulture), target).IsNull);
+                lines.Add($"data conversion: '{src.ComponentName}'.'{column}' is converted to {target}; {rowsData.Count - bad} of {rowsData.Count} sample rows parse, {bad} deliberately do not (exercising the failure path)");
+            }
+        }
+
+        foreach (var probe in plan.Splits)
+        {
+            if (!probe.Evaluable || !generated.TryGetValue(probe.SourceComponentName, out var rowsData))
+            {
+                lines.Add($"split '{probe.ComponentName}': routing not checked -- a referenced column does not trace to a single source (for example a Derived Column output)");
+                continue;
+            }
+
+            var source = plan.Sources.First(s => s.ComponentName == probe.SourceComponentName);
+            var (perOutput, unevaluated) = SampleDataBias.RouteCounts(probe, rowsData, name => source.Columns.FirstOrDefault(c => c.Name == name)?.PipelineDataType);
+            lines.Add($"split '{probe.ComponentName}': {rowsData.Count} rows from '{probe.SourceComponentName}' -> "
+                      + string.Join(", ", perOutput.Select(kv => $"{kv.Key}={kv.Value}"))
+                      + (unevaluated > 0 ? $" ({unevaluated} not evaluable)" : ""));
+            foreach (var (output, count) in perOutput)
+                if (count == 0)
+                    lines.Add($"WARNING: split '{probe.ComponentName}' output '{output}' receives 0 of {rowsData.Count} sample rows -- that branch is not exercised by this data");
+        }
+        return lines;
     }
 
     /// <summary>Mirrors Ssis.Extract.Codegen.FlatFileRuntimeShape.IsFixedWidthWithoutHeader
