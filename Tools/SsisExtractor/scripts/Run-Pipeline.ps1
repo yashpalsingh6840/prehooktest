@@ -234,6 +234,18 @@ if ($generateExit -eq 4) { Write-Warning "generate wrote NOTHING -- every packag
 if ($generateExit -eq 98) { Write-Warning "generate: one or more packages crashed during generation -- see $genOut\generate-report.md for which, and the diagnostic file(s) it names. Steps 4/5 still run against whatever DID generate." }
 if (-not (Test-Path $generateDir)) { Write-Error "generate produced no output at $generateDir." -ErrorAction Stop }
 
+# Step 3b: close LOCAL-DATA gaps with svk's own synthetic sample data (Phase 5.2). Additive only:
+# an existing TestData file is never overwritten, and every file written is tagged Synthetic by a
+# .provenance sidecar -- a human can still replace it with real data at any time.
+$gapsJsonForData = Join-Path $genOut 'gaps.json'
+$closeDataExit = 0
+if (Test-Path $gapsJsonForData) {
+    Write-Banner ""
+    Write-Banner " Step 3b -- svk sampledata --for-gaps (auto-close LOCAL-DATA gaps with synthetic data)"
+    $closeDataExit = Invoke-Tool $svk (@('sampledata', '--spec', $extractOut, '--out', $svkOut, '--for-gaps', $gapsJsonForData, '--fills', $FillsPath) + $packageArgs)
+    if ($closeDataExit -ne 0) { Write-Warning "svk sampledata --for-gaps exited $closeDataExit -- LOCAL-DATA gaps stay open (advisory only)." }
+}
+
 Write-Banner ""
 Write-Banner "==================================================================="
 Write-Banner " Step 4/5 -- apply-fills (from $FillsPath)"
@@ -278,6 +290,7 @@ Write-Host "  2. walkthrough  : exit $walkthroughExit (advisory)"
 Write-Host "     sampledata   : exit $sampledataExit (advisory)"
 $generateNote = if ($generateExit -eq 3) { '(gaps reported -- see generate-report.md)' } elseif ($generateExit -eq 4) { '(nothing written -- see generate-report.md)' } elseif ($generateExit -eq 98) { '(one or more packages crashed -- see generate-report.md)' } else { '' }
 Write-Host "  3. generate     : exit $generateExit $generateNote"
+Write-Host "     local data   : exit $closeDataExit (synthetic TestData for LOCAL-DATA gaps, advisory)"
 Write-Host "  4. apply-fills  : exit $applyFillsExit $(if ($applyFillsExit -eq 3) {'(seams still open)'})"
 Write-Host "  5. build        : exit $buildExit"
 Write-Host "     test+coverage: exit $coverageExit $(if ($coverageExit -eq 2) {'(no test projects -- 0 packages fully generated)'}) -- see $generateDir\coverage-report.md"
@@ -288,10 +301,13 @@ Write-Host "     test+coverage: exit $coverageExit $(if ($coverageExit -eq 2) {'
 $gapsJsonPath = Join-Path $genOut 'gaps.json'
 if (Test-Path $gapsJsonPath) {
     try {
-        # @(...): ConvertFrom-Json on a single-element JSON array returns a bare PSCustomObject in
-        # PowerShell 5.1, not a 1-element array -- .Count would then be $null (the same class of
-        # bug as R4/Run-Coverage.ps1). Force a real array so .Count is always correct.
-        $gaps = @(Get-Content $gapsJsonPath -Raw | ConvertFrom-Json)
+        # PowerShell 5.1's ConvertFrom-Json behaves two ways: a single-element JSON array comes
+        # back as a bare PSCustomObject (no .Count), and a multi-element one comes back as ONE
+        # Object[] value, so `@(... | ConvertFrom-Json)` wraps it into a 1-element array holding the
+        # whole array (the summary then read "=1 (total 1)"). Parse first, then re-enumerate through
+        # ForEach-Object, which unrolls the array in both cases, and wrap the result.
+        $parsedGaps = Get-Content $gapsJsonPath -Raw | ConvertFrom-Json
+        $gaps = @($parsedGaps | ForEach-Object { $_ })
         $byTier = $gaps | Group-Object Tier | Sort-Object Name
         Write-Host "  gaps by tier  : $(($byTier | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', ') (total $($gaps.Count))"
     }
