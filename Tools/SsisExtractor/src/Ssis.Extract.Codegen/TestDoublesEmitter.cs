@@ -10,7 +10,7 @@ namespace Ssis.Extract.Codegen;
 /// they are emitted per package instead -- the same pattern <c>SsisFnEmitter</c> already uses for
 /// <c>Ssis/SsisFn.cs</c> (self-contained, disposable, generated fresh, no new dependency).
 /// <c>FakeUnitOfWork</c> is ported byte-for-byte in spirit from
-/// <c>D:\PoC\SSIS_Rewrite\tests\Etl.Core.Tests\TestDoubles\FakeUnitOfWork.cs</c> -- same recorders,
+/// <c>the hand-written reference runtime (not shipped)</c> -- same recorders,
 /// same fault injection, same mirrored preconditions (so failure ORDERING can be pinned with no
 /// database at all) -- plus one addition that copy does not need: a <c>ThrowOnGetBindToken</c>
 /// hook, because a generated <c>RunAsync</c>'s own very first call inside its <c>try</c> block is
@@ -245,7 +245,7 @@ public static class TestDoublesEmitter
             "Server=(local);Database=Fake;Trusted_Connection=True;TrustServerCertificate=True;";
         // Deliberately a NONEXISTENT NAMED INSTANCE on the local machine, not a remote hostname --
         // this fails fast (no DNS lookup, no network round trip) with a genuine SqlException,
-        // mirroring D:\PoC\SSIS_Rewrite\tests\Etl.Core.Tests\Pipeline\SecondaryConnectionSqlStepTests.cs's
+        // mirroring the hand-written reference runtime (not shipped)
         // own RunAsync_NeverTouchesTheUnitOfWork exactly -- see ComponentTestEmitter's own
         // "Secondary-connection SQL" test, the one thing this value exists for.
         const string unreachableSecondaryServer = "(local)\\NonexistentInstance12345";

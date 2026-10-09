@@ -487,7 +487,7 @@ internal static class GenerateCommand
         "    <PackageVersion Include=\"Microsoft.Extensions.Hosting\" Version=\"10.0.11\" />",
         "    <PackageVersion Include=\"Microsoft.Extensions.Configuration.UserSecrets\" Version=\"10.0.11\" />",
         "    <PackageVersion Include=\"System.Text.Encoding.CodePages\" Version=\"10.0.11\" />",
-        // Matches D:\PoC\SSIS_Rewrite\Directory.Packages.props exactly -- the one source of truth
+        // Matches the hand-written reference runtime (not shipped) exactly -- the one source of truth
         // for these three versions (see that repo's own Etl.Core.Tests, which builds against them
         // today). Only referenced by a {PackageName}.Tests project (TestProjectEmitter), never by
         // the main generated project itself.

@@ -308,7 +308,7 @@ being in view at all. A good first message in that chat:
 
 **GitHub Copilot:** `.github/copilot-instructions.md` only auto-loads when it sits at the root of
 whatever folder your IDE has open as its workspace. **Open `Tools\` itself as the
-workspace/folder** -- in VS Code: `File > Open Folder... > D:\PoC\SSIS\Tools` (or wherever this
+workspace/folder** -- in VS Code: `File > Open Folder... > <your path>\Tools` (or wherever this
 folder ends up on the client machine) -- not a parent folder containing `Tools\` as a subfolder,
 and not the generated solution either (see above). If a parent folder is opened instead, Copilot
 looks for `.github/copilot-instructions.md` at THAT root, won't find it, and silently skips it --
@@ -323,7 +323,7 @@ over from an earlier chat/session automatically the way auto-loaded instructions
 **Claude Code:** slash commands (`/ssisx-extract`, `/ssisx-rewrite`, ...) only resolve when
 `.claude/commands/` sits at the project root Claude Code was started against -- run `claude`
 from inside `Tools\` itself (`cd Tools && claude`), or add it as a working directory
-(`claude --add-dir D:\PoC\SSIS\Tools`). If Claude was started from a parent folder or the
+(`claude --add-dir <your path>\Tools`). If Claude was started from a parent folder or the
 generated solution's own folder instead, the `/ssisx-*` commands above simply won't exist --
 point it at `COPILOT_GUIDE.md` or `<out>\HOW-TO-FILL-GAPS.md` directly instead (Claude Code has
 no auto-loaded-instructions file the way `.github/copilot-instructions.md` is for Copilot; tell
@@ -416,7 +416,7 @@ walkthrough, not just four disconnected commands -- swap both paths for your own
 (and `--package`/`LoadEmployees` for a real package name, once you know it from `extract`'s own
 `inventory.csv`) and everything else can stay as written. `--etl-core Etl.Core --fills
 fills-library` assume you're running from inside `Tools\` (see "One-time setup" above); use the
-full path (`D:\PoC\SSIS\Tools\Etl.Core`, `D:\PoC\SSIS\Tools\fills-library`) instead if you're not.
+full path (`<your path>\Tools\Etl.Core`, `<your path>\Tools\fills-library`) instead if you're not.
 
 | Command | Input | Output (summary) | Example |
 |---|---|---|---|
@@ -441,7 +441,7 @@ A few rules apply to EVERY command below, stated once here rather than repeated 
   to `ssisx.exe`'s/`svk.exe`'s own location, and not relative to `Tools\`. If you `cd` into
   `Tools\` first (as every example in this file assumes), a bare `out` means `Tools\out`; if you
   run the same command from somewhere else, it means `<wherever-you-are>\out` instead. Absolute
-  paths (`C:\client-packages`, `D:\PoC\SSIS\Tools\out`) always work regardless of your current
+  paths (`C:\client-packages`, `<your path>\Tools\out`) always work regardless of your current
   directory, and are the safer choice the moment you're not certain what's currently `cd`'d.
 - **`--out`/`--spec` folders never need to exist beforehand** -- `extract`/`generate` create
   `<out>\` (and every subfolder under it) the first time they run; `walkthrough`/`sampledata`'s
@@ -461,7 +461,7 @@ A few rules apply to EVERY command below, stated once here rather than repeated 
   not something `generate` creates for you: `--etl-core` names wherever the `Etl.Core\` folder
   from this same `Tools\` tree currently sits (the examples in the table above assume you're
   running from `Tools\` itself, so a bare `Etl.Core` resolves correctly; from anywhere else, use
-  the full path, e.g. `D:\PoC\SSIS\Tools\Etl.Core`), and `--fills` names the durable `fills-library\`
+  the full path, e.g. `<your path>\Tools\Etl.Core`), and `--fills` names the durable `fills-library\`
   folder (also at the `Tools\` root, tracked in git) -- **never** `<out>\fills`, which doesn't
   exist and wouldn't survive `<out>\` being deleted anyway. Both are safe to point at an empty
   folder the very first time; `--fills` starts genuinely empty until a human/AI writes into it.
