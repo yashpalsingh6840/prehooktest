@@ -64,6 +64,29 @@ public class ApplyTestsCommandTests : IDisposable
     }
 
     [Fact]
+    public void Run_RecordsWhetherTargetsAreNamedInTheReadme_AndWarnsOnAMiss()
+    {
+        WriteGeneratedPackage();
+        File.WriteAllText(Path.Combine(_root, "generate", Package, "README.md"),
+            "| 1 | Load | `internal async Task DFT_Load(IUnitOfWork uow, CancellationToken ct)` |\n");
+        WriteMoreTest("GoodMoreTests.cs", "// ssisx-more-test: Author=me Date=2026-09-06 Targets=Pkg.DFT_Load\nclass A {}\n");
+        WriteMoreTest("BadMoreTests.cs", "// ssisx-more-test: Author=me Date=2026-09-06 Targets=Pkg.NoSuchMethod\nclass B {}\n");
+
+        var writer = new StringWriter();
+        var original = Console.Out;
+        Console.SetOut(writer);
+        int exitCode;
+        try { exitCode = ApplyTestsCommand.Run(["--out", _root]); }
+        finally { Console.SetOut(original); }
+
+        Assert.Equal(0, exitCode); // a miss is a warning, never a refusal
+        var manifest = ReadManifest();
+        Assert.True(manifest.Single(r => r.FileName == "GoodMoreTests.cs").TargetsResolved);
+        Assert.False(manifest.Single(r => r.FileName == "BadMoreTests.cs").TargetsResolved);
+        Assert.Contains("Targets 'Pkg.NoSuchMethod' is not named in", writer.ToString());
+    }
+
+    [Fact]
     public void Run_CopiesAnUnattributedFile_ButFlagsItAsUndocumented()
     {
         WriteGeneratedPackage();
