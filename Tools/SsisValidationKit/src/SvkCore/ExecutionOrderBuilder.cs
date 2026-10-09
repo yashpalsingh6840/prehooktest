@@ -21,6 +21,17 @@ public static class ExecutionOrderBuilder
         return steps;
     }
 
+    /// <summary>Phase 7.4 of the independent-review fix plan: the same walk, over one event
+    /// handler's own children/Dag instead of the package root's -- an EventHandlerSpec is
+    /// structurally a container just like ExecutableSpec (see its own doc comment), so nothing
+    /// new is needed here beyond exposing the existing recursion for a second root.</summary>
+    public static List<ExecutionStep> Build(EventHandlerSpec handler)
+    {
+        var steps = new List<ExecutionStep>();
+        Walk(handler.Children, handler.Dag, depth: 0, steps);
+        return steps;
+    }
+
     private static void Walk(List<ExecutableSpec> children, ControlFlowDagSpec dag, int depth, List<ExecutionStep> steps)
     {
         if (children.Count == 0) return;
