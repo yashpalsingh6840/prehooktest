@@ -112,7 +112,11 @@ internal static class Program
               --out <dir>       Output directory (everything below lands here).
               --package <name>  Only this package (repeatable/comma-splittable) -- see above.
               --no-redact       Do not strip Password=/Pwd= from connection strings.
-                                 Off by default.
+                                 Off by default. NOTE: default redaction removes
+                                 passwords ONLY. spec.json still contains user IDs,
+                                 server and database names, file paths and author/machine
+                                 names -- treat the extract output as client-confidential
+                                 and do not share it outside the engagement.
               --recursive       With a directory --input, search subdirectories for every
                                  .dtproj instead of expecting exactly one at the top level.
               --fail-under <pct> Exit 3 if any extracted package's coverage percentage

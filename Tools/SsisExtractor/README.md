@@ -17,7 +17,11 @@ its own solution, built with plain `dotnet build`, and never referenced by anyth
 
 Given a `.dtproj`, a single `.dtsx`, or a directory containing one, `ssisx extract` reads
 the raw XML directly (no SSIS install, no GAC, no Windows-only object model on the main
-path -- plan §2.1) and writes deterministic, redacted, lossless JSON:
+path -- plan §2.1) and writes deterministic, lossless JSON. Default redaction strips passwords only (`Password=`/`Pwd=`
+in connection strings): the spec still contains user IDs, server/database names, file paths and
+author/machine names, so treat it as client-confidential (the portfolio digest that `Run-Survey.ps1`
+exports is separate: it is built from an allow-list of non-identifying counts and categories). The
+spec covers:
 
 - Project level: deployment model, provenance, package manifest, project parameters, build configurations.
 - Package level: identity/provenance/versioning/protection, execution semantics,
