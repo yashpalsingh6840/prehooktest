@@ -197,7 +197,13 @@ if ($extractExit -ne 0) {
         }
     }
     if ($hardFailureRows.Count -gt 0) {
-        Write-Error "ssisx extract failed with exit code $extractExit -- genuine load failure(s) in load-failures.md (not just duplicate-name/package-not-found skips):`n$($hardFailureRows -join "`n")" -ErrorAction Stop
+        # One unreadable package must not cost the rest of the portfolio (every other package
+        # extracted fine and load-failures.md names the bad one). Abort only when NOTHING extracted.
+        $specCount = @(Get-ChildItem -Path (Join-Path $extractOut 'packages') -Filter '*.spec.json' -ErrorAction SilentlyContinue).Count
+        if ($specCount -eq 0) {
+            Write-Error "ssisx extract exit code $extractExit and NO package could be read -- see $loadFailuresPath :`n$($hardFailureRows -join "`n")" -ErrorAction Stop
+        }
+        Write-Warning "ssisx extract exited ${extractExit}: $($hardFailureRows.Count) package(s) could not be read and are NOT in this run (the other $specCount continue) -- see $loadFailuresPath :`n$($hardFailureRows -join "`n")"
     }
     elseif (Test-Path $loadFailuresPath) {
         Write-Warning "ssisx extract exited $extractExit, but load-failures.md shows only benign duplicate-name/package-not-found skips -- continuing to Step 2 anyway. See $loadFailuresPath."
