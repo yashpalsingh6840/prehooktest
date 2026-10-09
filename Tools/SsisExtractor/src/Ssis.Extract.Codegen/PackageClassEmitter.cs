@@ -1058,9 +1058,12 @@ public static class PackageClassEmitter
 
         var rootFlowGroups = rootNodes.Select(FirstFlowGroup).Distinct().ToList();
         var showHeaders = rootFlowGroups.Count > 1;
-        var displayNum = rootFlowGroups.Select((g, i) => (g, i)).ToDictionary(x => x.g, x => x.i + 1);
+        // Numbered in the order headers are actually PRINTED (a flow group that only ever runs
+        // inside a concurrent wave never gets a header, so numbering by group index left gaps such
+        // as a lone "Flow 3").
+        var displayNum = new Dictionary<int, int>();
         var groupDisplayNames = rootNodes.GroupBy(FirstFlowGroup)
-            .ToDictionary(g => g.Key, g => string.Join(" → ", g.Select(NodeDisplayName)));
+            .ToDictionary(g => g.Key, g => string.Join(" -> ", g.Select(NodeDisplayName)));
 
         int? lastPrintedFlowGroup = null;
         var isFirstSegment = true;
@@ -1073,7 +1076,12 @@ public static class PackageClassEmitter
                 if (lastPrintedFlowGroup != group)
                 {
                     if (!isFirstSegment) run.Blank();
-                    if (showHeaders) run.Line($"// Flow {displayNum[group]}: {groupDisplayNames[group]}");
+                    if (showHeaders)
+                    {
+                        if (!displayNum.TryGetValue(group, out var flowNumber))
+                            displayNum[group] = flowNumber = displayNum.Count + 1;
+                        run.Line($"// Flow {flowNumber}: {groupDisplayNames[group]}");
+                    }
                     lastPrintedFlowGroup = group;
                 }
 
