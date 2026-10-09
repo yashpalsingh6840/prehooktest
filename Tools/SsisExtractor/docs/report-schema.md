@@ -1,12 +1,12 @@
 # report contract
 
 Status: **slice 5** (see `../../../Docs/Phase0-Extractor-Plan.md` §8). This document covers what
-`ssisx report` and `ssisx diff` write; `docs/spec-schema.md` covers `ssisx extract`'s
+`ssisx extract` and `ssisx extract` write; `docs/spec-schema.md` covers `ssisx extract`'s
 `spec.json` contract separately -- `report` derives everything below from the same parsed
 package model `extract`/`graph` use, but doesn't read `extract`'s own JSON output back in
 (see `ReportCommand`'s doc comment for why).
 
-## Files written by `ssisx report --out <dir>`
+## Files written by `ssisx extract --out <dir>`
 
 ```
 <dir>/
@@ -122,7 +122,7 @@ to the specific patterns the plan names -- `GETDATE()`, `GETUTCDATE()`, `NEWID()
 crossed) to whichever `OleDbDestination` ultimately lands the value, resolving
 `TargetTable`/`TargetColumn` from that component's own `OpenRowset`/`ColumnMappings`.
 
-**Verified against this repo's own packages, not just synthetic fixtures**: `ssisx report`
+**Verified against this repo's own packages, not just synthetic fixtures**: `ssisx extract`
 against the PoC currently finds exactly the three columns this repo's own root
 `CLAUDE.md` (§5.8's worked example) names --
 `dbo.Employee.LoadedAtUtc`, `dbo.Department.LoadedAtUtc`, `dbo.Designation.LoadedAtUtc`,
@@ -213,7 +213,7 @@ computes a three-way `Outcome` instead of a boolean: `Pass` only when every tabl
 effect has no checker (exit code 3, never collapsed into `Pass`); `Fail` otherwise. See
 `Validation/docs/gate3-harness.md`'s own section on this.
 
-**A real bug was caught wiring this into `ssisx conformance`'s `TargetSchema` evidence, not
+**A real bug was caught wiring this into `ssisx extract`'s `TargetSchema` evidence, not
 shipped:** the synthetic Lookup/Conditional Split fixture has three OLE DB Destinations all
 left at SSIS's default component name ("OLE DB Destination") -- joining candidates back to
 their destination by `(DataFlowTaskPath, Name)` collided and crashed with a duplicate-key
@@ -221,7 +221,7 @@ exception. Fixed by joining on the destination's own `RefId` instead (always uni
 same identity every rule ID in this tool already relies on elsewhere. Pinned by
 `PrimaryKeyInferenceTests.SyntheticLookupSplit_HandlesThreeDestinationsSharingTheSameDefaultName`.
 
-**Also folded into `ssisx conformance`'s `TargetSchema` rule evidence** (not a separate rule
+**Also folded into `ssisx extract`'s `TargetSchema` rule evidence** (not a separate rule
 category) -- a candidate PK appears right next to the column contract a reviewer is already
 reading, rather than requiring a cross-reference into a second file.
 
@@ -302,7 +302,7 @@ a table B reads, dotted and labelled). The implicit half is the valuable one: it
 in the schedule and in nobody's documentation. This PoC produces **zero** edges of either
 kind, correctly -- its two packages write disjoint tables and neither calls the other.
 
-## `ssisx diff` (plan §6.2)
+## `ssisx extract` (plan §6.2)
 
 Semantic diff between two versions of a package, each side a `.dtsx` or an `.ispac`. Writes
 markdown (stdout, or `--out` plus a sibling `.json`). Compares `PackageProperties`,
@@ -457,7 +457,7 @@ extractor):
 (model), `DtsxPackageReader.ReadScriptTask` reading both element types (reader), a new
 `script-source-stripped` (RewriteEffort/Error) finding for the case plan §4.5 calls out --
 a `<ScriptProject>` with a `<BinaryItem>` but no `<ProjectItem>` at all, i.e. source
-genuinely gone -- and `ssisx report`'s `scripts/<Package>/<Task>/<relative path>` output
+genuinely gone -- and `ssisx extract`'s `scripts/<Package>/<Task>/<relative path>` output
 tree (plan §6.1), one file per `ProjectItem`, written with its own declared `Encoding`
 rather than always defaulting to UTF-8, so the one `UTF16LE` item round-trips as the
 correct bytes rather than being silently re-encoded.
@@ -524,7 +524,7 @@ per-element *identity* a genuine SSDT-authored Script Component would produce --
 Script Task, no real SSDT-authored Script Component was available anywhere in this repo to
 read for ground truth (only a Script *Task* was, `SSIS/ScriptTest.dtsx`). So
 `SourceCodeItems` is kept as an ordered list of opaque text blobs, never assumed to be "one
-element = ScriptMain.cs" the way Script Task's named `ProjectItems` list is. `ssisx report`
+element = ScriptMain.cs" the way Script Task's named `ProjectItems` list is. `ssisx extract`
 reflects this honestly: each element is written to `scripts/<Package>/<Task>/<Component>/
 source-<index>.cs|.vb|.txt` (extension from `ScriptLanguage`), not a real recovered file
 name. `BinaryCode`'s elements carry no name at all to even capture -- only
@@ -548,7 +548,7 @@ Component's output at all.
 `script-component-present` (RewriteEffort/Error) finding, parallel to `script-task-present`
 but scoped to a pipeline component's own location (`<DataFlowTask RefId>/<Component Name>`);
 the same `script-source-stripped` finding, reused rather than duplicated, firing from either
-the executable-level Script Task branch or this component-level branch; `ssisx report`'s
+the executable-level Script Task branch or this component-level branch; `ssisx extract`'s
 `scripts/` output (above); and a new `ComplexityStats.ScriptComponentCount`, weighted
 identically to `ScriptTaskCount` (`weights.ScriptTask`, no separate config key -- both
 represent the same "arbitrary code, no structural model" risk) and folded into the same
@@ -589,7 +589,7 @@ Verified real, not assumed: extracting it produces `ParallelLevels[0]` with all 
 roots in one level (`SQL_CreateLoadATemp`, `DFT_DirectCopy`, `DFT_ErrorRouting`), then two
 singleton levels for branch 1's remaining chain -- exactly the "independent chains of
 different lengths" case `ParallelLevels`' own doc comment names as a documented limit, now
-backed by a real fixture instead of only prose. 100% coverage; `ssisx report`'s
+backed by a real fixture instead of only prose. 100% coverage; `ssisx extract`'s
 `ObservableEffectsBuilder` correctly reports the Script Component as `UncharacterizedTask`/
 `NeedsHumanReview` and all 5 destination tables as `Verifiable` `SqlTable` effects. Pinned by
 `tests/Ssis.Extract.Tests/SyntheticParallelShapesTests.cs` (8 tests).

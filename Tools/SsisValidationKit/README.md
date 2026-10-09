@@ -71,12 +71,12 @@ and main-flow source genuinely share key values in the intended ~70/30 match/no-
   order), with an explicit callout wherever `ssisx extract`'s own `Dag.ParallelLevels` says SSIS
   ran executables concurrently -- confirm the rewrite's own sequencing there is acceptable, or
   flag it for redesign. Under each Data Flow Task, every component's inputs/outputs/lineage
-  source plus its matching `ssisx conformance` `DATA-FLOW:<RefId>` rule ID. Also embeds a Mermaid
+  source plus its matching `ssisx extract` `DATA-FLOW:<RefId>` rule ID. Also embeds a Mermaid
   control-flow diagram (execution order/parallel branches at the package/container level) and a
   Mermaid data-flow diagram per Data Flow Task (component-to-component edges) -- both render
   inline wherever the `.md` is viewed (GitHub, most Markdown-aware editors).
 - `claims/<Package>.claims.json` -- **human-owned, never overwritten** once it exists (same
-  lifecycle as `ssisx conformance`'s own claim files): `Status` (`NotValidated`/`Validated`/
+  lifecycle as `ssisx extract`'s own claim files): `Status` (`NotValidated`/`Validated`/
   `Blocked`), `Reviewer`, `ReviewedDate`, `Note`, keyed by the linked rule ID. Re-running
   `walkthrough` only adds stubs for rules that didn't exist in the file yet; an existing entry
   is never touched. Verified: hand-editing an entry and re-running survives the edit and shows

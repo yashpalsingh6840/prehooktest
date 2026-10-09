@@ -385,7 +385,7 @@ public static class AiPacketEmitter
         if (isScriptTask)
         {
             return $$"""
-                A **second `partial` part** of the class `ssisx generate --seams` already emitted for this
+                A **second `partial` part** of the class `ssisx generate` already emitted for this
                 task, implementing its one unimplemented seam. Do NOT write the `ILoadTask` implementation,
                 the `Name` property, or the `StepResult` -- all of that is generated already. The skeleton
                 below is the COMPLETE file to respond with (same `using`s, same namespace, same class name
@@ -504,7 +504,7 @@ public static class AiPacketEmitter
         """;
 
     private const string ScriptTaskContract = """
-        A **second `partial` part** of the class `ssisx generate --seams` already emitted for this
+        A **second `partial` part** of the class `ssisx generate` already emitted for this
         task, implementing its one unimplemented seam. Do NOT write the `ILoadTask` implementation,
         the `Name` property, or the `StepResult` -- all of that is generated already. Write only this:
 
@@ -554,7 +554,7 @@ public static class AiPacketEmitter
     private const string ScriptComponentContract = """
         The body of ONE method computing EVERY column this Script Component produces, together, for
         a single row -- not one method per column. It will be spliced into the generated transform as
-        a `partial` method returning the combined record `ssisx generate --seams` already declared, so
+        a `partial` method returning the combined record `ssisx generate` already declared, so
         it must be a pure function of the row:
 
         ```csharp

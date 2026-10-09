@@ -1,5 +1,13 @@
 # SSIS PoC — CSV → Derived Column → SQL Server
 
+> **Status note.** The SSIS packages, SQL scripts, sample data, `SSIS.sln` and `Scripts/` that the
+> rest of this file describes were moved out of this repository (commit `2f212bf`), so the
+> "Layout" below is **historical** and its paths (`SSIS.sln`, `Data/Input/...`) no longer exist
+> here. What lives in this repo now is the tooling: `Tools/SsisExtractor` (`ssisx`),
+> `Tools/SsisValidationKit` (`svk`), `Tools/Etl.Core` (the runtime library generated code targets),
+> `Validation/`, `ClientMigration/` and `Docs/`. Start with `Tools/README.md` and
+> `Docs/Tool-Handover-Overview.md`.
+
 A minimal SSIS (Project Deployment Model) package that demonstrates the three
 capabilities asked for:
 

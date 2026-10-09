@@ -3,7 +3,7 @@
 Status: **slice 5** (see `../../../Docs/Phase0-Extractor-Plan.md` §8 for the build-slice list).
 This document describes what `ssisx extract` writes today; it will grow with each slice
 rather than being rewritten, so a diff on this file is itself a changelog of the contract.
-`ssisx report`/`ssisx diff` output is documented separately in `report-schema.md`.
+`ssisx extract`/`ssisx extract` output is documented separately in `report-schema.md`.
 
 ## Input forms
 
@@ -27,7 +27,7 @@ the built `.ispac` produce the same 100% coverage and the same structure as from
   packages/<Package>.spec.json   one per package
 ```
 
-## Files written by `ssisx graph --out <dir>` (slice 3)
+## Files written by `ssisx extract --out <dir>` (slice 3)
 
 ```
 <dir>/
@@ -93,7 +93,7 @@ see its own row below for why:
 |---|---|---|
 | `Microsoft.ExecuteSQLTask` | `ExecuteSqlTask` | Full SQL text (`SqlStatementSource`), connection resolved by name via the task's DTSID reference against the package's own connection managers. `ParameterBindings`/`ResultBindings` are best-effort -- neither PoC package's task uses them. |
 | `Microsoft.Pipeline` | `DataFlowTask` | Full pipeline model (`Pipeline`) plus derived column lineage (`Lineage`) -- see the next section. |
-| `Microsoft.ScriptTask` | `ScriptTask` | Language, project name, VSTA version, `ReadOnlyVariables`/`ReadWriteVariables`, plus every `ProjectItem` (the VSTA project's own source/support files, verbatim text) and every `BinaryItem`'s name (a precompiled cache, content deliberately not captured). No entry-point field: confirmed the saved `.dtsx` carries none for a VSTA-hosted Script Task (the only kind SSIS 17 creates) -- by convention it's always `ScriptMain` inside a `ScriptMain.cs`/`.vb` project item. See docs/report-schema.md's "Script Task source extraction" section for the full evidence (a real SSDT-authored Script Task, not just the synthetic fixture) and `ssisx report`'s `scripts/<Package>/<Task>/` output. |
+| `Microsoft.ScriptTask` | `ScriptTask` | Language, project name, VSTA version, `ReadOnlyVariables`/`ReadWriteVariables`, plus every `ProjectItem` (the VSTA project's own source/support files, verbatim text) and every `BinaryItem`'s name (a precompiled cache, content deliberately not captured). No entry-point field: confirmed the saved `.dtsx` carries none for a VSTA-hosted Script Task (the only kind SSIS 17 creates) -- by convention it's always `ScriptMain` inside a `ScriptMain.cs`/`.vb` project item. See docs/report-schema.md's "Script Task source extraction" section for the full evidence (a real SSDT-authored Script Task, not just the synthetic fixture) and `ssisx extract`'s `scripts/<Package>/<Task>/` output. |
 | `STOCK:FOREACHLOOP` | `ForEachLoop` (in addition to being a real container) | Enumerator config + variable mappings -- these live in `<ForEachEnumerator>`/`<ForEachVariableMappings>`, siblings of `<Executables>`, not inside `<ObjectData>` (this executable type doesn't have one). Before this payload existed those two elements were invisible to both the model and the coverage percentage -- see report-schema.md for the fix. Bespoke parsing covers the File enumerator only; any other enumerator type gets `EnumeratorCreationName` plus a raw XML fallback, same honesty pattern as `UnmappedTask`. |
 | anything else | `UnmappedTask` | Plan's mandatory "anything else" row -- raw `DTS:ObjectData` XML, so an unanticipated task type on a client's 50 packages is loud, not silently skipped. |
 
@@ -182,7 +182,7 @@ already established for the control-flow DAG. Type/length-narrowing detection al
 lineage chain (also mentioned in plan §5.1) is **not yet implemented** -- noted as deferred
 rather than silently absent.
 
-`ssisx graph --input <path> --out <dir>` renders this into `<dir>/lineage/
+`ssisx extract --input <path> --out <dir>` renders this into `<dir>/lineage/
 <Package>__<DataFlowTask path>.mmd` (Mermaid) and `.dot` (Graphviz) pairs, one per Data Flow
 Task, using the same node/edge set: one subgraph per component, a node per *produced*
 (non-error output) column plus a node per input column of a "sink" component (no real

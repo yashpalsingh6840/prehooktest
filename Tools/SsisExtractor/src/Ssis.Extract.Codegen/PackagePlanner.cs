@@ -1951,7 +1951,7 @@ public static class PackagePlanner
             // executable type stays Unclassified and therefore lands in GapTier.MissingToolSupport.
             var isScriptTask = executable.ScriptTask is not null;
             gaps.Add(new GenerationGap(executable.ObjectName ?? refId,
-                $"executable type '{executable.ExecutableType}' is not supported by this planner yet -- only Data Flow Task, Execute SQL Task, and File System Task are",
+                $"executable type '{executable.ExecutableType}' is not supported by this planner yet -- only Data Flow Task, Execute SQL Task, File System Task, Script Task, Expression Task, Sequence Container, ForEach Loop and For Loop are",
                 Kind: isScriptTask ? GapKind.ScriptTask : GapKind.Unclassified,
                 EvidenceRefId: isScriptTask ? executable.RefId : null));
         }

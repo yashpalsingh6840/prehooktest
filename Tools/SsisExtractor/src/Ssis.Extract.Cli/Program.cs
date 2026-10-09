@@ -201,10 +201,9 @@ internal static class Program
             comparison against the original package's real behavior, is the caller's own
             job (Validation/ in this repo's own dev environment shows the shape of that,
             but it depends on this project's own captured corpus and is not part of what
-            ships here). Covers exactly milestone 1's scenario: Flat File Source ->
-            [Derived Column] -> OLE DB Destination (fast load), N flows per package,
-            Execute SQL Task as pre-load. Anything else (a non-fast-load destination, a
-            flow with no Flat File Source, a SQL-command destination, an untranslatable
+            ships here). Supports the component and flow shapes listed in the tool
+            handover overview (section 6); anything else (an unsupported component, a
+            destination that is not configured for fast load, an untranslatable
             expression) degrades that one piece to a GenerationGap rather than a guess --
             every gap, with its reason, is listed in generate-report.md alongside how many
             files each package produced.
@@ -237,8 +236,9 @@ internal static class Program
             equivalent of, on the strength of nothing but "maybe someone configures it
             later" -- with it off, no notifier is resolved, no email code is emitted, and
             appsettings.json carries no Notification section. Pass it once real
-            recipients/SMTP settings exist to configure (a {Package}.Notification gap is then
-            reported, same non-blocking shape as every other "fill this in by hand" gap).
+            recipients/SMTP settings exist to configure. A non-blocking {Package}.Notification
+            advisory is reported either way (its wording says whether notification wiring was
+            generated), same shape as every other "fill this in by hand" gap.
             --framework selects the generated solution's target framework -- net10.0
             (default, unchanged) or net8.0. This is not just a TargetFramework string: Etl.Core's
             EF Core SqlServer provider (10.0.11) targets net10.0 ONLY, so net8.0 pins a
@@ -264,7 +264,7 @@ internal static class Program
             seam is filled -- the alternative is a package that builds clean while silently
             missing those columns, which is exactly the failure class this tool otherwise
             refuses to allow. A Script Task's own seam is ALWAYS generated unconditionally
-            (it can never be silently dropped, regardless of any flag). --seams is accepted
+            (it can never be silently dropped, regardless of any flag). The old --seams flag is accepted
             as a no-op (it's already the default). --unsafe-skip-seams is ALSO currently
             accepted as a no-op (disabled 2026-09-22, on the user's own explicit call) --
             it used to opt back into a silent-omission behavior for a Script Component's own
@@ -279,7 +279,7 @@ internal static class Program
 
             apply-fills options: copies hand-maintained Tier-2 fills -- the second part of a
             generated partial class, implementing the Script-Component or RunScriptAsync seams
-            'generate --seams' emitted -- from <out>/fills/<Package>/*.cs into
+            'generate' emitted -- from <out>/fills/<Package>/*.cs into
             <out>/generate/<Package>/Fills/. Reads fills/ and never writes to it. Validation
             is the real point: a fill implementing a seam no gap asked for is reported as
             ORPHANED and deliberately not copied (it usually means the package changed and

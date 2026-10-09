@@ -2,11 +2,11 @@
 
 Status: **slice 5 of 6 complete, minus `pull`; slice 6's object-model oracle also done;
 Script Task AND Script Component source extraction (plan §4.5, both halves) also done;
-`ssisx conformance` (gate 1) and `ssisx testgen` + `Ssis.Runtime.Expressions` (gate 2) of the
+`ssisx extract` (gate 1 conformance rules and gate 2 generated expression tests, via `Ssis.Runtime.Expressions`) of the
 migration-validation plan — also done**
 (build plan: `../../Docs/Phase0-Extractor-Plan.md` §8). Slice 6 bundles two things: `enrich`
 (needs SSISDB catalog access this engagement does not have, plan §11 decision 4 -- **out
-of scope rather than pending**, same as slice 5's `pull`; `ssisx diff` against a deployed
+of scope rather than pending**, same as slice 5's `pull`; `ssisx extract` against a deployed
 `.ispac` covers the drift-detection use case `pull` existed to serve, offline) and the
 object-model oracle (plan §7.3, needs only local SSIS/GAC, not catalog access -- built,
 see below). Zero coupling to the PoC's own `SSIS.sln`/build (plan §2.2) -- the main tool is
@@ -39,7 +39,7 @@ path -- plan §2.1) and writes deterministic, redacted, lossless JSON:
 - **Column-level lineage (slice 3, plan §5.1):** derived from the pipeline model by
   `Ssis.Extract.Dtsx.LineageBuilder` -- source-to-target edges (including expression-derived
   hops), constant columns (no upstream source, e.g. `GETUTCDATE()`), and unused columns
-  (produced, never consumed). `ssisx graph` renders it as Mermaid (`.mmd`) and Graphviz
+  (produced, never consumed). `ssisx extract` renders it as Mermaid (`.mmd`) and Graphviz
   (`.dot`) diagrams, one per Data Flow Task.
 - **Coverage percentage (plan §7.2):** `ssisx extract --fail-under <pct>` gates the exit
   code on it. Both PoC packages sat around ~19-20% through slice 2 (pipeline internals were
@@ -48,7 +48,7 @@ path -- plan §2.1) and writes deterministic, redacted, lossless JSON:
   unrecognized task type -- is still captured verbatim rather than dropped, in
   `PackageSpec.Unmapped` / `ExecutableSpec.UnmappedTask`.
 - **Complexity scoring, findings, non-determinism manifest (slice 4, plan §5.6-§5.8):**
-  `ssisx report` produces `inventory.csv/.md` (per-package counts + weighted complexity
+  `ssisx extract` produces `inventory.csv/.md` (per-package counts + weighted complexity
   score + Simple/SqlHeavy/Procedural/HighRisk classification), `findings.csv/.md` (23 named
   rules across rewrite-effort/semantic-risk/environment-coupling/dead-or-suspicious/non-
   determinism categories), `nondeterministic.json` (the phase-0 → phase-2 diff-harness
@@ -67,7 +67,7 @@ path -- plan §2.1) and writes deterministic, redacted, lossless JSON:
   only in the schedule and nobody's documentation.
 - **`.ispac` input (slice 5):** an `.ispac` is a zip, so `extract`/`graph`/`report`/`diff` all
   accept one directly -- no SSIS install, no catalog.
-- **`ssisx diff` (slice 5, plan §6.2):** semantic (not textual) diff between two versions of a
+- **`ssisx extract` (slice 5, plan §6.2):** semantic (not textual) diff between two versions of a
   package -- typically repo source vs a deployed `.ispac`, answering "which packages can I not
   trust the source of". Exits 1 on *semantic* drift only, so it survives as a CI gate.
 
@@ -151,7 +151,7 @@ Script Task that happened to be on disk showed the opposite: the source is plain
 cache of that same code, not the only copy -- captured by name only
 (`ScriptTaskPayload.BinaryItemNames`), never by content.
 
-`ssisx report` now writes every `ProjectItem` to `scripts/<Package>/<Task>/<relative path>`
+`ssisx extract` now writes every `ProjectItem` to `scripts/<Package>/<Task>/<relative path>`
 (plan §6.1), honoring each item's own declared `Encoding` rather than always defaulting to
 UTF-8 (one internal item observed is `UTF16LE`). A new `script-source-stripped`
 (RewriteEffort/Error) finding fires for the one case plan §4.5 asks to be flagged loudly --
@@ -160,7 +160,7 @@ genuinely gone -- not yet observed on any real package, verified instead with a 
 test constructing that XML shape by hand. Full detail in `docs/report-schema.md`'s own
 "Script Task source extraction" section.
 
-### Gate 1 — spec conformance (`ssisx conformance`)
+### Gate 1 — spec conformance (`ssisx extract`)
 
 **The first output this tool produces that something else consumes rather than a human
 reads.** Everything above describes the old package; this turns the spec into the list of
@@ -168,8 +168,8 @@ obligations a replacement must satisfy, and an exit code CI can gate on — gate
 `../../Docs/Migration-Validation-Plan.md` §3.
 
 ```powershell
-ssisx conformance --input ..\..\SSIS --out out          # generate rules + claim stubs
-ssisx conformance --input ..\..\SSIS --out out --check   # exit 1 unless all accounted for
+ssisx extract --input ..\..\SSIS --out out          # generate rules + claim stubs
+ssisx extract --input ..\..\SSIS --out out --check   # exit 1 unless all accounted for
 ```
 
 Ten rule categories (control flow, ordering, data flow, source/target columns, target
@@ -192,7 +192,7 @@ Gate 1 proves nothing is *missing*; it does not prove anything is *correct* (tha
 reported separately, so a green percentage is never mistaken for a working rewrite. Full
 detail in `docs/conformance-schema.md`.
 
-### Gate 2 — expression semantics + generated tests (`Ssis.Runtime.Expressions` + `ssisx testgen`)
+### Gate 2 — expression semantics + generated tests (`Ssis.Runtime.Expressions` + `ssisx extract`)
 
 **The first output built on top of the extractor's own separately-verified test oracle rather
 than the extractor's own model.** Gate 1 proves nothing is missing; gate 2 (plan §4) starts
@@ -210,13 +210,13 @@ Two pieces:
   culture-aware; `(DT_WSTR,n)` truncation is a hard error, never silent; `(DT_I4)` rounds
   half-to-even and casts `TRUE` to **-1**; `SUBSTRING`/`TOKEN`/`FINDSTRING` all have edge
   cases that don't match .NET's own string APIs.
-- **`ssisx testgen`** — generates an xUnit test file per package from every Derived Column
+- **`ssisx extract`** — generates an xUnit test file per package from every Derived Column
   expression, with boundary cases (NULL/empty operand, over-length cast, too-short
   `SUBSTRING` window, case-folding probe) computed by evaluating the expression through
   the library **at generation time** rather than hand-authored.
 
 ```powershell
-ssisx testgen --input ..\..\SSIS --out out
+ssisx extract --input ..\..\SSIS --out out
 ```
 
 Measured on this PoC: **5 expressions covered, 3 skipped** (the three `LoadedAtUtc` columns'
@@ -256,7 +256,7 @@ Unlike Script Task, no real SSDT-authored Script Component was available anywher
 repo to read for ground truth, so `ScriptComponentPayload.SourceCodeItems` is kept as an
 ordered list of opaque text blobs -- the array *shape* is confirmed real (set through the
 object model's own property system and read back), but per-element file identity is not,
-so `ssisx report` writes `scripts/<Package>/<Task>/<Component>/source-<index>.cs|.vb|.txt`
+so `ssisx extract` writes `scripts/<Package>/<Task>/<Component>/source-<index>.cs|.vb|.txt`
 rather than a recovered real file name. Full evidence, the `SyntheticScriptComponent.dtsx`
 fixture (which also reconfirms Derived Column's passthrough-lineage rule on a third
 component type), and the new `script-component-present` finding + `ComplexityStats.
@@ -321,7 +321,7 @@ not `.sln` -- same `dotnet build`/`dotnet test` commands work on either.)
 ## Portfolio survey (`scripts/`, added 2026-08-25) -- what ships to a client machine
 
 **The digest now answers the actual sizing question, not just complexity (added 2026-08-26):**
-alongside coverage/complexity/findings, `ssisx report` calls `ssisx generate`'s own planner
+alongside coverage/complexity/findings, `ssisx extract` calls `ssisx generate`'s own planner
 per package (in-memory, no C# written to disk) and reports how many packages would generate
 with zero BLOCKING gaps -- see `generation-readiness.md`, the digest's "Generatable" line, and
 its "GENERATION GAP REASONS" section. A `{Package}.Notification` gap is never counted as
@@ -330,7 +330,7 @@ generated project from compiling/running) -- see `PortfolioDigest.IsBlockingGap`
 
 `scripts/Run-Survey.ps1` (and `Run-Survey.bat`, a PowerShell-execution-policy-proof twin
 for locked-down machines) is the thing that actually leaves this repo: a wrapper that runs
-`ssisx report` + `ssisx conformance` over a client's own package folder and produces two
+`ssisx extract` over a client's own package folder and produces two
 tiers of output -- the full survey (SQL text, script source, table/server names; stays on
 their machine) and a counts-only digest (`portfolio-digest.md/json`, package names reduced
 to `PKG-nnn`) that's small enough and sanitized enough to actually send back.
@@ -391,7 +391,7 @@ synthetic-`PackageSpec` tests couldn't have found, since they never modeled
 `ForEachLoopPayload.VariableMappings` in the first place. The parts that *are* exercised by
 the real PoC packages (Simple/Procedural classification, the
 `error-output-unrouted`/`hardcoded-connection-string` findings, the `GETUTCDATE()` manifest
-rows) are checked by actually running `ssisx report` against the PoC and reading its
+rows) are checked by actually running `ssisx extract` against the PoC and reading its
 output, not (yet) a golden-file test the way `extract`'s spec.json is -- worth adding if
 this report output needs to stay pinned byte-for-byte the way spec.json does.
 
@@ -440,7 +440,7 @@ evaluates something differently than what was originally measured (docs/gate2-sc
 
 **`pull` and `enrich` are out of scope, not pending.** Both need read access to the client's
 SSISDB catalog, which this engagement does not have (plan §11 decision 4). They exit 2 with a
-message saying so and pointing at `ssisx diff` against a deployed `.ispac`, which covers the
+message saying so and pointing at `ssisx extract` against a deployed `.ispac`, which covers the
 source-vs-deployed drift-detection use case `pull` existed to serve, entirely offline. If
 catalog access ever appears, plan §5/§6 has both designs ready.
 
