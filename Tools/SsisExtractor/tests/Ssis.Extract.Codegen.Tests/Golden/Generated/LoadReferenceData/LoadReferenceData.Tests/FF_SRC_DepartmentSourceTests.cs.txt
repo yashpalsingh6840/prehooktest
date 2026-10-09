@@ -40,4 +40,22 @@ public class FF_SRC_DepartmentSourceTests
 
         Assert.NotNull(rows);
     }
+
+    [Fact]
+    public async Task FF_SRC_Department_MapsEachColumnToItsOwnProperty_FromTheSampleData()
+    {
+        using var harness = new PackageHarness(useSampleDataForFileSources: true);
+        var package = harness.Package();
+        var source = package.FF_SRC_Department();
+
+        var rows = new List<DepartmentCsvRow>();
+        await foreach (var row in source.ReadAsync(CancellationToken.None)) rows.Add(row);
+
+        Assert.NotEmpty(rows);
+        Assert.Equal(7, rows[0].DepartmentID);
+        Assert.Equal("Department", rows[0].DepartmentCode);
+        Assert.Equal("DepartmentName_1", rows[0].DepartmentName);
+        Assert.Equal("CostCenter_1", rows[0].CostCenter);
+        Assert.Equal(11, rows[0].HeadCount);
+    }
 }

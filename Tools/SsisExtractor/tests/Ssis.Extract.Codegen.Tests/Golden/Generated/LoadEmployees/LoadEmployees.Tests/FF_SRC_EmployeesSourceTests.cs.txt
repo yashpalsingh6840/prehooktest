@@ -40,4 +40,25 @@ public class FF_SRC_EmployeesSourceTests
 
         Assert.NotNull(rows);
     }
+
+    [Fact]
+    public async Task FF_SRC_Employees_MapsEachColumnToItsOwnProperty_FromTheSampleData()
+    {
+        using var harness = new PackageHarness(useSampleDataForFileSources: true);
+        var package = harness.Package();
+        var source = package.FF_SRC_Employees();
+
+        var rows = new List<EmployeeCsvRow>();
+        await foreach (var row in source.ReadAsync(CancellationToken.None)) rows.Add(row);
+
+        Assert.NotEmpty(rows);
+        Assert.Equal(7, rows[0].EmployeeID);
+        Assert.Equal("FirstName_1", rows[0].FirstName);
+        Assert.Equal("LastName_1", rows[0].LastName);
+        Assert.Equal("Department_1", rows[0].Department);
+        Assert.Equal(DateOnly.Parse("2020-06-15", System.Globalization.CultureInfo.InvariantCulture), rows[0].HireDate);
+        Assert.Equal(12.5m, rows[0].Salary);
+        Assert.Equal("City_1", rows[0].City);
+        Assert.Equal("St", rows[0].State);
+    }
 }

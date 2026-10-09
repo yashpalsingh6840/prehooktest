@@ -358,7 +358,8 @@ public static class ComponentTestEmitter
     /// <see cref="TestDoublesEmitter"/>, so no <c>KeyNotFoundException</c> either way).</summary>
     public static GeneratedFile EmitFileSourceTest(
         string testNamespace, string rootNamespace, string rowTypeNamespace, string rowTypeName,
-        string sourceMethodName, bool sourceNeedsUow, string componentName)
+        string sourceMethodName, bool sourceNeedsUow, string componentName,
+        IReadOnlyList<SampleDataColumn>? sampleColumns = null)
     {
         var nameLiteral = ProgramEmitter.CSharpStringLiteral(componentName);
         var uowArg = sourceNeedsUow ? "uow" : "";
@@ -409,6 +410,26 @@ public static class ComponentTestEmitter
         lines.Add("");
         lines.Add("        Assert.NotNull(rows);");
         lines.Add("    }");
+        if (sampleColumns is { Count: > 0 } && !sourceNeedsUow)
+        {
+            // Reads the tool-synthesized sample (every column carries a distinct value), so each
+            // header/position must map to ITS OWN property -- a source wired to the wrong column fails.
+            lines.Add("");
+            lines.Add("    [Fact]");
+            lines.Add($"    public async Task {sourceMethodName}_MapsEachColumnToItsOwnProperty_FromTheSampleData()");
+            lines.Add("    {");
+            lines.Add("        using var harness = new PackageHarness(useSampleDataForFileSources: true);");
+            lines.Add("        var package = harness.Package();");
+            lines.Add($"        var source = package.{sourceMethodName}();");
+            lines.Add("");
+            lines.Add($"        var rows = new List<{rowTypeName}>();");
+            lines.Add("        await foreach (var row in source.ReadAsync(CancellationToken.None)) rows.Add(row);");
+            lines.Add("");
+            lines.Add("        Assert.NotEmpty(rows);");
+            foreach (var column in sampleColumns)
+                lines.Add($"        Assert.Equal({column.ExpectedLiteral}, rows[0].{PackageGenerator.SanitizeIdentifier(column.PropertyName)});");
+            lines.Add("    }");
+        }
         lines.Add("}");
 
         return new GeneratedFile($"{sourceMethodName}SourceTests.cs", Rendering.JoinLines(lines));

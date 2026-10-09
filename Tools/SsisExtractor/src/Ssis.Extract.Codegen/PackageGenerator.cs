@@ -1127,7 +1127,9 @@ public static partial class PackageGenerator
                     // always calls the source method with no uow argument.
                     var fileSourceTest = ComponentTestEmitter.EmitFileSourceTest(
                         $"{package.ObjectName}.Tests", ns, $"{ns}.Csv", rowTypeName,
-                        sourceEntry.MethodName, sourceNeedsUow: false, source.ComponentName);
+                        sourceEntry.MethodName, sourceNeedsUow: false, source.ComponentName,
+                        (source switch { CsvFlowSource cs => cs.FileSourceKey, FixedWidthFlowSource fw => fw.FileSourceKey, _ => null }) is { } sampleKey
+                            && sampleDataByKey.TryGetValue(sampleKey, out var sampleForSource) ? sampleForSource.Columns : null);
                     var fileSourceTestFinal = fileSourceTest with { RelativePath = $"{package.ObjectName}.Tests/{fileSourceTest.RelativePath}" };
                     testFiles.Add(fileSourceTestFinal);
                     NoteTest(testCoverageNotes, fileSourceTestFinal, "Source-File",

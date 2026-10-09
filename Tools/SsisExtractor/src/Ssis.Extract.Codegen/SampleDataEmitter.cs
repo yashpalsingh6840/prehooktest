@@ -58,7 +58,7 @@ public static class SampleDataEmitter
 
         var header = string.Join(",", resolvedColumns.Select(rc => rc.Column.ObjectName));
         var rawValues = resolvedColumns
-            .Select(rc => RepresentativeCsvValue(rc.Type.ClrTypeName, rc.Column.MaximumWidth))
+            .Select((rc, index) => RepresentativeCsvValue(rc.Type.ClrTypeName, rc.Column.MaximumWidth, rc.Column.ObjectName, index))
             .ToList();
         var dataLine = string.Join(",", rawValues);
 
@@ -79,15 +79,18 @@ public static class SampleDataEmitter
     /// <c>CsvRowSource{TRow}.EnforceWidths</c> (via <c>[SsisWidth]</c>) applies at READ time, so a
     /// too-long representative value can never make the starter test it backs throw instead of
     /// pass.</summary>
-    private static string RepresentativeCsvValue(string clrTypeName, int? maxWidth) => clrTypeName switch
+    private static string RepresentativeCsvValue(string clrTypeName, int? maxWidth, string columnName, int index) => clrTypeName switch
     {
-        "string" => Truncate("Sample", maxWidth),
-        "short" or "int" or "long" => "7",
-        "float" or "double" or "decimal" => "7.5",
+        // Each column carries its OWN value (name-derived strings, index-derived numbers), so a
+        // source that maps a header/position to the wrong property fails a test that reads this
+        // sample back -- one shared constant per type would make columns interchangeable.
+        "string" => Truncate($"{columnName}_1", maxWidth),
+        "short" or "int" or "long" => (7 + index).ToString(System.Globalization.CultureInfo.InvariantCulture),
+        "float" or "double" or "decimal" => $"{(7 + index).ToString(System.Globalization.CultureInfo.InvariantCulture)}.5",
         "bool" => "true",
         "DateOnly" => "2020-06-15",
         "DateTime" => "2020-06-15 12:00:00",
-        _ => Truncate("Sample", maxWidth),
+        _ => Truncate($"{columnName}_1", maxWidth),
     };
 
     private static string Truncate(string value, int? maxWidth) =>
@@ -132,9 +135,9 @@ public static class SampleDataEmitter
         // excluded from the starter test's own assertions (matching FixedWidthRowReaderEmitter's
         // own gate, applied to sample-data synthesis rather than duplicated as a second report).
         var plans = FlatFileRuntimeShape.BuildColumnPlans(format);
-        string RepresentativeFixedWidthValue(int? width) =>
-            width is { } w ? Truncate("Sample", w).PadRight(w) : "Sample";
-        var rawValues = plans.Select(p => RepresentativeFixedWidthValue(p.FixedWidth)).ToList();
+        string RepresentativeFixedWidthValue(int? width, string columnName) =>
+            width is { } w ? Truncate($"{columnName}_1", w).PadRight(w) : $"{columnName}_1";
+        var rawValues = plans.Select((p, i) => RepresentativeFixedWidthValue(p.FixedWidth, format.Columns[i].ObjectName)).ToList();
 
         var columns = new List<SampleDataColumn>();
         for (var i = 0; i < format.Columns.Count; i++)
