@@ -1286,7 +1286,7 @@ public static class ComponentTestEmitter
     /// <c>SsisFn.ToNullable*</c> body actually computes for the SAME raw string. Null means this
     /// pilot has nothing safe to assert (an unsupported Data Conversion target, or DT_WSTR with no
     /// declared width -- see that method's own doc comment).</summary>
-    private static RawAssignment? ResolveRawAssignment(string rawColumnClrType, string? conversionTargetType, int? conversionLength)
+    private static RawAssignment? ResolveRawAssignment(string rawColumnClrType, string? conversionTargetType, int? conversionLength, string? columnName = null)
     {
         if (conversionTargetType is not null)
         {
@@ -1294,7 +1294,9 @@ public static class ComponentTestEmitter
             return rep is { } r ? new RawAssignment(r.RawLiteral, r.ExpectedLiteral) : null;
         }
 
-        var literal = TransformTestEmitter.RepresentativeLiteral(rawColumnClrType);
+        // Column-specific value, so two columns of the same type are never interchangeable
+        // (a mapper wired to the wrong column would otherwise pass).
+        var literal = TransformTestEmitter.RepresentativeLiteral(rawColumnClrType, columnName);
         return new RawAssignment(literal, literal);
     }
 
@@ -1324,14 +1326,20 @@ public static class ComponentTestEmitter
         string rightRowTypeNamespace, string rightRowTypeName,
         string mappingNamespace, string mapperClassName,
         MergeJoinEmitter.MergeJoinTestKey leftKeyTest, MergeJoinEmitter.MergeJoinTestKey rightKeyTest,
-        IReadOnlyList<MergeJoinEmitter.MergeJoinTestColumn> testColumns)
+        IReadOnlyList<MergeJoinEmitter.MergeJoinTestColumn> testColumns,
+        string? rootNamespace = null, string? packageClassName = null, string? joinHelperName = null, string? joinType = null)
     {
         var leftLiterals = new Dictionary<string, RawAssignment>(StringComparer.Ordinal);
         var rightLiterals = new Dictionary<string, RawAssignment>(StringComparer.Ordinal);
+        var leftClr = new Dictionary<string, string>(StringComparer.Ordinal);
+        var rightClr = new Dictionary<string, string>(StringComparer.Ordinal);
+        var convertedColumns = new HashSet<(bool Left, string Name)>();
 
         bool TryAssign(Dictionary<string, RawAssignment> literals, string rawColumnName, string rawColumnClrType, string? conversionTargetType, int? conversionLength)
         {
-            var resolved = ResolveRawAssignment(rawColumnClrType, conversionTargetType, conversionLength);
+            if (conversionTargetType is not null) convertedColumns.Add((ReferenceEquals(literals, leftLiterals), rawColumnName));
+            (ReferenceEquals(literals, leftLiterals) ? leftClr : rightClr)[rawColumnName] = rawColumnClrType;
+            var resolved = ResolveRawAssignment(rawColumnClrType, conversionTargetType, conversionLength, rawColumnName);
             if (resolved is not { } assignment) return false;
             if (literals.TryGetValue(rawColumnName, out var existing))
                 return existing.RawLiteral == assignment.RawLiteral && existing.ExpectedLiteral == assignment.ExpectedLiteral;
@@ -1418,6 +1426,113 @@ public static class ComponentTestEmitter
                     : $"        Assert.Equal({leftLiterals[col.RawColumnName].ExpectedLiteral}, unmatched.{combinedIdentifiers[col]});");
             }
             lines.Add("    }");
+        }
+
+        // Join-algorithm fact: feeds the PRODUCTION join (the package class's own {name}_Join helper,
+        // which carries the real join type and mapper) a matched pair plus one unmatched row per side,
+        // so a wrong join type (Inner vs LeftOuter vs FullOuter) changes the row count. Only when no
+        // data conversion is involved, so every value is a plain, directly comparable literal.
+        if (packageClassName is not null && joinHelperName is not null && joinType is not null && rootNamespace is not null
+            && leftKeyTest.RawColumnClrType == rightKeyTest.RawColumnClrType
+            && leftKeyTest.ConversionTargetType == rightKeyTest.ConversionTargetType
+            && leftKeyTest.ConversionTargetType is null or "i2" or "i4" or "i8")
+        {
+            var keyConverted = leftKeyTest.ConversionTargetType is not null;
+            // A converted key's raw value is a numeric string ("123"); an unmatched key is the same
+            // string +1/+2 (still parses). A plain key uses a column-name-seeded variant literal.
+            string KeyVariant(string baseRawLiteral, string clr, string name, string suffix, int bump)
+            {
+                if (!keyConverted) return TransformTestEmitter.RepresentativeLiteral(clr, name + suffix);
+                var digits = baseRawLiteral.Trim('"');
+                return long.TryParse(digits, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var n)
+                    ? $"\"{n + bump}\""
+                    : baseRawLiteral;
+            }
+
+            string VariantLiteral(string clr, string name, string suffix) => TransformTestEmitter.RepresentativeLiteral(clr, name + suffix);
+            var keyLiteral = leftLiterals[leftKeyTest.RawColumnName].RawLiteral;
+            var leftKey2 = KeyVariant(keyLiteral, leftKeyTest.RawColumnClrType, leftKeyTest.RawColumnName, "_L2", 1);
+            var rightKey2 = KeyVariant(keyLiteral, rightKeyTest.RawColumnClrType, rightKeyTest.RawColumnName, "_R2", 2);
+            if (new[] { keyLiteral, leftKey2, rightKey2 }.Distinct().Count() == 3)
+            {
+                // A non-key column that is itself data-converted keeps its base raw value in the
+                // unmatched rows (no variant needed); only plain columns get a distinct variant.
+                string Inits(bool isLeft, Dictionary<string, RawAssignment> literals, Dictionary<string, string> clrs, string keyName, string keyValue, string? variantSuffix) =>
+                    string.Join(", ", literals.Select(kv =>
+                    {
+                        var value = kv.Key == keyName ? keyValue
+                            : variantSuffix is null || convertedColumns.Contains((isLeft, kv.Key)) ? kv.Value.RawLiteral
+                            : VariantLiteral(clrs[kv.Key], kv.Key, variantSuffix);
+                        return $"{PackageGenerator.SanitizeIdentifier(kv.Key)} = {value}";
+                    }));
+
+                var leftRow1 = Inits(true, leftLiterals, leftClr, leftKeyTest.RawColumnName, keyLiteral, null);
+                var leftRow2 = Inits(true, leftLiterals, leftClr, leftKeyTest.RawColumnName, leftKey2, "_L2");
+                var rightRow1 = Inits(false, rightLiterals, rightClr, rightKeyTest.RawColumnName, keyLiteral, null);
+                var rightRow2 = Inits(false, rightLiterals, rightClr, rightKeyTest.RawColumnName, rightKey2, "_R2");
+
+                var expectedCount = joinType switch { "Inner" => 1, "LeftOuter" => 2, "FullOuter" => 3, _ => -1 };
+                var leftColumn = testColumns.FirstOrDefault(cc => !cc.MayBeAbsent && !convertedColumns.Contains((true, cc.RawColumnName)));
+                var rightColumn = testColumns.FirstOrDefault(cc => cc.MayBeAbsent && !convertedColumns.Contains((false, cc.RawColumnName)));
+                if (expectedCount > 0)
+                {
+                    lines.Add("");
+                    lines.Add("    [Fact]");
+                    lines.Add("    public async Task Join_ProducesTheRowsTheJoinTypeImplies_ForMatchedAndUnmatchedInputs()");
+                    lines.Add("    {");
+                    lines.Add($"        var left = new StubRowSource<{leftRowTypeName}>([new {leftRowTypeName} {{ {leftRow1} }}, new {leftRowTypeName} {{ {leftRow2} }}]);");
+                    lines.Add($"        var right = new StubRowSource<{rightRowTypeName}>([new {rightRowTypeName} {{ {rightRow1} }}, new {rightRowTypeName} {{ {rightRow2} }}]);");
+                    lines.Add("");
+                    lines.Add($"        var rows = await Drain({packageClassName}.{joinHelperName}_Join(left, right));");
+                    lines.Add("");
+                    lines.Add($"        // {joinType}: one matched pair" + (joinType != "Inner" ? ", plus the unmatched left row" : "") + (joinType == "FullOuter" ? " and the unmatched right row" : "") + ".");
+                    lines.Add(expectedCount == 1 ? "        Assert.Single(rows);" : $"        Assert.Equal({expectedCount}, rows.Count);");
+                    if (leftColumn is not null)
+                    {
+                        var lc = combinedIdentifiers[leftColumn];
+                        var lcExpected = leftLiterals[leftColumn.RawColumnName].ExpectedLiteral;
+                        var lcExpected2 = leftColumn.RawColumnName == leftKeyTest.RawColumnName ? leftKey2 : VariantLiteral(leftClr[leftColumn.RawColumnName], leftColumn.RawColumnName, "_L2");
+                        if (rightColumn is not null)
+                        {
+                            var rc = combinedIdentifiers[rightColumn];
+                            var rcExpected = rightLiterals[rightColumn.RawColumnName].ExpectedLiteral;
+                            lines.Add($"        Assert.Contains(rows, r => r.{lc} == {lcExpected} && r.{rc} == {rcExpected});");
+                            if (joinType != "Inner")
+                                lines.Add($"        Assert.Contains(rows, r => r.{lc} == {lcExpected2} && r.{rc} == null);");
+                        }
+                        else
+                        {
+                            lines.Add($"        Assert.Contains(rows, r => r.{lc} == {lcExpected});");
+                            if (joinType != "Inner")
+                                lines.Add($"        Assert.Contains(rows, r => r.{lc} == {lcExpected2});");
+                        }
+                    }
+                    lines.Add("    }");
+                    lines.Add("");
+                    lines.Add("    private static async Task<List<T>> Drain<T>(IRowSource<T> source)");
+                    lines.Add("    {");
+                    lines.Add("        var result = new List<T>();");
+                    lines.Add("        await foreach (var row in source.ReadAsync(CancellationToken.None)) result.Add(row);");
+                    lines.Add("        return result;");
+                    lines.Add("    }");
+                    lines.Add("");
+                    lines.Add("    private sealed class StubRowSource<T>(IReadOnlyList<T> rows) : IRowSource<T>");
+                    lines.Add("    {");
+                    lines.Add("        public string Name => \"stub\";");
+                    lines.Add("");
+                    lines.Add("        public async IAsyncEnumerable<T> ReadAsync([EnumeratorCancellation] CancellationToken ct)");
+                    lines.Add("        {");
+                    lines.Add("            foreach (var row in rows) yield return row;");
+                    lines.Add("            await Task.CompletedTask;");
+                    lines.Add("        }");
+                    lines.Add("    }");
+                    // usings the new fact needs, inserted before the first "using Xunit;"
+                    var xunitIdx = lines.IndexOf("using Xunit;");
+                    lines.Insert(xunitIdx, "using System.Runtime.CompilerServices;");
+                    lines.Insert(xunitIdx, "using Etl.Core.Abstractions;");
+                    lines.Insert(xunitIdx, $"using {rootNamespace};");
+                }
+            }
         }
 
         lines.Add("}");

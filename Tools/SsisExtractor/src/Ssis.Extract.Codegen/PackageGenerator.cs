@@ -40,6 +40,14 @@ public sealed record MulticastTestCandidate(
 /// exactly what <see cref="ComponentTestEmitter.EmitAggregateSourceTest"/> needs to synthesize
 /// rows for the "Aggregate source" starter test, without re-resolving the source a second
 /// time.</summary>
+/// <summary>What the Merge Join mapper/join test needs, captured by GenerateMergeJoinFlow and
+/// emitted later in Generate once the package class's own source-method name is known.</summary>
+public sealed record MergeJoinMapperTestCandidate(
+    string ComponentName, string LeftRowTypeNamespace, string LeftRowTypeName,
+    string RightRowTypeNamespace, string RightRowTypeName, string MapperClassName,
+    MergeJoinEmitter.MergeJoinTestKey LeftKeyTest, MergeJoinEmitter.MergeJoinTestKey RightKeyTest,
+    IReadOnlyList<MergeJoinEmitter.MergeJoinTestColumn> TestColumns, string JoinType);
+
 public sealed record AggregateSourceTestCandidate(
     string ComponentName, string SourceRowTypeNamespace, string SourceRowTypeName,
     string AggregateRowTypeNamespace, string AggregateRowTypeName,
@@ -292,6 +300,7 @@ public static partial class PackageGenerator
         // have already resolved -- see AggregateSourceTestCandidate's own doc comment.
         var aggregateSourceTestCandidates = new List<AggregateSourceTestCandidate>();
         var lookupTransformTestCandidates = new List<ComponentTestEmitter.LookupTransformTestCandidate>();
+        var mergeJoinMapperTestCandidates = new List<MergeJoinMapperTestCandidate>();
         string? authMode = null;
         string? userId = null;
         string? targetServer = null;
@@ -454,7 +463,7 @@ public static partial class PackageGenerator
                 var mergeJoinFlow = GenerateMergeJoinFlow(
                     package, ns, flow, mergeJoin, fileSourceEntries, files, testFiles, testCoverageNotes, tables, functionsUsed,
                     primaryKeysByDestination, gaps, ref authMode, ref userId, ref targetServer, ref targetDatabase, emitSeams,
-                    csvSampleCandidates);
+                    csvSampleCandidates, mergeJoinMapperTestCandidates);
                 if (mergeJoinFlow is not null) wiredFlows[flow] = mergeJoinFlow;
                 continue;
             }
@@ -1248,6 +1257,20 @@ public static partial class PackageGenerator
             // Aggregate source (Phase 2 of the generated-tests plan): one starter test per resolved
             // Aggregate flow, using aggregateSourceTestCandidates (populated by
             // GenerateAggregateFlow itself, above).
+            foreach (var mjCandidate in mergeJoinMapperTestCandidates)
+            {
+                var joinHelper = methodInventory.FirstOrDefault(m => m.Kind == "Source" && m.SsisName == mjCandidate.ComponentName)?.MethodName;
+                var mapperTest = ComponentTestEmitter.EmitMergeJoinMapperTest(
+                    $"{package.ObjectName}.Tests", mjCandidate.LeftRowTypeNamespace, mjCandidate.LeftRowTypeName,
+                    mjCandidate.RightRowTypeNamespace, mjCandidate.RightRowTypeName,
+                    $"{ns}.Mapping", mjCandidate.MapperClassName, mjCandidate.LeftKeyTest, mjCandidate.RightKeyTest, mjCandidate.TestColumns,
+                    ns, PackageClassEmitter.ClassName(package.ObjectName), joinHelper, mjCandidate.JoinType);
+                if (mapperTest is null) continue;
+                var mapperTestFinal = mapperTest with { RelativePath = $"{package.ObjectName}.Tests/{mapperTest.RelativePath}" };
+                testFiles.Add(mapperTestFinal);
+                NoteTest(testCoverageNotes, mapperTestFinal, "MergeJoinMapper",
+                    "asserts LeftKey/RightKey/Map over distinct per-column values, and that the production join yields the rows its join type implies for matched and unmatched inputs.");
+            }
             foreach (var lookupCandidate in lookupTransformTestCandidates)
             {
                 var lookupTest = ComponentTestEmitter.EmitLookupTransformTest($"{package.ObjectName}.Tests", ns, lookupCandidate);
@@ -1917,7 +1940,8 @@ public static partial class PackageGenerator
         List<TestCoverageNote> testCoverageNotes,
         List<DbContextEmitter.TableSpec> tables, HashSet<string> functionsUsed, Dictionary<string, PrimaryKeyCandidateSpec> primaryKeysByDestination,
         List<GenerationGap> gaps, ref string? authMode, ref string? userId, ref string? targetServer, ref string? targetDatabase,
-        bool emitSeams, List<CsvSampleCandidate>? csvSampleCandidates = null)
+        bool emitSeams, List<CsvSampleCandidate>? csvSampleCandidates = null,
+        List<MergeJoinMapperTestCandidate>? mergeJoinMapperTestCandidates = null)
     {
         var entityName = TryResolveEntityName(flow.TaskName, flow.DestinationComponent, gaps);
         if (entityName is null) return null;
@@ -1954,16 +1978,11 @@ public static partial class PackageGenerator
         // established for its own emission site).
         if (mergeJoinResult.LeftKeyTest is { } leftKeyTest && mergeJoinResult.RightKeyTest is { } rightKeyTest)
         {
-            var mapperTest = ComponentTestEmitter.EmitMergeJoinMapperTest(
-                $"{package.ObjectName}.Tests", leftRowTypeNamespace, leftRowTypeName, rightRowTypeNamespace, rightRowTypeName,
-                $"{ns}.Mapping", mapperClassName, leftKeyTest, rightKeyTest, mergeJoinResult.TestColumns ?? []);
-            if (mapperTest is not null)
-            {
-                var mapperTestFinal = mapperTest with { RelativePath = $"{package.ObjectName}.Tests/{mapperTest.RelativePath}" };
-                testFiles.Add(mapperTestFinal);
-                NoteTest(testCoverageNotes, mapperTestFinal, "MergeJoinMapper",
-                    "asserts LeftKey/RightKey/Map over synthesized rows -- a pure static-function test, no PackageHarness needed.");
-            }
+            // Emitted later in Generate, once the package class's own source-method name is known
+            // (the join-algorithm fact calls its {name}_Join helper).
+            mergeJoinMapperTestCandidates?.Add(new MergeJoinMapperTestCandidate(
+                mergeJoin.Component.Name, leftRowTypeNamespace, leftRowTypeName, rightRowTypeNamespace, rightRowTypeName,
+                mapperClassName, leftKeyTest, rightKeyTest, mergeJoinResult.TestColumns ?? [], mergeJoin.JoinType));
         }
 
         Merge(files, gaps, EntityEmitter.Emit($"{ns}.Model", entityName, flow.DestinationComponent, mergeJoinResult.NullableColumnNames));

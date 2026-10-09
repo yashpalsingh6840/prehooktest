@@ -215,6 +215,7 @@ public static class PackageClassEmitter
         // Set by EmitSourceMethod while it emits a plain (non-Lookup-keyed) Aggregate source, so the
         // Aggregate case in EmitSource refers to the internal static helper methods by name.
         string? aggregateHelperBase = null;
+        string? mergeJoinHelperBase = null;
 
         void EmitAggregateInitializerBody(CodeWriter w, AggregateFlowSource agg, bool isCompositeKey)
         {
@@ -333,6 +334,8 @@ public static class PackageClassEmitter
                 }
                 case MergeJoinFlowSource mj:
                 {
+                    var joinHelper = mergeJoinHelperBase;
+                    mergeJoinHelperBase = null; // nested sources below are emitted inline
                     w.OpenBlock($"IRowSource<{mj.LeftRowTypeName}> BuildLeft()");
                     EmitSource(w, mj.LeftRowTypeName, mj.LeftSource, "return ");
                     w.CloseBlock();
@@ -341,6 +344,15 @@ public static class PackageClassEmitter
                     EmitSource(w, mj.RightRowTypeName, mj.RightSource, "return ");
                     w.CloseBlock();
                     w.Blank();
+                    if (joinHelper is not null)
+                    {
+                        // The join itself lives in an internal static helper (emitted right after this
+                        // source method) so a test can feed it its own left/right rows and exercise the
+                        // PRODUCTION join type and mapper.
+                        w.Line($"{assignPrefix}{joinHelper}_Join(BuildLeft(), BuildRight());");
+                        break;
+                    }
+
                     w.Line($"{assignPrefix}new MergeJoinRowSource<{mj.LeftRowTypeName}, {mj.RightRowTypeName}, {mj.KeyClrType}, {rowTypeName}>(");
                     w.Indent();
                     w.Line($"{Str(mj.ComponentName)}, BuildLeft(), BuildRight(),");
@@ -515,10 +527,27 @@ public static class PackageClassEmitter
             componentMethods.OpenBlock(signature);
             var plainAggregate = source as AggregateFlowSource is { LookupKey: null } ? (AggregateFlowSource)source : null;
             aggregateHelperBase = plainAggregate is not null ? name : null;
+            var topMergeJoin = source as MergeJoinFlowSource;
+            mergeJoinHelperBase = topMergeJoin is not null ? name : null;
             EmitSource(componentMethods, rowTypeName, source, "return ");
             aggregateHelperBase = null;
+            mergeJoinHelperBase = null;
             componentMethods.CloseBlock();
             componentMethods.Blank();
+            if (topMergeJoin is not null)
+            {
+                componentMethods.OpenBlock($"internal static IRowSource<{rowTypeName}> {name}_Join(IRowSource<{topMergeJoin.LeftRowTypeName}> left, IRowSource<{topMergeJoin.RightRowTypeName}> right)");
+                componentMethods.Line($"return new MergeJoinRowSource<{topMergeJoin.LeftRowTypeName}, {topMergeJoin.RightRowTypeName}, {topMergeJoin.KeyClrType}, {rowTypeName}>(");
+                componentMethods.Indent();
+                componentMethods.Line($"{Str(topMergeJoin.ComponentName)}, left, right,");
+                componentMethods.Line($"{topMergeJoin.MapperClassName}.LeftKey, {topMergeJoin.MapperClassName}.RightKey,");
+                componentMethods.Line($"Comparer<{topMergeJoin.KeyClrType}>.Default,");
+                componentMethods.Line($"MergeJoinType.{topMergeJoin.JoinType},");
+                componentMethods.Line($"{topMergeJoin.MapperClassName}.Map);");
+                componentMethods.Dedent();
+                componentMethods.CloseBlock();
+                componentMethods.Blank();
+            }
             if (plainAggregate is not null)
             {
                 var isComposite = plainAggregate.GroupByColumns.Count > 1;

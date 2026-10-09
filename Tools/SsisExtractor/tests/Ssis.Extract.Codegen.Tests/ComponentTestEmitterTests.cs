@@ -193,16 +193,16 @@ public class ComponentTestEmitterTests
             "MyPackage.Mapping", "MyMapper", leftKey, rightKey, columns);
 
         Assert.NotNull(file);
-        Assert.Contains("new MyLeftRow { CustomerID = \"123\", Email = \"Sample\" };", file!.Content);
-        Assert.Contains("new MyRightRow { CustomerID = \"123\", ContactPhone = \"Sample\" };", file.Content);
+        Assert.Contains("new MyLeftRow { CustomerID = \"123\", Email = \"Email_1\" };", file!.Content);
+        Assert.Contains("new MyRightRow { CustomerID = \"123\", ContactPhone = \"ContactPhone_1\" };", file.Content);
         Assert.Contains("Assert.Equal((int?)123, MyMapper.LeftKey(left));", file.Content);
         Assert.Contains("Assert.Equal((int?)123, MyMapper.RightKey(right));", file.Content);
-        Assert.Contains("Assert.Equal(\"Sample\", matched.Email);", file.Content);
-        Assert.Contains("Assert.Equal(\"Sample\", matched.ContactPhone);", file.Content);
+        Assert.Contains("Assert.Equal(\"Email_1\", matched.Email);", file.Content);
+        Assert.Contains("Assert.Equal(\"ContactPhone_1\", matched.ContactPhone);", file.Content);
         // The unmatched-left-row scenario: left-side columns still assert their value; the
         // right-side one asserts null instead.
         Assert.Contains("MyMapper.Map(left, null);", file.Content);
-        Assert.Contains("Assert.Equal(\"Sample\", unmatched.Email);", file.Content);
+        Assert.Contains("Assert.Equal(\"Email_1\", unmatched.Email);", file.Content);
         Assert.Contains("Assert.Null(unmatched.ContactPhone);", file.Content);
     }
 

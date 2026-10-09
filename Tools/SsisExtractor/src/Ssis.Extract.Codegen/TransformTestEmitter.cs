@@ -175,6 +175,10 @@ public static class TransformTestEmitter
 
         const string fixedLoadedAtUtc = "new DateTime(2020, 6, 15, 12, 0, 0, DateTimeKind.Utc)";
         var assertions = new List<string>();
+        // Second row for the coercion columns: the OTHER midpoint (3.5 -> 4), so the pair 2.5/3.5
+        // together pins ties-to-even against truncation and against away-from-zero rounding.
+        var altOverrides = new List<(string Id, string Literal)>();
+        var altAssertions = new List<string>();
 
         foreach (var column in resolved.Columns)
         {
@@ -319,6 +323,11 @@ public static class TransformTestEmitter
                 AssignRowLiteral(column.PipelineColumnName, coercion.RawLiteral);
                 assertions.Add($"        // {column.ExternalColumnName} <- {coercion.Description}");
                 assertions.Add($"        Assert.Equal({coercion.ExpectedLiteral}, result.{destId});");
+                if (coercion.AltRawLiteral is not null && coercion.AltExpectedLiteral is not null)
+                {
+                    altOverrides.Add((PackageGenerator.SanitizeIdentifier(column.PipelineColumnName), coercion.AltRawLiteral));
+                    altAssertions.Add($"        Assert.Equal({coercion.AltExpectedLiteral}, result.{destId}); // {column.ExternalColumnName}: second midpoint");
+                }
             }
             else
             {
@@ -379,6 +388,25 @@ public static class TransformTestEmitter
         lines.Add("");
         lines.AddRange(assertions);
         lines.Add("    }");
+        if (altAssertions.Count > 0)
+        {
+            var altById = altOverrides.ToDictionary(o => o.Id, o => o.Literal);
+            lines.Add("");
+            lines.Add("    [Fact]");
+            lines.Add("    public void Map_RoundsTheOtherMidpoint_ToEven()");
+            lines.Add("    {");
+            lines.Add($"        var row = new {request.RowTypeName}");
+            lines.Add("        {");
+            foreach (var name in rowLiteralOrder)
+                lines.Add($"            {name} = {(altById.TryGetValue(name, out var alt) ? alt : rowLiterals[name])},");
+            lines.Add("        };");
+            lines.Add($"        var ctx = new RowContext(RowNumber: 1, LoadedAtUtc: {fixedLoadedAtUtc}, SourceName: {Literal(request.TransformClassName)});");
+            lines.Add("");
+            lines.Add($"        var result = new {request.TransformClassName}().Map(row, ctx);");
+            lines.Add("");
+            lines.AddRange(altAssertions);
+            lines.Add("    }");
+        }
         lines.Add("}");
 
         return new EmitResult([new GeneratedFile($"{request.TransformClassName}Tests.cs", Rendering.JoinLines(lines))], gaps);
@@ -583,27 +611,28 @@ public static class TransformTestEmitter
 
             if (sourceType.ClrTypeName == "double" && column.Type.ClrTypeName == "int")
                 result[column.PipelineColumnName] = new CoercionRepresentative("2.5", "2",
-                    $"SsisFn.NarrowR8ToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even)");
+                    $"SsisFn.NarrowR8ToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even)", "3.5", "4");
             else if (sourceType.ClrTypeName == "long" && column.Type.ClrTypeName == "int")
                 result[column.PipelineColumnName] = new CoercionRepresentative("42L", "42",
                     $"SsisFn.NarrowI8ToI4({column.PipelineColumnName}) (checked narrowing cast)");
             else if (sourceType.ClrTypeName == "decimal" && column.Type.ClrTypeName == "int")
                 result[column.PipelineColumnName] = new CoercionRepresentative("2.5m", "2",
-                    $"SsisFn.NarrowNumericToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even)");
+                    $"SsisFn.NarrowNumericToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even)", "3.5m", "4");
             else if (sourceType.ClrTypeName == "float" && column.Type.ClrTypeName == "int")
                 result[column.PipelineColumnName] = new CoercionRepresentative("2.5f", "2",
-                    $"SsisFn.NarrowR4ToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even)");
+                    $"SsisFn.NarrowR4ToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even)", "3.5f", "4");
             else if (sourceType.ClrTypeName == "int" && column.Type.ClrTypeName == "decimal")
                 result[column.PipelineColumnName] = new CoercionRepresentative("42", "42m",
                     $"SsisFn.WidenI4ToNumeric({column.PipelineColumnName}) (lossless widening)");
             else if (sourceType.ClrTypeName == "string" && column.Type.ClrTypeName == "int"
                      && parsedWstrToI4Columns.Contains(column.PipelineColumnName))
                 result[column.PipelineColumnName] = new CoercionRepresentative("\" 12.5 \"", "12",
-                    $"SsisFn.ParseWstrToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even, whitespace-tolerant)");
+                    $"SsisFn.ParseWstrToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even, whitespace-tolerant)", "\" 13.5 \"", "14");
         }
 
         return result;
     }
 
-    private readonly record struct CoercionRepresentative(string RawLiteral, string ExpectedLiteral, string Description);
+    private readonly record struct CoercionRepresentative(string RawLiteral, string ExpectedLiteral, string Description,
+        string? AltRawLiteral = null, string? AltExpectedLiteral = null);
 }
