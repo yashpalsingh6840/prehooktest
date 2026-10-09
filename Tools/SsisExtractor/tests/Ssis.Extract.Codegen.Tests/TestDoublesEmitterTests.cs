@@ -67,7 +67,7 @@ public class TestDoublesEmitterTests
             "public List<ParameterizedSqlCall> ExecutedParameterizedSql",
             "public List<string> ExecutedSqlWithoutTransaction",
             "public List<BulkInsertCall> BulkInserts",
-            "public sealed record BulkInsertCall(string DestinationTable, IReadOnlyList<BulkColumnMapping> ColumnMappings, long RowsWritten)",
+            "public sealed record BulkInsertCall(string DestinationTable, IReadOnlyList<BulkColumnMapping> ColumnMappings, long RowsWritten, IReadOnlyList<object?[]>? Rows = null, IReadOnlyList<string>? ColumnNames = null)",
             "public Exception? ThrowOnGetBindToken",
             "public string? ThrowOnSqlWithoutTransactionContaining",
             "public ConcurrentBag<FakeUnitOfWork> CreatedUnitsOfWork",

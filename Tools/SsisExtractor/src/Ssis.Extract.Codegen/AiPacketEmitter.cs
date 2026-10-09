@@ -614,7 +614,9 @@ public static class AiPacketEmitter
           Its public surface: `BeginCalled`/`CommitCalled`/`RollbackCalled` (bool), `ExecutedSql`
           (`List<string>`), `ExecutedParameterizedSql` (`List<ParameterizedSqlCall>`),
           `ExecutedSqlWithoutTransaction` (`List<string>`), `BulkInserts` (`List<BulkInsertCall>`,
-          each with `DestinationTable`/`ColumnMappings`/`RowsWritten`). Set `ThrowOnGetBindToken`
+          each with `DestinationTable`/`ColumnMappings`/`RowsWritten`, plus `Rows` (the written row values) and
+          `ColumnNames`). `package.SetLoadContextForTests(new LoadContext(...))` lets a test call a
+          step method such as `DFT_X(uow, ct)` directly. Set `ThrowOnGetBindToken`
           (an `Exception?`) before the call to make the very next `GetBindTokenAsync` throw it,
           or `ThrowOnSqlWithoutTransactionContaining` (a `string?` substring match) to make the
           next `ExecuteSqlWithoutTransactionAsync` whose SQL contains it throw instead.

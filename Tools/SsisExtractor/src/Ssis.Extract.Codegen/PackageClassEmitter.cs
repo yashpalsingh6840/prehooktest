@@ -1143,6 +1143,9 @@ public static class PackageClassEmitter
             ? "private readonly ConcurrentBag<StepResult> _results = [];"
             : "private readonly List<StepResult> _results = [];");
         w2.Line("private LoadContext _load = null!;");
+        // Testability seam: _load is otherwise only set by RunAsync, so a test could not call a
+        // step method such as DFT_X(uow, ct) directly. internal, so only the .Tests project sees it.
+        w2.Line("internal void SetLoadContextForTests(LoadContext load) => _load = load;");
         foreach (var lookup in lookups)
             w2.Line($"private Dictionary<{lookup.KeyClrType}, {lookup.CacheClassName}.ReferenceRow> {lookupFieldNames[lookup.VariableName]} = null!;");
         foreach (var flagName in reachedFlagFieldNames.Values)

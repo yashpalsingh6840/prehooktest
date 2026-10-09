@@ -1309,7 +1309,8 @@ public static partial class PackageGenerator
                     $"{package.ObjectName}.Tests", ns, flow.TaskName,
                     sourceMethodName, FlowSourceNeedsUow(spec.Source), RowTypeNamespaceFor(spec.Source, ns), spec.RowTypeName,
                     spec.TransformClassName, sinkMethodName, $"{ns}.Model", spec.EntityName,
-                    needsIntegration);
+                    needsIntegration,
+                    methodInventory.FirstOrDefault(m => m.Kind == "Step" && m.SsisName == flow.TaskName)?.MethodName);
                 var dataFlowTestFinal = dataFlowTest with { RelativePath = $"{package.ObjectName}.Tests/{dataFlowTest.RelativePath}" };
                 testFiles.Add(dataFlowTestFinal);
                 NoteTest(testCoverageNotes, dataFlowTestFinal, "DataFlowTask",

@@ -77,9 +77,17 @@ public sealed class FakeUnitOfWork(DbContext context) : IUnitOfWork
         CancellationToken ct)
     {
         long rowsWritten = 0;
-        while (await reader.ReadAsync(ct)) rowsWritten++;
+        var rows = new List<object?[]>();
+        var columnNames = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToList();
+        while (await reader.ReadAsync(ct))
+        {
+            var values = new object?[reader.FieldCount];
+            for (var i = 0; i < values.Length; i++) values[i] = reader.IsDBNull(i) ? null : reader.GetValue(i);
+            rows.Add(values);
+            rowsWritten++;
+        }
 
-        BulkInserts.Add(new BulkInsertCall(destinationTable, columnMappings, rowsWritten));
+        BulkInserts.Add(new BulkInsertCall(destinationTable, columnMappings, rowsWritten, rows, columnNames));
         return rowsWritten;
     }
 
@@ -138,6 +146,6 @@ public sealed class FakeUnitOfWork(DbContext context) : IUnitOfWork
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
 
-public sealed record BulkInsertCall(string DestinationTable, IReadOnlyList<BulkColumnMapping> ColumnMappings, long RowsWritten);
+public sealed record BulkInsertCall(string DestinationTable, IReadOnlyList<BulkColumnMapping> ColumnMappings, long RowsWritten, IReadOnlyList<object?[]>? Rows = null, IReadOnlyList<string>? ColumnNames = null);
 
 public sealed record ParameterizedSqlCall(string Sql, object?[] Parameters);
