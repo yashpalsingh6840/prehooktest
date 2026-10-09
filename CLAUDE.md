@@ -482,7 +482,7 @@ Current state on `.\SQLFORPOC_2022` (rebuilt from scratch 2026-08-21 - see "Mach
 
 | Thing | Value |
 |---|---|
-| Catalog | `SSISDB` (master key password: `Password@2233` — see warning below) |
+| Catalog | `SSISDB` (master key password: held in the team password manager, deliberately not recorded in this repo — see warning below) |
 | Folder | `SSIS PoC` |
 | Project | `SSIS` (from `SSIS.dtproj`; packages `LoadEmployees.dtsx`, `LoadReferenceData.dtsx`, **`ScriptTest.dtsx`** — the third came from an in-progress SSDT session and is now in the deployed project) |
 | Environment | `Dev` — `SourceFolder`, `TargetConnectionString`, `AuditToken` (sensitive), `TargetDbPassword` (sensitive) |
@@ -506,9 +506,10 @@ Verified working (2026-08-12): both packages executed server-side and loaded
 > restore SSISDB onto a *different* instance and the new SMK cannot open it;
 > recovery is `OPEN MASTER KEY DECRYPTION BY PASSWORD = '...'` then
 > `ALTER MASTER KEY ADD ENCRYPTION BY SERVICE MASTER KEY`. Without the
-> password those values are gone permanently. It is written here in plaintext
-> in a file that lives in the repo — fine for a throwaway local PoC, wrong
-> anywhere else. Move it to a password manager before this goes further.
+> password those values are gone permanently. It was removed from this file
+> (2026-10) because it had been committed in plaintext; it remains in git history,
+> so rotate it (`ALTER MASTER KEY REGENERATE`/re-encrypt) and keep the new one in a
+> password manager only.
 
 **Catalog execution is unaffected by the broken `DTS.Application` COM
 registration** — confirmed empirically, not assumed. Server-side execution
