@@ -9087,6 +9087,66 @@ up (files to change in `ExtractCommand.cs`/`ReportCommand.cs`/`GraphCommand.cs`/
 `Run-Survey.ps1`, and every doc that names one of these paths) — pick this back up before
 re-deriving it from scratch.
 
+### Independent-review fix plan, Phases 6.3-6.10, 7.5, 8 and the final end-to-end check (2026-10-09)
+
+Continues the plan at `C:\Users\yashpal.singh01\.claude\plans\snappy-skipping-grove.md` on branch
+`phase0-extractor` (worked in a separate worktree, `D:\PoC\SSIS_fix`, so the checked-out
+`storage-abstraction` branch was never touched).
+
+**Starter tests.** Mutation harness (`scripts/Run-MutationSuite.ps1`, run from PowerShell, not Bash)
+went **10/18 -> 14/18** killed (plan target >= 11; baseline was 4/18). What changed:
+- Flat-file sink test asserts the exact written text (widths, delimiters, header, truncation of an
+  overlong value) with the layout baked in as literals, independent of the production wiring (6.3).
+- `SetLoadContextForTests` seam on the generated package class plus `BulkInsertCall.Rows`/`ColumnNames`
+  in the fake unit of work: data-flow tests now call the production `DFT_X(uow, ct)` (6.4).
+- Lookup transform test (distinct value per reference column, one assertion per copied column, plus the
+  missing-key failure); Aggregate source test calls production `{Source}_GroupKey`/`{Source}_Project`
+  internal static helpers instead of re-implementing them (6.5).
+- Router test: oracle-evaluated hit and boundary rows per case, harvested from the case literals (6.6).
+- Coercion tests assert BOTH tie-to-even midpoints (2.5 -> 2 and 3.5 -> 4); Merge Join mapper test uses
+  column-distinct values and a new join-type fact that feeds the production `{Source}_Join` helper a
+  matched pair plus an unmatched row per side (6.7/6.8, partly). CSV/fixed-width sample data is now
+  column-distinct and a source test maps each column from it.
+- `apply-tests` warns when a `Targets=` entry is not named in the package README (6.10).
+
+**Not done, on purpose.** 6.7's width/NULL rows for Derived Columns; 6.9 (a fakes-only `RunAsync` for
+SQL/Excel-sourced packages) -- on the RBC portfolio every package that would newly qualify is still
+excluded by a Lookup, secondary connection, Script Task or File System Task, so it would not move the
+own-code coverage numbers (31.9-71.6%, target 70%); 8.6's "defer BeginAsync before a concurrent first
+wave" -- the generated failure-injection test relies on that early bind-token call; 8.7 (the
+`PackageGenerator.Generate()` refactor, meant to be its own byte-identical PR).
+
+**svk sampledata (7.5).** `svk` may now also reference the portable `Ssis.Runtime.Expressions`. Values
+that feed a Data Conversion parse to the target type (one row in ten deliberately does not); values a
+Conditional Split compares against are harvested from the case literals; Merge Join sides draw keys from
+one `JoinKeyPool`; `sampledata-report.md` lists rows per split output and warns on 0; the `.xlsx` is
+byte-stable (fixed zip timestamps, stable part and relationship ids); SQL samples are named after the
+queried table. New project `Tools/SsisValidationKit/tests/SvkCore.Tests` (14 tests, in
+`SsisExtractor.slnx`). On RBC `Package_Transforms` both splits now receive rows (was 0 for the
+`Valid`/`Canada` branches).
+
+**Pipeline scripts.** `Run-Pipeline.ps1`: the gaps-by-tier summary printed `=1 (total 1)` because
+PowerShell 5.1's `ConvertFrom-Json` returns a multi-element array as ONE object (unroll through
+`ForEach-Object`, not `@(...)`); one unreadable package no longer aborts the run; LOCAL-DATA gaps are
+auto-closed with svk synthetic data (additive, `.provenance` sidecar) before `apply-fills`.
+
+**Hygiene (8.x).** The SSISDB master-key password and the gate-3 SA password were removed from the repo
+(`docker-compose.yml` now reads `GATE3_SA_PASSWORD`); **both remain in git history and must be rotated**.
+Dev-machine paths scrubbed from `Tools/README.md` and shipped source comments; `Tools/session-logs/` is
+no longer tracked; handover section 6, retired verb names, `--seams`/`--notifications`/"milestone 1" help
+text and the root README status note corrected; default redaction is documented as passwords-only.
+
+**Verified end to end on RBC:** `Run-Pipeline.ps1 -Quiet` -> extract/generate/apply/build 0 errors, all 5
+test projects green; `Run-Survey` export zip contains no portfolio identifiers; LOCAL-DATA 5 applied, 0
+open; `pipeline_onebad` continues with the other 4 packages. `Package_Legacy` now carries a blocking
+`LegacyXmlConfig` gap (plan 2.4), so the RBC portfolio is no longer 3/5 generatable on that count.
+Packet corpus is 79.7K chars across 10 packets (plan target ~15K was not reached; the Package packets
+carry full Script sources).
+
+**Tooling trap hit repeatedly:** the Bash tool halves backslashes inside heredocs and unquoted
+arguments. Write edit scripts to a file (Write tool) and run them, or use the PowerShell tool for any
+Windows path.
+
 ## Traps already hit once — don't re-derive these
 1. **`Project.params` has a strict, undocumented-by-XML-validity schema.**
    Property order matters (`ID, CreationName, Description,
