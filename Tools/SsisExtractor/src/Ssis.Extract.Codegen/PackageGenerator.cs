@@ -1556,21 +1556,7 @@ public static partial class PackageGenerator
     /// <c>PackageClassEmitter.Emit</c>. Used by the "Data Flow Task -- direct invocation" starter
     /// test to decide whether its own reconstructed <c>package.{sourceMethodName}(...)</c> call
     /// needs a <c>uow</c> argument, exactly like the real generated call site does.</summary>
-    private static bool FlowSourceNeedsUow(FlowSourceSpec source) => source switch
-    {
-        // A secondary-connection source never receives uow (see SqlFlowSource's own doc
-        // comment and PackageClassEmitter.SourceNeedsUow's identical exclusion, added the same
-        // round, 2026-09-17) -- omitted here first, this mirror silently drifted out of sync
-        // with the real generated call site the instant a secondary-connection source became
-        // possible, producing a starter test that called package.{sourceMethodName}(uow) against
-        // a method that takes no arguments at all (CS1501), caught only by actually building the
-        // generated project, not by the gap-count report.
-        SqlFlowSource sql => sql.SecondaryConnectionManagerName is null,
-        MergeJoinFlowSource mj => FlowSourceNeedsUow(mj.LeftSource) || FlowSourceNeedsUow(mj.RightSource),
-        UnionFlowSource union => union.Sides.Any(FlowSourceNeedsUow),
-        AggregateFlowSource agg => FlowSourceNeedsUow(agg.InnerSource),
-        _ => false,
-    };
+    private static bool FlowSourceNeedsUow(FlowSourceSpec source) => PackageClassEmitter.SourceNeedsUow(source);
 
     /// <summary>The namespace a flow's own combined ROW type lives in -- mirrors the identical
     /// ternary already used at the single-destination call site in this method
@@ -2013,21 +1999,6 @@ public static partial class PackageGenerator
         foreach (var fn in mergeJoinResult.SsisFunctionsUsed) functionsUsed.Add(fn);
 
         if (transformResult.Result.Files.Count == 0) return null; // TransformEmitter already recorded why
-
-        // TransformTestEmitter cannot be called for this flow at all (see the
-        // TrustAllPassthroughColumns comment above -- it has no visibility into MergeJoinEmitter's
-        // own column resolution), distinct from the Merge Join MAPPER test just above, which
-        // already covers LeftKey/RightKey/Map. Report it only when there's actually something
-        // this flow's own downstream Derived Column/Data Conversion would otherwise have gotten
-        // tested -- an unconditional gap here would fire on every Merge Join flow regardless,
-        // exactly the miscounting shape PortfolioDigest.IsBlockingGap's own design already exists
-        // to prevent.
-        if (flow.DerivedColumn is not null || flow.DataConversion is not null)
-        {
-            gaps.Add(new GenerationGap(entityName,
-                $"'{transformClassName}' has a Derived Column/Data Conversion downstream of this Merge Join, but no starter test was generated for it -- TransformTestEmitter does not yet cover a Merge Join's own downstream transform (a materially different row-construction shape from the single-destination case). Add an assertion by hand.",
-                IsBlocking: false, Kind: GapKind.TestOracle, EvidenceRefId: mergeJoin.Component.RefId));
-        }
 
         primaryKeysByDestination.TryGetValue(flow.DestinationComponent.RefId, out var primaryKey);
         tables.Add(new DbContextEmitter.TableSpec(entityName, flow.DestinationComponent, primaryKey));

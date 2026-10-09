@@ -70,6 +70,24 @@ public static class PackageClassEmitter
 {
     public static string ClassName(string packageName) => $"{packageName}Package";
 
+    /// <summary>Whether a source method declares a <c>uow</c> parameter (single source of truth shared
+    /// with the starter-test emitters, so a test never calls a source with the wrong arguments).
+    /// Only a SQL source on the package's own connection binds to the transaction; file/Excel sources and
+    /// a secondary-connection SQL source never touch it.</summary>
+    internal static bool SourceNeedsUow(FlowSourceSpec source) => source switch
+    {
+        // A secondary-connection source never receives uow at all (see SqlFlowSource's own
+        // doc comment) -- declaring the parameter anyway would be the same unused-uow wart
+        // File/Excel/CSV sources are already spared.
+        SqlFlowSource sql => sql.SecondaryConnectionManagerName is null,
+        MergeJoinFlowSource mj => SourceNeedsUow(mj.LeftSource) || SourceNeedsUow(mj.RightSource),
+        UnionFlowSource union => union.Sides.Any(SourceNeedsUow),
+        AggregateFlowSource agg => SourceNeedsUow(agg.InnerSource),
+        LookupNoMatchFilteredFlowSource noMatch => SourceNeedsUow(noMatch.InnerSource),
+        _ => false,
+    };
+
+
     public static EmitResult Emit(ProgramRequest request, out IReadOnlyList<ComponentMethodEntry> methodInventory) =>
         Emit(request, out methodInventory, out _, out _);
 
@@ -503,19 +521,6 @@ public static class PackageClassEmitter
         // transaction (see SqlRowSource's own doc comment). Csv/FixedWidth/Excel read from a file
         // and never touch it -- declaring an unused `uow` parameter on every source method
         // regardless would be a real, visible wart in generated code meant to be read and reviewed.
-        bool SourceNeedsUow(FlowSourceSpec source) => source switch
-        {
-            // A secondary-connection source never receives uow at all (see SqlFlowSource's own
-            // doc comment) -- declaring the parameter anyway would be the same unused-uow wart
-            // File/Excel/CSV sources are already spared.
-            SqlFlowSource sql => sql.SecondaryConnectionManagerName is null,
-            MergeJoinFlowSource mj => SourceNeedsUow(mj.LeftSource) || SourceNeedsUow(mj.RightSource),
-            UnionFlowSource union => union.Sides.Any(SourceNeedsUow),
-            AggregateFlowSource agg => SourceNeedsUow(agg.InnerSource),
-            LookupNoMatchFilteredFlowSource noMatch => SourceNeedsUow(noMatch.InnerSource),
-            _ => false,
-        };
-
         string EmitSourceMethod(string rowTypeName, FlowSourceSpec source)
         {
             // A component's own SSIS object name is free text ("OLE DB Source" -- the exact
