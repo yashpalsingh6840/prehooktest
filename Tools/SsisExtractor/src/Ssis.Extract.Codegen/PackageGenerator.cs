@@ -291,6 +291,7 @@ public static partial class PackageGenerator
         // GenerateAggregateFlow itself, once the source and every Count function's own column
         // have already resolved -- see AggregateSourceTestCandidate's own doc comment.
         var aggregateSourceTestCandidates = new List<AggregateSourceTestCandidate>();
+        var lookupTransformTestCandidates = new List<ComponentTestEmitter.LookupTransformTestCandidate>();
         string? authMode = null;
         string? userId = null;
         string? targetServer = null;
@@ -353,7 +354,8 @@ public static partial class PackageGenerator
                         package, ns, flow, lookup, cacheClassName, resolvedJoinKey, fileSourceEntries, files, tables,
                         functionsUsed, primaryKeysByDestination, gaps,
                         ref authMode, ref userId, ref targetServer, ref targetDatabase, emitSeams,
-                        aggregateSourceTestCandidates, csvSampleCandidates, componentHolders, secondaryConnections);
+                        aggregateSourceTestCandidates, csvSampleCandidates, componentHolders, secondaryConnections,
+                        lookupTransformTestCandidates);
                     if (lookupFlow is not null)
                     {
                         wiredFlows[flow] = lookupFlow;
@@ -1246,12 +1248,23 @@ public static partial class PackageGenerator
             // Aggregate source (Phase 2 of the generated-tests plan): one starter test per resolved
             // Aggregate flow, using aggregateSourceTestCandidates (populated by
             // GenerateAggregateFlow itself, above).
+            foreach (var lookupCandidate in lookupTransformTestCandidates)
+            {
+                var lookupTest = ComponentTestEmitter.EmitLookupTransformTest($"{package.ObjectName}.Tests", ns, lookupCandidate);
+                if (lookupTest is null) continue;
+                var lookupTestFinal = lookupTest with { RelativePath = $"{package.ObjectName}.Tests/{lookupTest.RelativePath}" };
+                testFiles.Add(lookupTestFinal);
+                NoteTest(testCoverageNotes, lookupTestFinal, "Transform-Lookup",
+                    "fake reference cache with a distinct value per reference column; one assertion per copied column, plus the missing-key failure.");
+            }
             foreach (var candidate in aggregateSourceTestCandidates)
             {
                 var aggTest = ComponentTestEmitter.EmitAggregateSourceTest(
                     $"{package.ObjectName}.Tests", ns, candidate.SourceRowTypeNamespace, candidate.SourceRowTypeName,
                     candidate.AggregateRowTypeNamespace, candidate.AggregateRowTypeName, candidate.ComponentName,
-                    candidate.GroupByPropertyName, candidate.GroupByKeyClrType, candidate.Functions);
+                    candidate.GroupByPropertyName, candidate.GroupByKeyClrType, candidate.Functions,
+                    PackageClassEmitter.ClassName(package.ObjectName),
+                    methodInventory.FirstOrDefault(m => m.Kind == "Source" && m.SsisName == candidate.ComponentName)?.MethodName);
                 if (aggTest is not null)
                 {
                     var aggTestFinal = aggTest with { RelativePath = $"{package.ObjectName}.Tests/{aggTest.RelativePath}" };
@@ -3226,7 +3239,8 @@ public static partial class PackageGenerator
         ref string? authMode, ref string? userId, ref string? targetServer, ref string? targetDatabase,
         bool emitSeams, List<AggregateSourceTestCandidate>? testCandidates = null, List<CsvSampleCandidate>? csvSampleCandidates = null,
         ComponentHolderRegistry? componentHolders = null,
-        Dictionary<string, SecondaryConnectionRequest>? secondaryConnections = null)
+        Dictionary<string, SecondaryConnectionRequest>? secondaryConnections = null,
+        List<ComponentTestEmitter.LookupTransformTestCandidate>? lookupTransformTestCandidates = null)
     {
         if (flow.DestinationComponent.ComponentClassId == "Microsoft.FlatFileDestination")
         {
@@ -3465,6 +3479,26 @@ public static partial class PackageGenerator
         foreach (var fn in transformResult.SsisFunctionsUsed) functionsUsed.Add(fn);
 
         if (transformResult.Result.Files.Count == 0) return null; // TransformEmitter already recorded why
+
+        if (!liveOutputIsNoMatch && lookupTransformTestCandidates is not null && lookup.Lookup is { } lookupPayloadForTest)
+        {
+            var destColumns = PipelineResolver.ResolveDestinationInput(flow.DestinationComponent).Columns;
+            var copies = new List<(string EntityColumn, string ReferenceColumn)>();
+            foreach (var dc in destColumns)
+                if (outputToReference.TryGetValue(dc.PipelineColumnName, out var refCol))
+                    copies.Add((dc.ExternalColumnName, refCol));
+            var refColumnTypes = new List<(string Name, string ClrType)>();
+            foreach (var rc in lookupPayloadForTest.ReferenceColumns)
+            {
+                var rt = SsisPipelineTypeMap.Resolve(CsvRowEmitter.ToPipelineTypeKey(rc.DataType ?? ""));
+                if (rt is not null) refColumnTypes.Add((rc.Name, rt.ClrTypeName));
+            }
+            lookupTransformTestCandidates.Add(new ComponentTestEmitter.LookupTransformTestCandidate(
+                transformClassName,
+                rowTypeName.EndsWith("CsvRow", StringComparison.Ordinal) ? $"{ns}.Csv" : $"{ns}.Sql",
+                rowTypeName, $"{ns}.Model", entityName, cacheClassName,
+                joinKey.InputColumn, keyType.ClrTypeName, copies, refColumnTypes));
+        }
 
         // TransformTestEmitter has no knowledge of a Lookup-added reference column at all --
         // naively calling it here risks emitting an assertion assigning a row property that

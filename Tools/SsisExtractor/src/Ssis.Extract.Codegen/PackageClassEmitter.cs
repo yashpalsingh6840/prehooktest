@@ -212,6 +212,28 @@ public static class PackageClassEmitter
         // fn.SourcePropertyName is a raw source-row column name -- see
         // PackageGenerator.SanitizeIdentifier's own doc comment (a SOURCE-side reference, sanitized
         // bare at each use, same convention as every other row.{X}/r.{X} reference in this file).
+        // Set by EmitSourceMethod while it emits a plain (non-Lookup-keyed) Aggregate source, so the
+        // Aggregate case in EmitSource refers to the internal static helper methods by name.
+        string? aggregateHelperBase = null;
+
+        void EmitAggregateInitializerBody(CodeWriter w, AggregateFlowSource agg, bool isCompositeKey)
+        {
+            if (isCompositeKey)
+                foreach (var g in agg.GroupByColumns)
+                {
+                    var id = PackageGenerator.SanitizeIdentifier(g.OutputPropertyName);
+                    w.Line($"{id} = key.{id},");
+                }
+            else
+                w.Line($"{PackageGenerator.SanitizeIdentifier(agg.GroupByColumns[0].OutputPropertyName)} = key,");
+            for (var i = 0; i < agg.Functions.Count; i++)
+            {
+                var fn = agg.Functions[i];
+                var comma = i < agg.Functions.Count - 1 ? "," : "";
+                w.Line($"{PackageGenerator.SanitizeIdentifier(fn.OutputPropertyName)} = {EmitAggregateFunctionExpression(fn)}{comma}");
+            }
+        }
+
         string EmitAggregateFunctionExpression(AggregateFunctionFieldSpec fn)
         {
             var src = fn.SourcePropertyName is null ? null : PackageGenerator.SanitizeIdentifier(fn.SourcePropertyName);
@@ -389,26 +411,24 @@ public static class PackageClassEmitter
                     w.Indent();
                     w.Line($"{Str(agg.ComponentName)},");
                     w.Line("BuildAggregateSource(),");
-                    w.Line($"row => {keySelector},");
-                    w.Line($"(key, rows) => new {rowTypeName}");
-                    w.Line("{");
-                    w.Indent();
-                    if (isCompositeKey)
-                        foreach (var g in agg.GroupByColumns)
-                        {
-                            var id = PackageGenerator.SanitizeIdentifier(g.OutputPropertyName);
-                            w.Line($"{id} = key.{id},");
-                        }
-                    else
-                        w.Line($"{PackageGenerator.SanitizeIdentifier(agg.GroupByColumns[0].OutputPropertyName)} = key,");
-                    for (var i = 0; i < agg.Functions.Count; i++)
+                    if (aggregateHelperBase is { } helperBase && agg.LookupKey is null)
                     {
-                        var fn = agg.Functions[i];
-                        var comma = i < agg.Functions.Count - 1 ? "," : "";
-                        w.Line($"{PackageGenerator.SanitizeIdentifier(fn.OutputPropertyName)} = {EmitAggregateFunctionExpression(fn)}{comma}");
+                        // The key selector and projection live in internal static methods (emitted
+                        // right after this source method, see EmitSourceMethod) so a test can call
+                        // the PRODUCTION logic instead of re-implementing it.
+                        w.Line($"{helperBase}_GroupKey,");
+                        w.Line($"{helperBase}_Project);");
                     }
-                    w.Dedent();
-                    w.Line("});");
+                    else
+                    {
+                        w.Line($"row => {keySelector},");
+                        w.Line($"(key, rows) => new {rowTypeName}");
+                        w.Line("{");
+                        w.Indent();
+                        EmitAggregateInitializerBody(w, agg, isCompositeKey);
+                        w.Dedent();
+                        w.Line("});");
+                    }
                     w.Dedent();
                     break;
                 }
@@ -493,9 +513,35 @@ public static class PackageClassEmitter
             var needsUow = SourceNeedsUow(source);
             var signature = MethodSignatures.ForSource(name, rowTypeName, needsUow);
             componentMethods.OpenBlock(signature);
+            var plainAggregate = source as AggregateFlowSource is { LookupKey: null } ? (AggregateFlowSource)source : null;
+            aggregateHelperBase = plainAggregate is not null ? name : null;
             EmitSource(componentMethods, rowTypeName, source, "return ");
+            aggregateHelperBase = null;
             componentMethods.CloseBlock();
             componentMethods.Blank();
+            if (plainAggregate is not null)
+            {
+                var isComposite = plainAggregate.GroupByColumns.Count > 1;
+                var keyClr = isComposite
+                    ? $"({string.Join(", ", plainAggregate.GroupByColumns.Select(g => $"{g.ClrType} {PackageGenerator.SanitizeIdentifier(g.OutputPropertyName)}"))})"
+                    : plainAggregate.GroupByColumns[0].ClrType;
+                var keyExpr = isComposite
+                    ? $"({string.Join(", ", plainAggregate.GroupByColumns.Select(g => $"row.{PackageGenerator.SanitizeIdentifier(g.OutputPropertyName)}"))})"
+                    : $"row.{PackageGenerator.SanitizeIdentifier(plainAggregate.GroupByColumns[0].OutputPropertyName)}";
+                componentMethods.OpenBlock($"internal static {keyClr} {name}_GroupKey({plainAggregate.SourceRowTypeName} row)");
+                componentMethods.Line($"return {keyExpr};");
+                componentMethods.CloseBlock();
+                componentMethods.Blank();
+                componentMethods.OpenBlock($"internal static {rowTypeName} {name}_Project({keyClr} key, IReadOnlyList<{plainAggregate.SourceRowTypeName}> rows)");
+                componentMethods.Line($"return new {rowTypeName}");
+                componentMethods.Line("{");
+                componentMethods.Indent();
+                EmitAggregateInitializerBody(componentMethods, plainAggregate, isComposite);
+                componentMethods.Dedent();
+                componentMethods.Line("};");
+                componentMethods.CloseBlock();
+                componentMethods.Blank();
+            }
             inventory.Add(new ComponentMethodEntry("Source", source.ComponentName, name, signature, rowTypeName));
             return name;
         }
