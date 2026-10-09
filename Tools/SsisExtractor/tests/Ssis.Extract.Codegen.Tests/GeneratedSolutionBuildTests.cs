@@ -293,7 +293,12 @@ public class GeneratedSolutionBuildTests
             var skeletons = packetFiles.Select(packetFile =>
             {
                 var packetText = File.ReadAllText(packetFile);
-                var codeBlockMatch = Regex.Match(packetText, "```csharp\r?\n(.*?)```", RegexOptions.Singleline);
+                // A packet may show the original C# script source in an earlier fenced block (a
+                // Script Component already written in C# is shown as-is); the skeleton to answer
+                // with is the one carrying the ssisx-fill provenance comment.
+                var codeBlockMatch = Regex.Matches(packetText, "```csharp\r?\n(.*?)```", RegexOptions.Singleline)
+                    .FirstOrDefault(m => m.Groups[1].Value.Contains("// ssisx-fill:", StringComparison.Ordinal))
+                    ?? Match.Empty;
                 Assert.True(codeBlockMatch.Success, $"no fenced csharp block found in {packetFile}");
                 return (Name: Path.GetFileNameWithoutExtension(packetFile), Skeleton: codeBlockMatch.Groups[1].Value);
             }).ToList();
