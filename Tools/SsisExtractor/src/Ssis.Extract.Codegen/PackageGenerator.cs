@@ -1073,7 +1073,8 @@ public static partial class PackageGenerator
                 var rowTerminator = candidate.Sink.Columns.Count > 0 ? candidate.Sink.Columns[^1].Delimiter : "";
                 var sinkTest = ComponentTestEmitter.EmitFlatFileSinkTest(
                     $"{package.ObjectName}.Tests", ns, $"{ns}.Model", sinkEntry.EntityName, sinkEntry.MethodName,
-                    candidate.Sink.FileSourceKey, candidate.Sink.HeaderLine is not null, rowTerminator, candidate.DestinationComponent);
+                    candidate.Sink.FileSourceKey, candidate.Sink.HeaderLine is not null, rowTerminator, candidate.DestinationComponent,
+                    candidate.Sink.Columns, candidate.Sink.HeaderLine);
                 foreach (var f in sinkTest.Files)
                 {
                     var sinkTestFinal = f with { RelativePath = $"{package.ObjectName}.Tests/{f.RelativePath}" };

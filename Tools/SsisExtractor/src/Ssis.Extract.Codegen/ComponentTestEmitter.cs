@@ -116,22 +116,34 @@ public static class ComponentTestEmitter
         string fileSourceKey,
         bool hasHeader,
         string rowTerminator,
-        PipelineComponentSpec destinationComponent)
+        PipelineComponentSpec destinationComponent,
+        IReadOnlyList<FlatFileColumnFormatSpec>? columns = null,
+        string? headerLine = null)
     {
         var resolved = PipelineResolver.ResolveDestinationInput(destinationComponent);
         // Independently reproduces EntityEmitter's own identifier mapping -- see
         // PackageGenerator.MakeColumnIdentifierResolver's own doc comment.
         var identifierOf = PackageGenerator.MakeColumnIdentifierResolver();
-        var propertyInits = new List<string>();
+        var row1Inits = new List<string>();
+        var row2Inits = new List<string>();
         foreach (var column in resolved.Columns)
         {
             if (column.Type is not { } clrType) continue;
-            propertyInits.Add($"{identifierOf(column.ExternalColumnName)} = {TransformTestEmitter.RepresentativeLiteral(clrType.ClrTypeName)}");
+            var id = identifierOf(column.ExternalColumnName);
+            var literal = TransformTestEmitter.RepresentativeLiteral(clrType.ClrTypeName, column.ExternalColumnName);
+            row1Inits.Add($"{id} = {literal}");
+            // Row 2 deliberately overflows a fixed-width string column, so truncation is exercised
+            // (SSIS truncates silently, never errors) rather than only padding.
+            var fixedWidth = columns?.FirstOrDefault(c => c.PropertyName == id)?.FixedWidth;
+            row2Inits.Add(clrType.ClrTypeName == "string" && fixedWidth is { } w
+                ? $"{id} = new string('Z', {w + 5})"
+                : $"{id} = {literal}");
         }
 
-        if (propertyInits.Count == 0) return new EmitResult([], []);
+        if (row1Inits.Count == 0) return new EmitResult([], []);
 
-        var initializer = string.Join(", ", propertyInits);
+        var initializer1 = string.Join(", ", row1Inits);
+        var initializer2 = string.Join(", ", row2Inits);
         var expectedLines = hasHeader ? 3 : 2; // header (if any) + 2 synthesized rows
 
         var lines = new List<string>
@@ -162,8 +174,8 @@ public static class ComponentTestEmitter
             "",
             "        var rows = new[]",
             "        {",
-            $"            new {entityName} {{ {initializer} }},",
-            $"            new {entityName} {{ {initializer} }},",
+            $"            new {entityName} {{ {initializer1} }},",
+            $"            new {entityName} {{ {initializer2} }},",
             "        };",
             "",
             "        var written = await sink.WriteAsync(uow, ToAsyncEnumerable(rows), CancellationToken.None);",
@@ -178,14 +190,44 @@ public static class ComponentTestEmitter
         // The row/line terminator is whatever the destination's own last physical column's
         // delimiter decodes to (FlatFileBulkSink/ResolveFlatFileSink both build header and data
         // rows the same way -- see that method's own doc comment) -- splitting on it directly
-        // rather than assuming "\r\n" universally, and skipping the count assertion entirely on
+        // rather than assuming CRLF universally, and skipping the count assertion entirely on
         // the one case (an empty terminator) where a line count is not a meaningful concept.
         if (!string.IsNullOrEmpty(rowTerminator))
             lines.Add($"        Assert.Equal({expectedLines}, text.Split({ProgramEmitter.CSharpStringLiteral(rowTerminator)}, StringSplitOptions.RemoveEmptyEntries).Length);");
 
+        // Exact-content assertion: the physical layout (column ORDER, fixed WIDTHS, DELIMITERS,
+        // header) is baked in here as literals taken from the connection manager, independent of
+        // the generated sink's own configuration -- so a changed width/delimiter/column order in
+        // the production wiring no longer passes. Cell values come from the rows themselves.
+        if (columns is { Count: > 0 })
+        {
+            var parts = new List<string>();
+            if (!string.IsNullOrEmpty(headerLine)) parts.Add(ProgramEmitter.CSharpStringLiteral(headerLine));
+            foreach (var rowVar in new[] { "rows[0]", "rows[1]" })
+            {
+                foreach (var c in columns)
+                {
+                    var width = c.FixedWidth is { } w ? w.ToString() : "null";
+                    parts.Add($"Cell({rowVar}.{c.PropertyName}, {width}, {ProgramEmitter.CSharpStringLiteral(c.Delimiter)})");
+                }
+            }
+            lines.Add($"        var expected = {string.Join(" + ", parts)};");
+            lines.Add("        Assert.Equal(expected, text);");
+        }
+
         lines.Add("    }");
         lines.AddRange(new List<string>
         {
+            "",
+            "    // A fixed-width column pads short values and silently truncates long ones (measured",
+            "    // against real SSIS); a delimited column writes the raw text. Either way the column's",
+            "    // delimiter follows.",
+            "    private static string Cell(object? value, int? width, string delimiter)",
+            "    {",
+            "        var raw = value?.ToString() ?? \"\";",
+            "        var text = width is { } w ? (raw.Length >= w ? raw.Substring(0, w) : raw.PadRight(w)) : raw;",
+            "        return text + delimiter;",
+            "    }",
             "",
             $"    private static async IAsyncEnumerable<{entityName}> ToAsyncEnumerable(IEnumerable<{entityName}> items)",
             "    {",

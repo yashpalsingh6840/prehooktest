@@ -37,7 +37,7 @@ source/sink method's own row-mapping logic consumes it, not a separate row here.
 | Seq | Component | Type | What it does |
 |---|---|---|---|
 | 1 | FF_SRC_Department | Microsoft.FlatFileSource | Reads flat file via `CM_DepartmentCsv` |
-| 2 | DER_DepartmentKey | Microsoft.DerivedColumn |  |
+| 2 | DER_DepartmentKey | Microsoft.DerivedColumn | DepartmentKey <- (DT_WSTR,25)(UPPER(DepartmentCode) + "-" + (DT_WST…; LoadedAtUtc <- GETUTCDATE() |
 | 3 | OLEDST_Department | Microsoft.OLEDBDestination | Writes `[dbo].[Department]` via `CM_TargetDb` (fast load) |
 
 ### DFT_LoadDesignation
@@ -45,7 +45,7 @@ source/sink method's own row-mapping logic consumes it, not a separate row here.
 | Seq | Component | Type | What it does |
 |---|---|---|---|
 | 1 | FF_SRC_Designation | Microsoft.FlatFileSource | Reads flat file via `CM_DesignationCsv` |
-| 2 | DER_DesignationKey | Microsoft.DerivedColumn |  |
+| 2 | DER_DesignationKey | Microsoft.DerivedColumn | DesignationKey <- (DT_WSTR,25)(UPPER(DesignationCode) + "-" + (DT_WS…; LoadedAtUtc <- GETUTCDATE() |
 | 3 | OLEDST_Designation | Microsoft.OLEDBDestination | Writes `[dbo].[Designation]` via `CM_TargetDb` (fast load) |
 
 ## Data flow sources and sinks
