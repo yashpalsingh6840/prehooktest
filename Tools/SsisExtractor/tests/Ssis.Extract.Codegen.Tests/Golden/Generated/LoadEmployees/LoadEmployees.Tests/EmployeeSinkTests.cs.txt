@@ -23,8 +23,8 @@ public class EmployeeSinkTests
 
         var rows = new[]
         {
-            new Employee { EmployeeID = 7, Department = "Sample", HireDate = new DateOnly(2020, 6, 15), Salary = 7.5m, FullName = "Sample", Location = "Sample", EmployeeKey = "Sample", LoadedAtUtc = new DateTime(2020, 6, 15, 12, 0, 0) },
-            new Employee { EmployeeID = 7, Department = "Sample", HireDate = new DateOnly(2020, 6, 15), Salary = 7.5m, FullName = "Sample", Location = "Sample", EmployeeKey = "Sample", LoadedAtUtc = new DateTime(2020, 6, 15, 12, 0, 0) },
+            new Employee { EmployeeID = 7, Department = "Sample", HireDate = new DateOnly(2020, 6, 8), Salary = 7.5m, FullName = "Sample", Location = "Sample", EmployeeKey = "Sample", LoadedAtUtc = new DateTime(2020, 6, 8, 12, 0, 0) },
+            new Employee { EmployeeID = 7, Department = "Sample", HireDate = new DateOnly(2020, 6, 8), Salary = 7.5m, FullName = "Sample", Location = "Sample", EmployeeKey = "Sample", LoadedAtUtc = new DateTime(2020, 6, 8, 12, 0, 0) },
         };
 
         var written = await sink.WriteAsync(uow, ToAsyncEnumerable(rows), CancellationToken.None);

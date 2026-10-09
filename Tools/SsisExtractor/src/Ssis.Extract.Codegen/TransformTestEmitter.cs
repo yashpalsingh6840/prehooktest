@@ -97,17 +97,34 @@ public static class TransformTestEmitter
 {
     public static EmitResult Emit(TransformTestRequest request)
     {
-        // Neither a Derived Column nor a Data Conversion -- nothing for this pilot to compute an
-        // expected value against yet (a pure passthrough flow's own "test" would just restate the
-        // mapping with no independent check of anything). Not a gap: there is genuinely nothing
-        // missing here, this shape is simply out of THIS emitter's pilot scope.
         var derivedColumns = request.DerivedColumns ?? [];
         var dataConversions = request.DataConversions ?? [];
-        if (derivedColumns.Count == 0 && dataConversions.Count == 0) return new EmitResult([], []);
 
         var gaps = new List<GenerationGap>();
         var lineage = LineageBuilder.Build(request.Pipeline);
         var columnTypes = TransformEmitter.BuildColumnTypeLookup(request.Pipeline);
+
+        // Phase 6.2 (independent-review fix plan): a flow with NEITHER a Derived Column NOR a
+        // Data Conversion can still carry TransformEmitter's own numeric-passthrough-coercion
+        // family (NarrowR8ToI4/NarrowI8ToI4/NarrowNumericToI4/NarrowR4ToI4/WidenI4ToNumeric/
+        // ParseWstrToI4 -- see that emitter's own doc comment for the measured rounding rules
+        // each one reproduces). Before this, such a column fell straight into the plain-
+        // passthrough branch below, which asserts `result.X == row.X` -- true but VACUOUS for a
+        // coercion, since it never actually exercises the SsisFn.* call at all (row.X and
+        // result.X are different CLR types on a coercion column, so a plain passthrough assertion
+        // could never even compile there in the first place -- this pilot simply skipped the
+        // column with a gap). Detected here, mirroring TransformEmitter's OWN detection exactly
+        // (same source/destination CLR type pairing, same DestinationComponent), so the two can
+        // never disagree about which columns are coercions.
+        var coercionColumns = DetectCoercionColumns(request);
+
+        // Neither a Derived Column, a Data Conversion, nor a coercion column -- nothing for this
+        // pilot to compute an expected value against yet (a pure passthrough flow's own "test"
+        // would just restate the mapping with no independent check of anything). Not a gap: there
+        // is genuinely nothing missing here, this shape is simply out of THIS emitter's pilot
+        // scope.
+        if (derivedColumns.Count == 0 && dataConversions.Count == 0 && coercionColumns.Count == 0)
+            return new EmitResult([], []);
 
         // A Conditional Split/Multicast branch can carry BOTH a shared upstream Derived Column
         // and its own per-branch one (e.g. SyntheticConditionalSplitRemerge.dtsx) -- first
@@ -214,8 +231,8 @@ public static class TransformTestEmitter
                         break;
                     }
 
-                    env[edge.FromColumnName] = RepresentativeOracleValue(ssisType);
-                    AssignRowLiteral(edge.FromColumnName, RepresentativeLiteral(clrType.ClrTypeName));
+                    env[edge.FromColumnName] = RepresentativeOracleValue(ssisType, edge.FromColumnName);
+                    AssignRowLiteral(edge.FromColumnName, RepresentativeLiteral(clrType.ClrTypeName, edge.FromColumnName));
                 }
 
                 if (unresolved || referencedNames.Any(n => !env.ContainsKey(n)))
@@ -291,6 +308,18 @@ public static class TransformTestEmitter
                 gaps.Add(new GenerationGap($"{request.EntityName}.{column.ExternalColumnName}",
                     "starter test not generated for this column -- it is produced by a Copy Column (Microsoft.CopyMap) component, which this pilot does not cover yet. Add an assertion by hand.", IsBlocking: false));
             }
+            else if (coercionColumns.TryGetValue(column.PipelineColumnName, out var coercion))
+            {
+                // Phase 6.2: a plain-passthrough numeric/string coercion column -- the row's own
+                // literal is the RAW (pre-coercion) value TransformEmitter's own doc comment
+                // measured against real SSIS (a midpoint, so the ties-to-even rounding rule is
+                // genuinely exercised, not just an ordinary non-midpoint value that any naive
+                // rounding would also get right), and the expected result is what SsisFn.* itself
+                // is documented to produce for that exact input.
+                AssignRowLiteral(column.PipelineColumnName, coercion.RawLiteral);
+                assertions.Add($"        // {column.ExternalColumnName} <- {coercion.Description}");
+                assertions.Add($"        Assert.Equal({coercion.ExpectedLiteral}, result.{destId});");
+            }
             else
             {
                 if (column.Type is not { } clrType)
@@ -300,7 +329,7 @@ public static class TransformTestEmitter
                     continue;
                 }
 
-                var literal = RepresentativeLiteral(clrType.ClrTypeName);
+                var literal = RepresentativeLiteral(clrType.ClrTypeName, column.PipelineColumnName);
                 AssignRowLiteral(column.PipelineColumnName, literal);
                 assertions.Add($"        Assert.Equal({literal}, result.{destId});");
             }
@@ -357,49 +386,96 @@ public static class TransformTestEmitter
 
     /// <summary>One representative literal per CLR type this pilot's row/entity properties can
     /// take -- deliberately the SAME small, fixed values <c>ssisx testgen</c>'s own NormalValue
-    /// uses (via <see cref="RepresentativeOracleValue"/>), so a human reading both a testgen file
-    /// and a starter test recognizes the same convention. <c>internal</c> (not <c>private</c>) so
-    /// <see cref="ComponentTestEmitter"/> can reuse the exact same values for a sink/source starter
-    /// test's own synthesized rows, rather than a second, independently-drifting literal set.</summary>
-    internal static string RepresentativeLiteral(string clrTypeName) => clrTypeName switch
+    /// uses (via <see cref="RepresentativeOracleValue"/>) when <paramref name="columnName"/> is
+    /// omitted, so a human reading both a testgen file and a starter test recognizes the same
+    /// convention. <c>internal</c> (not <c>private</c>) so <see cref="ComponentTestEmitter"/> can
+    /// reuse the exact same values for a sink/source starter test's own synthesized rows, rather
+    /// than a second, independently-drifting literal set.
+    ///
+    /// <para><b>Phase 6.1 (independent-review fix plan):</b> when <paramref name="columnName"/> is
+    /// supplied, the literal is derived deterministically from the column's OWN name instead of a
+    /// single shared constant -- a string becomes <c>"{Col}_1"</c>, a numeric type becomes
+    /// <c>1 + StableSeed(columnName)</c>. This is what lets a starter test built from these values
+    /// actually notice a swapped assignment (e.g. <c>FirstName</c>/<c>LastName</c> transposed in a
+    /// concatenation, or a CSV header mapped to the wrong property) -- with every column carrying
+    /// the SAME literal, two columns of the same CLR type were interchangeable and a swap between
+    /// them was invisible to every assertion built on top of this method. Omitting the column name
+    /// keeps the old, single-shared-value behaviour for a caller (e.g. a synthesized row that has no
+    /// real column identity, like a Multicast/OLE DB Command stub) that genuinely has none to key
+    /// off, or where two rows/columns being interchangeable is intentional (e.g.
+    /// <see cref="ComponentTestEmitter.EmitSqlSinkTest"/>'s two identical synthesized rows).</para>
+    /// </summary>
+    internal static string RepresentativeLiteral(string clrTypeName, string? columnName = null)
     {
-        "string" => "\"Sample\"",
-        "short" => "(short)7",
-        "int" => "7",
-        "long" => "7L",
-        "float" => "7.5f",
-        "double" => "7.5",
-        "decimal" => "7.5m",
-        "bool" => "true",
-        "DateOnly" => "new DateOnly(2020, 6, 15)",
-        "DateTime" => "new DateTime(2020, 6, 15, 12, 0, 0)",
-        // A varbinary/image-typed destination column, added 2026-09-17: real, evidenced (the
-        // real GitHub portfolio wwi-ssis' own DailyETLMain, unblocked by Phase 5's cross-database
-        // source fix -- this component-test path had simply never been reached with a byte[]
-        // column before, since every earlier flow reaching it either had no such column or was
-        // itself blocked by an unrelated gap first). Any literal 3-byte array is representative;
-        // this test only ever proves the sink writes it through, not any specific content.
-        "byte[]" => "new byte[] { 1, 2, 3 }",
-        _ => throw new NotSupportedException($"TransformTestEmitter has no representative literal for CLR type '{clrTypeName}' -- add one before relying on it for a starter test."),
-    };
+        var seed = columnName is null ? 7 : StableSeed(columnName);
+        return clrTypeName switch
+        {
+            "string" => columnName is null ? "\"Sample\"" : Literal($"{columnName}_1"),
+            "short" => $"(short){seed}",
+            "int" => $"{seed}",
+            "long" => $"{seed}L",
+            "float" => $"{seed}.5f",
+            "double" => $"{seed}.5",
+            "decimal" => $"{seed}.5m",
+            "bool" => "true",
+            "DateOnly" => $"new DateOnly(2020, 6, {1 + (seed % 28)})",
+            "DateTime" => $"new DateTime(2020, 6, {1 + (seed % 28)}, 12, 0, 0)",
+            // A varbinary/image-typed destination column, added 2026-09-17: real, evidenced (the
+            // real GitHub portfolio wwi-ssis' own DailyETLMain, unblocked by Phase 5's cross-database
+            // source fix -- this component-test path had simply never been reached with a byte[]
+            // column before, since every earlier flow reaching it either had no such column or was
+            // itself blocked by an unrelated gap first). Any literal 3-byte array is representative;
+            // this test only ever proves the sink writes it through, not any specific content.
+            "byte[]" => "new byte[] { 1, 2, 3 }",
+            _ => throw new NotSupportedException($"TransformTestEmitter has no representative literal for CLR type '{clrTypeName}' -- add one before relying on it for a starter test."),
+        };
+    }
+
+    /// <summary>A small, deterministic, positive integer derived from a column's own name --
+    /// stable across repeated generation runs (never <c>Random</c>/a GUID), so two columns with
+    /// different names get different numeric seeds and two runs of the SAME column get the SAME
+    /// seed. Deliberately a plain rolling sum, not a cryptographic hash -- this only needs to be
+    /// distinct enough to catch a swap between two named columns, not collision-proof.</summary>
+    private static int StableSeed(string columnName)
+    {
+        unchecked
+        {
+            var hash = 17;
+            foreach (var c in columnName) hash = hash * 31 + c;
+            // 1..97, never 0 (so every numeric literal stays non-zero and every DateOnly/DateTime
+            // day-of-month stays in 1..28, valid for every month).
+            return 1 + (Math.Abs(hash) % 97);
+        }
+    }
 
     /// <summary>The SsisValue-typed counterpart of <see cref="RepresentativeLiteral"/>, for
     /// feeding <see cref="Ssis.Runtime.Expressions.SsisExpression.Evaluate"/> the same
     /// representative input a referenced row property was assigned. <c>internal</c> (not
     /// <c>private</c>) so <see cref="RouterTestEmitter"/> can independently evaluate a Conditional
     /// Split case's own FriendlyExpression against the identical representative values, rather
-    /// than a second, independently-drifting set.</summary>
-    internal static SsisValue RepresentativeOracleValue(SsisType type) => type switch
+    /// than a second, independently-drifting set.
+    ///
+    /// <para>Phase 6.1: when <paramref name="columnName"/> is supplied, this uses the EXACT SAME
+    /// <see cref="StableSeed"/>-derived value <see cref="RepresentativeLiteral"/> emits as the row's
+    /// own C# literal for that column -- necessary, not cosmetic: this value feeds the oracle
+    /// evaluator to compute an EXPECTED result, and that expectation must describe the SAME input
+    /// the generated row literal actually holds, or a distinct-per-column literal would make every
+    /// existing oracle-checked assertion wrong instead of stronger.</para></summary>
+    internal static SsisValue RepresentativeOracleValue(SsisType type, string? columnName = null)
     {
-        SsisType.WStr or SsisType.Str => SsisValue.OfString("Sample", type),
-        SsisType.I2 or SsisType.I4 or SsisType.I8 => SsisValue.OfInt(7, type),
-        SsisType.R4 => SsisValue.OfFloat(7.5f),
-        SsisType.R8 => SsisValue.OfDouble(7.5),
-        SsisType.Numeric => SsisValue.OfDecimal(7.5m),
-        SsisType.Bool => SsisValue.OfBool(true),
-        SsisType.DbTimeStamp or SsisType.DbDate => SsisValue.OfDate(new DateTime(2020, 6, 15, 12, 0, 0), type),
-        _ => throw new ArgumentOutOfRangeException(nameof(type)),
-    };
+        var seed = columnName is null ? 7 : StableSeed(columnName);
+        return type switch
+        {
+            SsisType.WStr or SsisType.Str => SsisValue.OfString(columnName is null ? "Sample" : $"{columnName}_1", type),
+            SsisType.I2 or SsisType.I4 or SsisType.I8 => SsisValue.OfInt(seed, type),
+            SsisType.R4 => SsisValue.OfFloat(seed + 0.5f),
+            SsisType.R8 => SsisValue.OfDouble(seed + 0.5),
+            SsisType.Numeric => SsisValue.OfDecimal(seed + 0.5m),
+            SsisType.Bool => SsisValue.OfBool(true),
+            SsisType.DbTimeStamp or SsisType.DbDate => SsisValue.OfDate(new DateTime(2020, 6, 1 + (seed % 28), 12, 0, 0), type),
+            _ => throw new ArgumentOutOfRangeException(nameof(type)),
+        };
+    }
 
     /// <summary>A representative raw string value and its C# expected-value literal for one Data
     /// Conversion target type -- one per type <see cref="TransformEmitter.WrapDataConversion"/>
@@ -478,4 +554,56 @@ public static class TransformTestEmitter
     }
 
     private static string Literal(string s) => "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+
+    /// <summary>Phase 6.2 (independent-review fix plan): mirrors <see cref="TransformEmitter"/>'s
+    /// OWN numeric-passthrough-coercion detection exactly (same source/destination CLR type
+    /// pairing, resolved from the SAME <see cref="TransformTestRequest.DestinationComponent"/>) so
+    /// the two can never disagree about which columns are coercions. Keyed by RAW pipeline column
+    /// name; each value is a measured midpoint raw/expected pairing for the ONE <c>SsisFn.*</c>
+    /// helper that pairing routes to -- a midpoint (2.5, not e.g. 3.2) deliberately, so the
+    /// generated assertion genuinely exercises the round-to-nearest-TIES-TO-EVEN rule
+    /// <c>SsisFnEmitter</c>'s own doc comments measured against real dtexec runs, not merely a
+    /// value any naive rounding would also get right.</summary>
+    private static Dictionary<string, CoercionRepresentative> DetectCoercionColumns(TransformTestRequest request)
+    {
+        var result = new Dictionary<string, CoercionRepresentative>(StringComparer.Ordinal);
+        if (request.DestinationComponent.ComponentClassId == "Microsoft.FlatFileDestination") return result;
+
+        var resolved = PipelineResolver.ResolveDestinationInput(request.DestinationComponent);
+        var inputColumnsByRefId = request.DestinationComponent.Inputs.FirstOrDefault()?.Columns
+            .ToDictionary(c => c.RefId) ?? [];
+        var parsedWstrToI4Columns = TransformEmitter.DetectParsedWstrToI4Columns(request.DestinationComponent);
+
+        foreach (var column in resolved.Columns)
+        {
+            if (column.Type is null) continue;
+            if (!inputColumnsByRefId.TryGetValue(column.PipelineColumnRefId, out var inputColumn)) continue;
+            var sourceType = SsisPipelineTypeMap.Resolve(inputColumn.CachedDataType);
+            if (sourceType is null || sourceType.ClrTypeName == column.Type.ClrTypeName) continue;
+
+            if (sourceType.ClrTypeName == "double" && column.Type.ClrTypeName == "int")
+                result[column.PipelineColumnName] = new CoercionRepresentative("2.5", "2",
+                    $"SsisFn.NarrowR8ToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even)");
+            else if (sourceType.ClrTypeName == "long" && column.Type.ClrTypeName == "int")
+                result[column.PipelineColumnName] = new CoercionRepresentative("42L", "42",
+                    $"SsisFn.NarrowI8ToI4({column.PipelineColumnName}) (checked narrowing cast)");
+            else if (sourceType.ClrTypeName == "decimal" && column.Type.ClrTypeName == "int")
+                result[column.PipelineColumnName] = new CoercionRepresentative("2.5m", "2",
+                    $"SsisFn.NarrowNumericToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even)");
+            else if (sourceType.ClrTypeName == "float" && column.Type.ClrTypeName == "int")
+                result[column.PipelineColumnName] = new CoercionRepresentative("2.5f", "2",
+                    $"SsisFn.NarrowR4ToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even)");
+            else if (sourceType.ClrTypeName == "int" && column.Type.ClrTypeName == "decimal")
+                result[column.PipelineColumnName] = new CoercionRepresentative("42", "42m",
+                    $"SsisFn.WidenI4ToNumeric({column.PipelineColumnName}) (lossless widening)");
+            else if (sourceType.ClrTypeName == "string" && column.Type.ClrTypeName == "int"
+                     && parsedWstrToI4Columns.Contains(column.PipelineColumnName))
+                result[column.PipelineColumnName] = new CoercionRepresentative("\" 12.5 \"", "12",
+                    $"SsisFn.ParseWstrToI4({column.PipelineColumnName}) (round-to-nearest-ties-to-even, whitespace-tolerant)");
+        }
+
+        return result;
+    }
+
+    private readonly record struct CoercionRepresentative(string RawLiteral, string ExpectedLiteral, string Description);
 }
