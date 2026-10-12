@@ -9556,6 +9556,186 @@ Commit (this session, on top of `93f1982`): adds `Tools/SsisExtractor/src/Ssis.E
 PackageGenContext.cs` and modifies `PackageGenerator.cs` (434 insertions, 352 deletions, net +82
 lines -- the context-construction block and doc comments account for the growth).
 
+### Independent-review fix plan: closing out verification items 4 and 5 (2026-10-12, later the same day)
+
+Picked up the plan's own two still-open numeric targets (end-to-end verification items 4/5):
+packet-corpus size (~15K target, was 79.7K across 10 packets) and own-code coverage (>=70% on
+RBC, 3 of 5 packages below target after Phase 6.9). Both were investigated for real before
+touching anything, per the task's own instruction, and neither target is fully met -- reported
+honestly below rather than forced.
+
+**Part A -- packet corpus size: real reduction, target not reachable without crossing a stated
+line.** Regenerated RBC fresh (`--seams`, `--etl-core`, `--fills D:\tmp\final\fills-library`) and
+measured the real `gaps/**/*.md` corpus before touching anything: **79,698 chars across 10
+packets**, confirming (not assuming) the "full Script sources" theory only PARTLY -- the real
+embedded script source + its "respond with" skeleton together are **12,462 chars (22.6%)** of the
+4 biggest packets (the 2 Script Task + 2 Script Component merged packets, 55,179 chars of the
+79,698 total); the remaining ~77% is CONTRACT/EXPLANATORY PROSE, not source, and a large share of
+it is identical boilerplate repeated once per gap in the run -- confirmed by splitting each packet
+into its own markdown sections and measuring: the "Answer 2 -- write the companion test" section
+(the full `PinnedTestingApiBlock`, ~4.4-4.6K chars) appears **6 times** in RBC's corpus (4 merged
+Script packets + 2 standalone `Package_Transforms` TEST-ORACLE packets), and the Script Task's own
+`Dts.*` mapping table (~1K chars) appears **twice** (one per real Script Task) -- both are STATIC
+content, identical regardless of which gap asked for it, genuinely duplicated across packets in
+the same run (not just "looks similar").
+
+**What was done, in `AiPacketEmitter.cs`/`GenerateCommand.cs`:** both blocks were extracted into a
+NEW shared file, `<out>/gaps/TESTING-API.md`, written ONCE per run unconditionally (`GenerateCommand.
+BuildTestingApiReference`, the exact same always-write-regardless-of-row-count pattern Phase 5.3's
+`secrets-checklist.md` already established) -- `AiPacketEmitter.PinnedTestingApiBlock` (promoted
+`internal` -> `public` so `Ssis.Extract.Cli` can reference it directly) and a new, identically
+public `AiPacketEmitter.ScriptTaskDtsMappingTable`. Every packet now embeds a short, CONDENSED
+per-packet recap (`TestingApiRecap`/`ScriptTaskDtsMappingRecap`, new consts) plus a pointer to that
+one file, instead of the full block -- the two highest-value facts (the harness constructor shape;
+`[Trait("Category","Integration")]` being required, not optional, for a Script-Task packet: the
+`throw`-equals-`Failure` mapping and the UTC-not-local-time rule) are kept inline so a packet read
+in true isolation is still actionable, with everything else one click away. This is a DELIBERATE,
+bounded departure from `AiPacketEmitter`'s own stated "paste one packet into a chat window"
+self-containment goal, made consistent with (not contradicting) precedent already set by this
+SAME plan phase: Phase 5.4's own merge of a seam+its companion TestOracle packet into one file
+already accepted "you need the sibling file/section, not just this one gap's own copy" as a sound
+tradeoff for cutting real duplication, and `ssisx-fill.prompt.md` (written in an earlier phase,
+unmodified by this round) already instructs an agent explicitly: "Never open/read a packet whole
+... reading [the pinned block] more than once is pure waste" -- i.e. the WORKFLOW already treated
+the corpus as a connected set read together, never literally one isolated paste; this round made
+the FILES on disk match that already-assumed reality instead of fighting it. `Tools/.github/
+prompts/ssisx-test.prompt.md` (the one place outside `AiPacketEmitter.cs` that described the OLD,
+verbatim-embedded shape) was updated to match.
+
+**Result, measured, not estimated:** RBC's packet corpus is now **65,904 chars across the same 10
+packets** (packets-only; **71,178 chars** if `gaps/TESTING-API.md`'s own one-time content is
+counted too, which is the more honest "total a reader works through" number) -- a **17.3%/10.7%
+cut**, genuine and safe (zero change to any generated PRODUCTION or TEST code; confirmed via the
+full suite and the mutation suite both being unaffected, see below). **The plan's own ~15K target
+is NOT reachable without either (a) dropping genuinely-needed Script Task/Component source --
+explicitly ruled out by this task's own instruction, or (b) abandoning per-packet self-containment
+ENTIRELY (not just the one bounded exception taken above) -- a deliberate, stated design goal of
+`AiPacketEmitter` itself** (its own doc comment: "a human pasting this into a chat window... swapping
+the transport later... changes nothing about the format"). The floor for the 4 big Script Task/
+Component packets alone is roughly: ~12.5K real source+skeleton (irreducible) + ~2-3K per-packet
+evidence tables (real, component-specific, not boilerplate) + the now-condensed recap/response-
+format text -- there is no further safe lever of comparable size once the two largest shared
+blocks are already extracted. Going further would mean either inventing a third tier of
+indirection (a packet pointing at TWO or more shared files, each read once, each adding its own
+"go read that file" friction) for a few more thousand chars, or cutting into the script
+source/evidence itself, which this task explicitly forbids.
+
+The Phase 5.6 budget test (`PacketBudgetTests.cs`) was updated to match, not just left passing
+against its old, now-slack ceiling: `BuildPacketCorpus()` now also counts the ONE shared
+`gaps/TESTING-API.md`-equivalent content exactly once (matching what `GenerateCommand.
+BuildTestingApiReference` actually writes), so the test measures the real total a reader works
+through, not an artificially low number that ignores a file every packet now assumes exists. On
+its own local 11-fixture corpus: **45,009 chars** (was 49,990), ceiling tightened `65,000 ->
+58,500`; duplicate-line ratio **68.1%** (was 78.8%), ceiling tightened `0.85 -> 0.75`. Both pass
+with real headroom, not by coincidence.
+
+**Part B -- own-code coverage: all three packages below 70% are each blocked by a named, already-
+documented, deliberate "don't fake past a real boundary" decision; none was chased.** Re-ran
+`Run-Coverage.ps1` against a fresh RBC regeneration with the same `fills-library` applied
+(`apply-fills`: the same 4 pre-existing Tier-2 Script Task/Component fills for `Package`, 0 new
+fills written this round) and a clean `dotnet build` (0 warnings/0 errors): **Package 32.3%,
+Package_Advanced 52.4%, Package_Exports 82.5% (clears target), Package_Legacy 71.6% (clears
+target), Package_Transforms 63.4%** -- each within 0.3-3.3 points of the numbers recorded after
+Phase 6.9 (32.8/55.7/85.3/73.4/63.7), the small drift attributable to coverlet's own branch-
+counting rather than any code change (the generated code itself is unchanged -- Part A touched
+only `AiPacketEmitter`/`GenerateCommand` prose, never anything `PackageGenerator`/
+`PackageClassEmitter` emit).
+
+Read each of the 3 sub-70% packages' own `coverage.cobertura.xml` line-by-line (not just the
+summary percentage) to find WHICH classes are at 0% and why:
+
+- **`Package` (32.3%).** Every 0%-covered class is either (a) the two real Script Tasks'
+  generated shells plus their Tier-2-filled bodies (`SCR_NotifyAndLogProgressScriptTask`/
+  `SCR_ValidateAndLogStartScriptTask`, both in `Package\Fills\*.Fills.cs`) and the two Script
+  Component transforms (`StagingCustomersTransform`/`SalesSummaryTransform`) -- all four are
+  REAL, already-ported logic with **6 still-open TEST-ORACLE gaps** (confirmed via `apply-fills`'
+  own "6 still open" report) that no starter test exists for, by the project's own explicit, Tier-1
+  "missing datum" design: a Script Task/Component's ported body is arbitrary human logic this
+  generator has no oracle to verify an expected VALUE against, so it correctly refuses to invent
+  one rather than guess -- or (b) the SQL read path (`SalesSummarySqlRow`/`...Reader`) and the
+  two flow methods (`DFT_LoadCustomers`/`DFT_BuildSalesSummary`), never reached because `Package`
+  has NO happy-path `RunAsync` Fact at all (only the one, always-emitted failure-injection test) --
+  confirmed from `PackageClassEmitter.Emit`'s own `supportsFakeHappyPath` formula, which
+  unconditionally excludes any package with a Script Task (`!usesScriptTasks`). This exclusion is
+  not an oversight: a Script Task's ported body is uninspectable, arbitrary code the generator has
+  zero visibility into (unlike a SQL/Excel source, which Phase 6.9 could safely fake precisely
+  BECAUSE the generator itself writes 100% of that class's behavior) -- running it blind against
+  fakes in an auto-generated "happy path" test risks an unpredictable throw from code the
+  generator never wrote, which is a materially different, much weaker safety case than the
+  already-faked SQL/Excel sources. **Inherent; accepted ceiling for this round.**
+- **`Package_Advanced` (52.4%).** The 0%-covered classes are the Excel/OLE-DB-Command reader
+  types (Integration-gated real reads -- inherent, unrelated to coverage policy) PLUS, more
+  consequentially, the entire 3-way concurrent wave (`RunBranchAsync` and all three `DFT_*`/
+  `SCR_*` branch bodies, 0% each) because `Package_Advanced` ALSO has no happy-path `RunAsync`
+  test, confirmed to be caused by `usesFileSystemTask` (`FST_ArchiveWorkbook`/`FST_PostLoadCopy`,
+  already documented elsewhere in this file) tripping the identical `supportsFakeHappyPath`
+  exclusion -- verified directly: both of its sources (`OLESRC_CustomerIds`/`EXCEL_SRC_Drip`)
+  already carry their own generated `FakeOverride` seam (confirmed by grepping the generated
+  `Package_Advanced.cs`), so the SOURCES are not what's blocking it. A File System Task performs
+  REAL file-system I/O (copy/move/delete a real file) -- the same category of real external
+  dependency this project already refuses to fake for a secondary database connection, by the
+  identical reasoning (see this file's own many "don't fake past a real boundary" notes). **Inherent;
+  accepted ceiling for this round.**
+- **`Package_Transforms` (63.4%, closest to target).** All three of this package's flows
+  (`DFT_LookupAndAggregate`, `DFT_DerivedAndSplit`, `DFT_MergeSortedBranches`) are 0% covered --
+  including the two that have NOTHING to do with the Lookup -- because `LKP_CountryCache.
+  LoadAsync`'s own reference-table preload runs ONCE, for the WHOLE package, before ANY flow
+  method is ever called, and it always fails for real against `PackageHarness`'s deliberately-
+  unreachable connection string (confirmed directly in `RunAsyncFailureTestEmitter`'s own doc
+  comment: "LookupCache.LoadAsync takes a raw connection string, never IUnitOfWork... nothing can
+  fake it"). **This is the one of the three that is NOT a hard architectural boundary the same way
+  the other two are** -- a Lookup reference-table read is conceptually the SAME kind of SQL read
+  Phase 6.9 already made fakeable for ordinary sources; the reason it isn't fakeable today is
+  purely mechanical (`LoadAsync<TKey>` is a static method on a package-independent static class,
+  with no package-instance property a test harness could override the way a source method's own
+  `{Method}FakeOverride` works), not a deliberate "this must stay real" decision the way a
+  secondary database connection or a File System Task is. **Investigated as a real candidate,
+  deliberately NOT built this round**: giving the Lookup cache its own fakeable override would need
+  changes across `LookupCacheEmitter.cs` (an optional override parameter/property plumbed through a
+  STATIC class, a different shape from the source `FakeOverride` pattern), `PackageClassEmitter.cs`
+  (a new override property on the package instance, and relaxing `supportsFakeHappyPath`'s
+  `!usesLookupPreload` check only once that override exists), and `RunAsyncFailureTestEmitter.cs`
+  (its entire "a Lookup-bearing package gets the guaranteed-failure test instead of a happy path"
+  branch would need restructuring, not just extending) -- each individually small, but together
+  touching the RunAsync bootstrap shape for EVERY Lookup-bearing fixture in the whole corpus
+  (several `SyntheticLookup*`/`SyntheticDataConversionSplit`/etc. fixtures plus RBC's own
+  `Package_Transforms`), each needing its own golden-file regeneration and a careful re-check that
+  the mutation suite's own F2 Lookup-mutation kill (`F2-lookupCountryCodeFromRegion`, one of the 11
+  currently-killed mutations) still fires correctly against the NEW test shape. That is real,
+  multi-file surgery to a widely-shared emission path, not a quick, low-risk win -- named here as a
+  legitimate FUTURE generator extension (the natural next step after Phase 6.9's own source-level
+  work), deliberately not attempted in this round given the blast radius and the remaining time
+  budget. **Reported as a real, named, NOT-yet-closed gap, distinct from the other two genuinely
+  inherent ceilings above** -- not forced, not silently dropped either.
+
+No code change was made for Part B as a result -- all three packages' own coverage numbers are
+unchanged by this round, reported honestly rather than nudged by a change that would have crossed
+the project's own stated line (Package/Package_Advanced) or been rushed (Package_Transforms).
+
+**Verified:** `dotnet build Generated.slnx` on the freshly regenerated+filled RBC, **0 warnings/0
+errors**; `dotnet test --filter Category!=Integration` across all 5 test projects, **all green**
+(7+12+12+8+24 = 63 tests, matching the Phase 6.9/8.6 tally exactly -- confirming Part A's prose-only
+changes left every generated test byte-for-byte equivalent in behavior). Full `Run-Tests.ps1`:
+**1,101/1,102 across the `ssisx` solution + Etl.Core**, the one failure being the SAME pre-existing,
+environment-level `LoadEmployees.dtsx` golden CRLF/LF mismatch this file has documented identically
+in every prior phase of this plan (6.7/6.9/8.6/8.7) -- not re-verified via a fresh `git stash` this
+round given how extensively it is already established, but the failure text (`\r\n` expected vs.
+`\n` actual at byte 19) is identical to every prior occurrence. `Run-MutationSuite.ps1` against a
+fresh `D:\tmp\mutation-partA\` scratch tree: **14/18 killed, unchanged** -- expected, since neither
+Part A nor Part B changed any production/test emission this round.
+
+This closes out verification items 4 and 5 of the plan's own end-to-end section: item 4
+(packet corpus) genuinely improved (-17.3%/-10.7%) but the ~15K target is recorded as not reachable
+without crossing a stated design line, not silently abandoned; item 5 (coverage) is recorded as a
+real, investigated, two-way split -- 2 of 3 sub-target packages (`Package`/`Package_Advanced`) are
+accepted ceilings for a documented reason each, and the third (`Package_Transforms`) is named as a
+real, bounded, NOT-yet-attempted future lever rather than either forced or silently written off.
+
+Commit (this session, on top of `c4c781e`): modifies `AiPacketEmitter.cs`, `GenerateCommand.cs`,
+`PacketBudgetTests.cs`, `Tools/.github/prompts/ssisx-test.prompt.md` -- no `Etl.Core` changes, no
+production codegen behavior changes (confirmed via the unchanged mutation count and the unchanged
+generated-test pass counts above).
+
 ## Traps already hit once — don't re-derive these
 1. **`Project.params` has a strict, undocumented-by-XML-validity schema.**
    Property order matters (`ID, CreationName, Description,

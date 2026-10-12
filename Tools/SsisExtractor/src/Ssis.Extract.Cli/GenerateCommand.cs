@@ -301,6 +301,15 @@ internal static class GenerateCommand
         // themselves are untouched: still in gaps.json, still blocking, still need acknowledging.
         WriteSecretsChecklist(Path.Combine(outDir, "secrets-checklist.md"), loaded.Packages, results, allGaps);
 
+        // Independent-review fix plan, packet-corpus-size round: AiPacketEmitter.PinnedTestingApiBlock
+        // used to be embedded verbatim inside EVERY TEST-ORACLE answer -- identical bytes repeated
+        // once per gap in the whole run (measured: the single largest contributor to cross-packet
+        // duplication on a real portfolio). Written here ONCE, unconditionally -- same
+        // always-write-regardless-of-row-count pattern as secrets-checklist.md just above -- so a
+        // TEST-ORACLE packet can point at it instead of repeating it.
+        Directory.CreateDirectory(gapsDir);
+        File.WriteAllText(Path.Combine(gapsDir, "TESTING-API.md"), BuildTestingApiReference());
+
         // Written unconditionally, at the --out ROOT (not inside generate/, not inside gaps/)
         // specifically so it is the first thing visible to anyone -- a person or an AI coding
         // assistant -- who opens this output folder directly, regardless of which repo/workspace
@@ -883,6 +892,31 @@ internal static class GenerateCommand
         sb.AppendLine("**never** into a tracked decisions.json file.");
 
         File.WriteAllText(path, sb.ToString());
+    }
+
+    /// <summary>
+    /// Independent-review fix plan, packet-corpus-size round: the ONE full copy of
+    /// <see cref="AiPacketEmitter.PinnedTestingApiBlock"/> for this run -- every TEST-ORACLE work
+    /// packet (<c>gaps/&lt;Package&gt;/TEST-ORACLE_...md</c>) embeds only a short recap and a
+    /// pointer here instead of repeating this verbatim once per gap. The content is identical
+    /// regardless of which package asked for it (it describes the shared <c>PackageHarness</c>/
+    /// <c>FakeUnitOfWork</c> test doubles, not anything package-specific), so one copy at the
+    /// <c>gaps/</c> root -- not one per package -- is correct.
+    /// </summary>
+    private static string BuildTestingApiReference()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("# Known-good testing API -- written once per run");
+        sb.AppendLine();
+        sb.AppendLine("Every TEST-ORACLE work packet under `gaps/<Package>/` points here instead of repeating");
+        sb.AppendLine("this block -- it is identical for every package in this run (it describes the shared");
+        sb.AppendLine("`PackageHarness`/`FakeUnitOfWork` test doubles `ssisx generate` always emits, not");
+        sb.AppendLine("anything package-specific). Read it once per run, not once per packet.");
+        sb.AppendLine();
+        sb.AppendLine(AiPacketEmitter.PinnedTestingApiBlock);
+        sb.AppendLine();
+        sb.AppendLine(AiPacketEmitter.ScriptTaskDtsMappingTable);
+        return sb.ToString();
     }
 
     /// <summary>

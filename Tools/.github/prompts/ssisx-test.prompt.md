@@ -38,20 +38,20 @@ check the `GapId`'s own prefix (`TEST-ORACLE:...` / `LOCAL-DATA:...`) or the gap
   filename **is** the only identity it has).
 
 Read one packet per gap here (unlike Tier-2 seams, these do not usually share evidence across
-multiple gaps the way one Script Component's several columns do). Even so, do not read a
-packet whole if you don't need its own copy of the pinned testing-API block — a `TEST-ORACLE`
-packet's evidence/case-expression content is what varies per gap; its testing-API block is
-identical boilerplate.
+multiple gaps the way one Script Component's several columns do). Each packet carries only a
+short recap of the testing API and a pointer to `gaps/TESTING-API.md` -- the one place
+`ssisx generate` writes the full reference (identical for every package in the run). Read that
+file ONCE, not once per packet.
 
 ## Step 2 -- write the fills
 
 **Do not read `TestDoubles/PackageHarness.cs` or reconstruct the testing API from memory here.**
-The `TEST-ORACLE` packet you just read in Step 1 already carries the ONE authoritative,
-pinned testing-API block (`AiPacketEmitter.PinnedTestingApiBlock`) -- `FakeUnitOfWork`'s real
-public surface, `PackageHarness`'s constructor and members, and the `Category=Integration`
-convention, all copied verbatim from what `TestDoublesEmitter` actually generates. Use that
-copy, not a paraphrase of it: any member name not spelled exactly as the packet shows it is
-either wrong or has drifted.
+`gaps/TESTING-API.md` carries the ONE authoritative, pinned testing-API block
+(`AiPacketEmitter.PinnedTestingApiBlock` + `ScriptTaskDtsMappingTable`) -- `FakeUnitOfWork`'s real
+public surface, `PackageHarness`'s constructor and members, the `Category=Integration`
+convention, and (for a Script Task) the full `Dts.*` mapping table, all copied verbatim from
+what `TestDoublesEmitter`/the generated seam actually produce. Use that copy, not a paraphrase
+of it: any member name not spelled exactly as that file shows it is either wrong or has drifted.
 
 Generated projects build with `Nullable=enable` **and `TreatWarningsAsErrors=true`** -- an
 unused `using` or an unreachable warning fails the build here.

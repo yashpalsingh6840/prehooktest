@@ -58,13 +58,26 @@ public class PacketBudgetTests
     private static List<string> BuildPacketCorpus()
     {
         var allContent = new List<string>();
+        var anyPacket = false;
         foreach (var fixtureName in CorpusFixtures)
         {
             var package = LoadFixture(fixtureName);
             var generated = PackageGenerator.Generate(package, namespacePrefix: null, emitSeams: true);
             var packets = AiPacketEmitter.Emit(package, generated.Gaps, generated.Files);
             allContent.AddRange(packets.Packets.Select(p => p.Content));
+            anyPacket |= packets.Packets.Count > 0;
         }
+
+        // Independent-review fix plan, packet-corpus-size round: GenerateCommand now writes
+        // gaps/TESTING-API.md ONCE per run (AiPacketEmitter.PinnedTestingApiBlock +
+        // ScriptTaskDtsMappingTable), and every TEST-ORACLE/Script-Task packet embeds only a
+        // condensed recap pointing at it instead of repeating it in full. Counted here exactly
+        // once, matching GenerateCommand.BuildTestingApiReference's own content, so this test
+        // measures the REAL total a reader works through for this corpus -- not an artificially
+        // low number that ignores the one file every packet now assumes exists.
+        if (anyPacket)
+            allContent.Add(AiPacketEmitter.PinnedTestingApiBlock + "\n\n" + AiPacketEmitter.ScriptTaskDtsMappingTable);
+
         return allContent;
     }
 
@@ -72,13 +85,25 @@ public class PacketBudgetTests
     /// A ceiling on total packet-corpus size, not a target to creep up to -- recorded from an
     /// actual measurement of <see cref="CorpusFixtures"/>'s own packet output (7 packets, 49,274
     /// chars as of 2026-10-01; only 5 of the 11 fixtures produce a packet at all -- the rest are
-    /// fully supported, zero-gap shapes, included for the duplicate-line-ratio test's own sake),
-    /// with ~30% headroom for a legitimately new gap shape or a richer evidence section. A failure
-    /// here means something made every packet bigger, not just one -- check what changed in
-    /// <c>AiPacketEmitter</c>'s own shared blocks (<c>PinnedTestingApiBlock</c>,
-    /// <c>SsisSemanticsAppendix</c>) first.
+    /// fully supported, zero-gap shapes, included for the duplicate-line-ratio test's own sake).
+    ///
+    /// <para>Re-measured 2026-10-12 (independent-review fix plan, packet-corpus-size round):
+    /// <b>45,009 chars</b> -- down from 49,274 even though the corpus now also includes, exactly
+    /// once, the full content of <c>gaps/TESTING-API.md</c> (<see cref="AiPacketEmitter.PinnedTestingApiBlock"/>
+    /// + <see cref="AiPacketEmitter.ScriptTaskDtsMappingTable"/>), which every TEST-ORACLE/Script-Task
+    /// packet now points at instead of repeating in full -- see <see cref="BuildPacketCorpus"/>'s
+    /// own comment. The real third-party RBC_Demo_ETL portfolio (outside this repo, not
+    /// reproducible here) moved from 79,698 to 65,904 packet-only chars (71,178 including that one
+    /// shared file) the same round -- the plan's own "~15K" target was investigated and found NOT
+    /// achievable without either dropping genuinely-needed Script Task/Component source (ruled out)
+    /// or abandoning per-packet self-containment entirely (a deliberate, documented design goal of
+    /// <see cref="AiPacketEmitter"/> itself) -- see CLAUDE.md's own write-up of this round for the
+    /// full floor analysis. With ~30% headroom for a legitimately new gap shape or a richer
+    /// evidence section. A failure here means something made every packet bigger, not just one --
+    /// check what changed in <c>AiPacketEmitter</c>'s own shared blocks (<c>PinnedTestingApiBlock</c>,
+    /// <c>ScriptTaskDtsMappingTable</c>, <c>SsisSemanticsAppendix</c>) first.</para>
     /// </summary>
-    private const int TotalCharsCeiling = 65_000;
+    private const int TotalCharsCeiling = 58_500;
 
     /// <summary>
     /// The cross-packet duplicate-line ratio the plan names explicitly ("today 67%", target
@@ -96,13 +121,24 @@ public class PacketBudgetTests
     /// from a large real-portfolio one: every packet repeats the same handful of section headings
     /// ("## Why `ssisx generate` stopped here", "## Evidence from the package", ...) regardless of
     /// genuine boilerplate duplication, and with so few packets those headings alone push the
-    /// ratio well above what a bigger corpus would show for the identical template. This ceiling
+    /// ratio well above what a bigger corpus would show for the identical template.
+    ///
+    /// <para>Re-measured 2026-10-12 (independent-review fix plan, packet-corpus-size round):
+    /// <b>68.1%</b> (545 lines, 371 duplicated) -- down from 78.5% after extracting the Script
+    /// Task <c>Dts.*</c> mapping table and the test-doubles API reference out of every individual
+    /// packet into <c>gaps/TESTING-API.md</c> (see <see cref="BuildPacketCorpus"/>), leaving only a
+    /// condensed per-packet recap of each. The remaining duplication is almost entirely the shared
+    /// section HEADINGS every packet's own template repeats ("## Respond with" x10, "## Why `ssisx
+    /// generate` stopped here"/"## Evidence from the package" x7 each -- see the test's own
+    /// printed top-5) -- structural Markdown formatting, not boilerplate PROSE, and not something
+    /// this test should chase further without making every packet harder to scan.</para>
+    /// This ceiling
     /// is this corpus's own recorded baseline plus modest headroom, same discipline as
     /// <see cref="TotalCharsCeiling"/> -- still real evidence of a REGRESSION (e.g. un-merging a
     /// seam+companion packet, or duplicating a shared block inline instead of referencing it once
     /// per packet) would push this number meaningfully higher and trip it.
     /// </summary>
-    private const double DuplicateLineRatioCeiling = 0.85;
+    private const double DuplicateLineRatioCeiling = 0.75;
 
     [Fact]
     public void PacketCorpus_StaysUnderTheRecordedCharacterBudget()
