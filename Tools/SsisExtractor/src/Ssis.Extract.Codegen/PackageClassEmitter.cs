@@ -49,7 +49,18 @@ namespace Ssis.Extract.Codegen;
 /// <c>PackageGenerator</c> (the Sink-SQL/Sink-FlatFile/direct-invocation starter tests) used to key
 /// off <see cref="SsisName"/> back when it WAS the entity name -- this field lets them keep doing
 /// exactly that without caring what <see cref="SsisName"/> now means.</param>
-public sealed record ComponentMethodEntry(string Kind, string SsisName, string MethodName, string Signature, string? RowTypeName = null, string? EntityName = null);
+/// <param name="FakeOverrideNamespaceSuffix">Only ever set for <c>Kind == "Source"</c>, and only
+/// when <see cref="PackageClassEmitter.EmitSourceMethod"/> actually emitted a
+/// <c>{MethodName}FakeOverride</c> testability seam next to it -- a direct (non-secondary-
+/// connection) SQL source or an Excel source, the two shapes <see cref="RunAsyncFailureTestEmitter"/>'s
+/// own happy-path test (phase 6.9) now knows how to fake with no real connectivity at all. The
+/// value is the row type's own namespace suffix ("Sql" or "Excel", matching the folder its row-type
+/// emitter writes into -- <c>SqlRowEmitter</c>/<c>ExcelRowEmitter</c>'s own doc comments) so a
+/// caller can build the fully-qualified <c>{Namespace}.{suffix}.{RowTypeName}</c> reference without
+/// re-deriving which folder a given source kind lands in a second time. Null for every other source
+/// kind (CSV/fixed-width already has a real, working fallback; XML/Lookup/secondary-connection/the
+/// composite sources -- Merge Join, Union, Aggregate, a filtered Lookup no-match -- have none).</param>
+public sealed record ComponentMethodEntry(string Kind, string SsisName, string MethodName, string Signature, string? RowTypeName = null, string? EntityName = null, string? FakeOverrideNamespaceSuffix = null);
 
 /// <summary>The three method-signature templates <see cref="PackageClassEmitter"/> emits,
 /// extracted so <see cref="PackageReadmeEmitter"/> renders the identical text in its own
@@ -94,22 +105,37 @@ public static class PackageClassEmitter
     /// <param name="supportsFakeHappyPath">Whether a fakes-only, no-real-connectivity RunAsync
     /// happy-path test (Docs/Generated-Tests-Plan.md's "RunAsync -- happy path" row) is safe to
     /// generate for this package. False the instant ANY source or step could reach out to
-    /// something FakeUnitOfWork/PackageHarness cannot fake: a direct SQL/ADO NET source (opens a
-    /// real connection to resolve its own metadata), an Excel or XML source (each reads a real
-    /// .xlsx/.xml file -- no Tier-A sample data exists for either shape, no writer for either
-    /// format in this stack), a Lookup preload (LookupCache.LoadAsync
+    /// something FakeUnitOfWork/PackageHarness cannot fake: a Lookup preload (LookupCache.LoadAsync
     /// takes a raw connection STRING, never IUnitOfWork, so it is never faked regardless of what
-    /// the rest of the flow does), a secondary-connection SQL step (same reason), or a Script
-    /// Task (an arbitrary, hand-ported fill -- e.g. the real Package.dtsx's own
-    /// SCR_NotifyAndLogProgress fill genuinely calls ctx.Uow.Context.Set&lt;T&gt;().CountAsync(),
-    /// which WOULD try to open FakeUnitOfWork's fake connection string for real), or a File System
-    /// Task (FileSystemActionRunner.RunAsync always calls the real System.IO.File.Copy/Move/...,
-    /// no IUnitOfWork/interface indirection at all -- PackageHarness's own FileSourceOptions
-    /// wiring for a File System Task key gives it a real, resolvable path, but not a SOURCE FILE
-    /// WITH CONTENT ALREADY ON DISK, which only the dedicated "File System Task" starter test
-    /// itself writes before calling the step directly; see ComponentTestEmitter.EmitFileSystemTaskTest's
-    /// own doc comment). A CSV/fixed-width source writing to a SQL or Flat File sink is the one
-    /// shape proven safe so far.</param>
+    /// the rest of the flow does), a secondary-connection SQL source/step (same reason -- it never
+    /// gets the <c>{Method}FakeOverride</c> seam below, see <c>SourceNeedsUow</c>'s own doc
+    /// comment), an XML source (reads a real .xml file -- no writer for that format in this stack,
+    /// and unlike SQL/Excel it has never been given a fake-override seam), a Script Task (an
+    /// arbitrary, hand-ported fill -- e.g. the real Package.dtsx's own SCR_NotifyAndLogProgress
+    /// fill genuinely calls ctx.Uow.Context.Set&lt;T&gt;().CountAsync(), which WOULD try to open
+    /// FakeUnitOfWork's fake connection string for real), a File System Task (FileSystemActionRunner.RunAsync
+    /// always calls the real System.IO.File.Copy/Move/..., no IUnitOfWork/interface indirection at
+    /// all -- PackageHarness's own FileSourceOptions wiring for a File System Task key gives it a
+    /// real, resolvable path, but not a SOURCE FILE WITH CONTENT ALREADY ON DISK, which only the
+    /// dedicated "File System Task" starter test itself writes before calling the step directly;
+    /// see ComponentTestEmitter.EmitFileSystemTaskTest's own doc comment), an SCD (its own OLE DB
+    /// Command branch can bind a Derived-Column-computed parameter this test has no evidence for),
+    /// a ForEach Loop/ForEach-Data-Flow-Loop (each enumerates a real folder on disk), or any
+    /// COMPOSITE source -- Merge Join, Union, Aggregate, a filtered Lookup no-match -- since none
+    /// of those ever gets its own top-level <c>EmitSourceMethod</c> call (their own left/right/inner
+    /// sides are emitted as LOCAL FUNCTIONS inside the owning flow's one method, see
+    /// <c>EmitSource</c>'s own composite cases below), so there is no single seam to override.
+    ///
+    /// Phase 6.9 (2026-10): a direct, PRIMARY-connection SQL source and an Excel source are no
+    /// longer disqualifiers -- <see cref="EmitSourceMethod"/> gives each its own
+    /// <c>{Method}FakeOverride</c> property (a <c>Func&lt;IRowSource&lt;TRow&gt;&gt;?</c>), checked
+    /// FIRST inside the method body, before anything that would open a real connection/file. A
+    /// test sets it to a <c>FakeRowSource&lt;TRow&gt;</c> (TestDoublesEmitter) yielding one
+    /// default-initialized row; production code (the override left null) is byte-for-byte
+    /// unaffected. A CSV/fixed-width source writing to a SQL or Flat File sink was the one shape
+    /// proven safe before this; SQL and Excel are now proven safe the same way (see
+    /// RunAsyncFailureTestEmitterTests and the real portfolio verification in this project's own
+    /// CLAUDE.md).</param>
     /// <param name="usesLookupPreload">Whether this package has any Lookup at all -- exposed
     /// separately from <paramref name="supportsFakeHappyPath"/> (which folds it in among several
     /// other disqualifiers) because a Lookup-bearing package's RunAsync failure-path starter test
@@ -183,12 +209,20 @@ public static class PackageClassEmitter
         var usesScriptTasks = request.Steps.Any(s => s is ProgramScriptTaskStep);
         var usesFileSystemTask = request.Steps.Any(s => s is ProgramFileSystemStep);
 
-        // See this overload's own doc comment for exactly why each of these disqualifies a
-        // no-real-connectivity happy-path test -- allSources is already flattened through Merge
-        // Join/Aggregate/Union's own nested sides, so this single check covers a SqlFlowSource
-        // hiding inside any of them too.
-        supportsFakeHappyPath = !allSources.Any(s => s is SqlFlowSource)
-            && !usesExcel && !usesXml && !usesLookupPreload && scds.Count == 0 && secondaryConnectionNames.Count == 0
+        // Phase 6.9: a direct SQL or an Excel source is no longer a disqualifier on its own -- each
+        // gets its own {Method}FakeOverride seam from EmitSourceMethod below. What's still
+        // unfakeable is any COMPOSITE source (Merge Join/Union/Aggregate/a filtered Lookup
+        // no-match) -- none of those gets its own top-level source method to override at all, its
+        // left/right/inner side(s) being local functions inside the owning flow's one method
+        // instead (see EmitSource's own composite cases) -- plus everything the overload's own doc
+        // comment already names (Lookup preload, secondary connection, XML, Script Task, File
+        // System Task, SCD, a ForEach/ForEach-Data-Flow loop). allSources is already flattened
+        // through Merge Join/Aggregate/Union's own nested sides, so this one check also covers a
+        // composite hiding INSIDE another composite's own side (unevidenced, but not assumed safe).
+        var hasUnfakeableCompositeSource = allSources.Any(s =>
+            s is MergeJoinFlowSource or UnionFlowSource or AggregateFlowSource or LookupNoMatchFilteredFlowSource);
+        supportsFakeHappyPath = !hasUnfakeableCompositeSource
+            && !usesXml && !usesLookupPreload && scds.Count == 0 && secondaryConnectionNames.Count == 0
             && !usesScriptTasks && !usesFileSystemTask && dataFlowLoops.Count == 0 && forLoops.Count == 0;
 
         var ns = request.RootNamespace;
@@ -529,7 +563,32 @@ public static class PackageClassEmitter
             var name = Reserve(PackageGenerator.SanitizeIdentifier(source.ComponentName));
             var needsUow = SourceNeedsUow(source);
             var signature = MethodSignatures.ForSource(name, rowTypeName, needsUow);
+            // Phase 6.9: a direct (non-secondary-connection) SQL source or an Excel source gets a
+            // test-only override seam -- checked FIRST inside the method body, before anything
+            // that would open a real connection/file, so a happy-path test can substitute a
+            // FakeRowSource<T> with zero production-path change when the seam is left null (see
+            // ComponentMethodEntry.FakeOverrideNamespaceSuffix's own doc comment for why exactly
+            // these two shapes and not the others).
+            var fakeOverrideNamespace = source switch
+            {
+                SqlFlowSource { SecondaryConnectionManagerName: null } => "Sql",
+                ExcelFlowSource => "Excel",
+                _ => (string?)null,
+            };
+            if (fakeOverrideNamespace is not null)
+            {
+                componentMethods.Line($"/// <summary>Test-only seam -- when set, <c>{name}()</c> returns this instead of");
+                componentMethods.Line("/// constructing the real row source, so a fakes-only happy-path RunAsync test can");
+                componentMethods.Line("/// exercise this flow with no real connectivity at all. Always null in production.</summary>");
+                componentMethods.Line($"internal Func<IRowSource<{rowTypeName}>>? {name}FakeOverride {{ get; set; }}");
+                componentMethods.Blank();
+            }
             componentMethods.OpenBlock(signature);
+            if (fakeOverrideNamespace is not null)
+            {
+                componentMethods.Line($"if ({name}FakeOverride is {{ }} fake) return fake();");
+                componentMethods.Blank();
+            }
             var plainAggregate = source as AggregateFlowSource is { LookupKey: null } ? (AggregateFlowSource)source : null;
             aggregateHelperBase = plainAggregate is not null ? name : null;
             var topMergeJoin = source as MergeJoinFlowSource;
@@ -576,7 +635,7 @@ public static class PackageClassEmitter
                 componentMethods.CloseBlock();
                 componentMethods.Blank();
             }
-            inventory.Add(new ComponentMethodEntry("Source", source.ComponentName, name, signature, rowTypeName));
+            inventory.Add(new ComponentMethodEntry("Source", source.ComponentName, name, signature, rowTypeName, FakeOverrideNamespaceSuffix: fakeOverrideNamespace));
             return name;
         }
 

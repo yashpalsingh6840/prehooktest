@@ -1033,9 +1033,16 @@ public static partial class PackageGenerator
                     $"'{xmlFlow.FileSourceKey}' (row element '{xmlFlow.RowElementName}') has no Tier-A synthetic sample at all -- this tool has no .xml writer. A real XML file matching the declared schema under `TestData/{realFileName}` is the only way its own Integration-tagged read test can run (see the LOCAL-DATA work packet).",
                     IsBlocking: false, Kind: GapKind.LocalFileSourceData, EvidenceRefId: null));
             }
-            foreach (var f in TestDoublesEmitter.Emit(ns, className, dbContextTypeName, testDataFileEntries, sinkFileKeys, distinctFileSystemTaskKeys, forEachLoopKeys, secondaryConnections.Keys.ToList(), sampleDataFallbackEntries).Files)
+            // Phase 6.9: every SQL/Excel source PackageClassEmitter gave its own {Method}FakeOverride
+            // seam to (ComponentMethodEntry.FakeOverrideNamespaceSuffix is only ever set for those) --
+            // fully qualified so RunAsyncFailureTestEmitter needs no extra `using` for the row type.
+            var fakeOverrideEntries = methodInventory
+                .Where(m => m.Kind == "Source" && m.FakeOverrideNamespaceSuffix is not null && m.RowTypeName is not null)
+                .Select(m => (m.MethodName, FullyQualifiedRowTypeName: $"{ns}.{m.FakeOverrideNamespaceSuffix}.{m.RowTypeName}"))
+                .ToList();
+            foreach (var f in TestDoublesEmitter.Emit(ns, className, dbContextTypeName, testDataFileEntries, sinkFileKeys, distinctFileSystemTaskKeys, forEachLoopKeys, secondaryConnections.Keys.ToList(), sampleDataFallbackEntries, fakeOverrideEntries.Count > 0).Files)
                 testFiles.Add(f with { RelativePath = $"{package.ObjectName}.Tests/{f.RelativePath}" });
-            var runAsyncTest = RunAsyncFailureTestEmitter.Emit(ns, className, plan.FailureHandlers.Count > 0, supportsFakeHappyPath, usesLookupPreload, includeNotifications);
+            var runAsyncTest = RunAsyncFailureTestEmitter.Emit(ns, className, plan.FailureHandlers.Count > 0, supportsFakeHappyPath, usesLookupPreload, includeNotifications, fakeOverrideEntries);
             var runAsyncTestFinal = runAsyncTest with { RelativePath = $"{package.ObjectName}.Tests/{runAsyncTest.RelativePath}" };
             testFiles.Add(runAsyncTestFinal);
             NoteTest(testCoverageNotes, runAsyncTestFinal, "RunAsync",
