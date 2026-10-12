@@ -659,7 +659,8 @@ public static partial class PackageGenerator
                     DerivedColumns: flow.DerivedColumn is null ? [] : [flow.DerivedColumn],
                     DataConversions: flow.DataConversion is null ? [] : [flow.DataConversion],
                     CopyMaps: flow.CopyMap is null ? [] : [flow.CopyMap],
-                    DestinationComponent: flow.DestinationComponent));
+                    DestinationComponent: flow.DestinationComponent,
+                    NullableColumnNames: nullableColumnNames));
                 gaps.AddRange(testResult.Gaps);
                 foreach (var testFile in testResult.Files)
                 {
@@ -2298,7 +2299,8 @@ public static partial class PackageGenerator
                 Pipeline: flow.Pipeline,
                 DerivedColumns: derivedColumns,
                 DataConversions: flow.DataConversion is null ? [] : [flow.DataConversion],
-                DestinationComponent: branchDestination));
+                DestinationComponent: branchDestination,
+                NullableColumnNames: nullableColumnNames));
             gaps.AddRange(branchTestResult.Gaps);
             branchTestFiles.AddRange(branchTestResult.Files);
 
@@ -2505,7 +2507,8 @@ public static partial class PackageGenerator
                 Pipeline: flow.Pipeline,
                 DerivedColumns: derivedColumns,
                 DataConversions: flow.DataConversion is null ? [] : [flow.DataConversion],
-                DestinationComponent: branchDestination));
+                DestinationComponent: branchDestination,
+                NullableColumnNames: nullableColumnNames));
             gaps.AddRange(branchTestResult.Gaps);
             branchTestFiles.AddRange(branchTestResult.Files);
 
@@ -2699,7 +2702,8 @@ public static partial class PackageGenerator
                 Pipeline: flow.Pipeline,
                 DerivedColumns: derivedColumns,
                 DataConversions: flow.DataConversion is null ? [] : [flow.DataConversion],
-                DestinationComponent: branchDestination));
+                DestinationComponent: branchDestination,
+                NullableColumnNames: nullableColumnNames));
             gaps.AddRange(branchTestResult.Gaps);
             branchTestFiles.AddRange(branchTestResult.Files);
 
@@ -3033,7 +3037,8 @@ public static partial class PackageGenerator
                     Pipeline: flow.Pipeline,
                     DerivedColumns: derivedColumns,
                     DataConversions: flow.DataConversion is null ? [] : [flow.DataConversion],
-                    DestinationComponent: destination));
+                    DestinationComponent: destination,
+                    NullableColumnNames: nullableColumnNames));
                 gaps.AddRange(branchTestResult.Gaps);
                 branchTestFiles.AddRange(branchTestResult.Files);
 
