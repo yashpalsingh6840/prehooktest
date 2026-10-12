@@ -9109,12 +9109,12 @@ went **10/18 -> 14/18** killed (plan target >= 11; baseline was 4/18). What chan
   column-distinct and a source test maps each column from it.
 - `apply-tests` warns when a `Targets=` entry is not named in the package README (6.10).
 
-**Not done, on purpose.** 6.7's width/NULL rows for Derived Columns; 6.9 (a fakes-only `RunAsync` for
-SQL/Excel-sourced packages) -- on the RBC portfolio every package that would newly qualify is still
-excluded by a Lookup, secondary connection, Script Task or File System Task, so it would not move the
-own-code coverage numbers (31.9-71.6%, target 70%); 8.6's "defer BeginAsync before a concurrent first
-wave" -- the generated failure-injection test relies on that early bind-token call; 8.7 (the
-`PackageGenerator.Generate()` refactor, meant to be its own byte-identical PR).
+**Not done, on purpose.** 6.9 (a fakes-only `RunAsync` for SQL/Excel-sourced packages) -- on the RBC
+portfolio every package that would newly qualify is still excluded by a Lookup, secondary connection,
+Script Task or File System Task, so it would not move the own-code coverage numbers (31.9-71.6%,
+target 70%); 8.6's "defer BeginAsync before a concurrent first wave" -- the generated failure-injection
+test relies on that early bind-token call; 8.7 (the `PackageGenerator.Generate()` refactor, meant to be
+its own byte-identical PR). (6.7 was left open here but is now closed -- see its own section below.)
 
 **svk sampledata (7.5).** `svk` may now also reference the portable `Ssis.Runtime.Expressions`. Values
 that feed a Data Conversion parse to the target type (one row in ten deliberately does not); values a
@@ -9146,6 +9146,98 @@ carry full Script sources).
 **Tooling trap hit repeatedly:** the Bash tool halves backslashes inside heredocs and unquoted
 arguments. Write edit scripts to a file (Write tool) and run them, or use the PowerShell tool for any
 Windows path.
+
+### Phase 6.7 closed (2026-10-12): NULL-input, exact-width, and non-string Derived Column rows
+
+Picked up the one item the 2026-10-09 session left open on purpose. `TransformTestEmitter` used to
+assert exactly one representative-row result per Derived Column, only for string-typed outputs, with
+no NULL-input coverage and no width-boundary coverage at all -- a non-string output (int/decimal/
+bool/date) silently degraded to a gap ("this pilot only covers string-typed Derived Column outputs").
+
+**What changed, all in `TransformTestEmitter.cs`:**
+- Dropped the string-only restriction. A computed column's expected value is now rendered against
+  its own DESTINATION CLR type (`column.Type.ClrTypeName`, not a type inferred from the SSIS
+  expression) via a new `TryRenderOracleLiteral` -- string/short/int/long/float/double/decimal/
+  bool/DateOnly/DateTime. An unsupported CLR type still degrades to a non-blocking gap rather than
+  guessing a literal that might not compile.
+- Added an exact-width / one-character-over boundary PAIR, for the one shape this pilot can predict
+  an EXACT output length for without re-implementing `ExpressionTranslator`'s own logic: a plain
+  linear concatenation of string references/literals directly under an outer `(DT_WSTR/DT_STR,n)`
+  cast -- e.g. LoadEmployees' own real `FullName <- (DT_WSTR,101)(FirstName + " " + LastName)`.
+  `TryDecomposeLinearConcat`/`AnalyzeLinearConcat` walk the AST into a `LinearConcatPlan` (one
+  "flex" reference name solved for, every other referenced name pinned to 1 character), and
+  `TryComputeFlexLength` solves the one-unknown equation for a target total length. The "at width"
+  row is oracle-evaluated (`Ssis.Runtime.Expressions.SsisExpression.Evaluate`) and asserts the EXACT
+  computed string; the "over width" row asserts the measured `Etl.Core.Ssis.WidthGuard` behaviour
+  (confirmed by reading that class directly before writing anything: `throw SsisTruncationException`
+  when `value.Length > declaredWidth`, succeed at exactly the declared width). Anything else in the
+  expression (a function call, a nested cast, a numeric operand -- e.g. LoadEmployees' own
+  `EmployeeKey <- (DT_WSTR,20)(UPPER(SUBSTRING(Department,1,3)) + "-" + (DT_WSTR,10)EmployeeID)`)
+  is left without this pair rather than guessing a length it might not actually produce; not a gap,
+  since the main assertion still covers the column.
+- Added a NULL-input row for any Derived Column that guards a referenced column with `ISNULL(x)`
+  (`NullabilityInference`), restricted to the one case this pilot can be SURE compiles: a referenced
+  name in a new `TransformTestRequest.NullableColumnNames` field -- the AUTHORITATIVE set
+  `PackageGenerator.ResolveNullableColumnNames` already computed for this exact flow, threaded
+  through rather than re-derived. Re-deriving it from the request's own (branch + shared, combined)
+  `DerivedColumns` list would have disagreed with production for a Conditional Split/Multicast
+  branch, whose own per-branch Derived Column is deliberately excluded from that computation (see
+  `ResolveNullableColumnNames`'s own doc comment) -- all 5 `PackageGenerator.cs` call sites updated
+  to pass their already-in-scope `nullableColumnNames` local. Also gated on the flow's source being
+  SQL (`!Pipeline.Components.Any(FlatFileSource|ExcelSource|XMLSourceAdapter)`), since only
+  `SqlRowEmitter` honors that set -- a CSV/Excel/XML-sourced row's own property stays non-nullable
+  regardless of ISNULL usage, so assigning `null` there would not even compile.
+- The early "bail if nothing to emit" gate (`if (assertions.Count == 0)`) now also checks the new
+  `extraFacts` list, since a flow can get a width/NULL Fact even when its own main-assertion loop
+  produced nothing (or vice versa); the main Fact method itself is now conditionally emitted
+  (`if (assertions.Count > 0)`), and the pre-existing "second midpoint" alt-assertion block was
+  refactored onto the same new `BuildFactWithResult` helper used for the width/NULL Facts (no
+  behavior change, confirmed byte-identical via the golden diff below).
+
+**Two new unit tests, both using a real fixture rather than a hand-built `PipelineComponentSpec`**
+(`tests/Ssis.Extract.Codegen.Tests/TransformTestEmitterTests.cs`): `SyntheticTernary.dtsx`'s own
+`DER_Enrich.SignFlag <- Amount < 0 ? -1 : 1` (a numeric ternary with no outer width cast at all --
+direct proof the generic renderer handles a non-string CLR type) and `SyntheticDateDiff.dtsx`'s own
+`DER_Enrich.TenureDays <- ISNULL(SignupDate) ? -1 : DATEDIFF("dd",SignupDate,GETDATE())` (ISNULL on a
+RAW SQL-sourced column, not a Data-Conversion cross-reference -- the real case `NullableColumnNames`
+exists for), plus a negative test confirming NO null row is built when `NullableColumnNames` is
+omitted (the conservative default). A real, found-by-running bug surfaced building the second test:
+the referenced column appears TWICE in the expression (once inside `ISNULL`, once inside `DATEDIFF`),
+so `guarded.Select(e => e.FromColumnName)` produced a duplicated `"SignupDate, SignupDate"` in the
+assertion's own trailing comment -- fixed with a `.Distinct()`, confirmed by printing the actual
+generated file content rather than guessing at the mismatch.
+
+**Mutation suite: stayed at 14/18 -- re-measured both ways, not assumed.** Running
+`Run-MutationSuite.ps1` against this change showed 14/18 with `LE2-width101to14` (the plan's own
+"M2b" target, LoadEmployees' `FullName` `WidthGuard` threshold mutated from 101 to 14) killed. To
+confirm this was genuinely attributable to THIS phase and not already true, `git stash`ed back to
+the pre-6.7 baseline (commit `d1f28b6`), rebuilt `ssisx.exe`, and re-ran the full mutation suite
+against a second fresh scratch tree: **also 14/18, `LE2-width101to14` ALSO already killed.**
+Root cause, confirmed by inspection: Phase 6.1's own "distinct representative literal per column"
+(an earlier, already-landed phase) assigns `FirstName = "FirstName_1"` (11 chars) and
+`LastName = "LastName_1"` (10 chars), making the PRE-EXISTING main test's own `FullName` value 22
+characters -- already past a mutated 14-character limit, so the ALREADY-EXISTING
+`Map_ComputesExpectedOutput_ForARepresentativeRow` test throws an unhandled `SsisTruncationException`
+under that mutation regardless of this phase's own new width Facts. So LE2 was an incidental kill
+from unrelated, earlier work, not evidence this phase's own width-boundary tests are what catch it --
+the width Facts built here are still real, additive, oracle-verified coverage (confirmed directly via
+the golden diff and the new unit tests above), just not the ones currently moving this one mutation
+count. Restored the phase's own changes with `git stash pop` before continuing.
+
+**Verified against the real portfolio** (`RBC_Demo_ETL`, regenerated into a fresh `D:\tmp\...` dir
+with `--fills` pointed at the known fills library for `Package`'s own Script Task/Component seams,
+`--etl-core ..\Etl.Core`, then `apply-fills`): `dotnet build Generated.slnx` **0 warnings/0 errors**;
+`dotnet test Generated.slnx --filter Category!=Integration` **all 5 test projects green** (62/62:
+Package 7, Package_Transforms 24, Package_Exports 11, Package_Advanced 12, Package_Legacy 8).
+Grepped the whole regenerated tree for `Map_Accepts`/`Map_ThrowsWhen`/`Map_PropagatesNull` --
+**zero matches**: RBC's own real flows have no linear-concat width-cast Derived Column and no
+ISNULL on a raw SQL-sourced column (its one ISNULL case, `DER_Enrich.TenureDays`, references a
+Data-Conversion-produced column, the already-excluded cross-reference shape), so this phase is
+confirmed a clean, zero-regression no-op there -- exercised for real only by LoadEmployees (the
+golden fixture) and the two new dedicated unit tests.
+
+Full `Run-Tests.ps1` green afterward (181+181+14+53+477 = 906 in the `ssisx` solution, 11+172+7 = 190
+in `Etl.Core`). Commit `2f31429`.
 
 ## Traps already hit once — don't re-derive these
 1. **`Project.params` has a strict, undocumented-by-XML-validity schema.**
