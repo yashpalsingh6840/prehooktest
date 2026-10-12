@@ -9239,6 +9239,80 @@ golden fixture) and the two new dedicated unit tests.
 Full `Run-Tests.ps1` green afterward (181+181+14+53+477 = 906 in the `ssisx` solution, 11+172+7 = 190
 in `Etl.Core`). Commit `2f31429`.
 
+### Phase 6.9 closed (2026-10-12): fakes-only `RunAsync` happy path for SQL/Excel-sourced packages
+
+The plan's own analysis had framed this as near-zero-payoff on RBC specifically ("every package
+that would newly qualify is still excluded by a Lookup, secondary connection, Script Task, or File
+System Task") -- the user was asked explicitly whether to still build it anyway, for its own sake
+rather than RBC's numbers, and said yes. Built as real, general-purpose capability; the RBC
+measurement at the end turned out to be a genuine, better-than-predicted result for one package,
+reported honestly below rather than forced to match the prediction.
+
+**What changed, all in `PackageClassEmitter`/`TestDoublesEmitter`/`RunAsyncFailureTestEmitter`.**
+`EmitSourceMethod` now gives a direct (non-secondary-connection) SQL source or an Excel source its
+own `internal Func<IRowSource<T>>? {Method}FakeOverride` property, checked FIRST inside the method
+body -- `if ({name}FakeOverride is { } fake) return fake();` -- before anything that would open a
+real connection/file. Production code (the override left null) is unaffected. `SupportsFakeHappyPath`
+drops the old blanket "any SqlFlowSource/Excel source disqualifies" rule; what's STILL unfakeable is
+any COMPOSITE source (Merge Join/Union/Aggregate/a filtered Lookup no-match) -- none of those ever
+gets its own top-level source method to override at all, since its left/right/inner side(s) are
+local functions inside the owning flow's one method, not separately overridable -- plus every
+pre-existing blocker (Lookup preload, secondary connection, XML, Script Task, File System Task,
+SCD, a ForEach/ForEach-Data-Flow loop).
+
+**A new generated `TestDoubles/FakeRowSource.cs`** (emitted only when at least one override seam
+exists, so a CSV/fixed-width-only package's test project carries no unused type) -- a plain
+`IRowSource<TRow>` yielding whatever rows it's constructed with, no real file/database involved at
+all. `RunAsyncFailureTestEmitter`'s happy-path Fact sets each override to a single
+default-initialized row (`new FakeRowSource<T>("{Method}", [new T()])`) before calling `RunAsync` --
+default-initialized is enough: `SqlRowEmitter`/`ExcelRowEmitter` already emit plain classes with a
+parameterless constructor and safe defaults (0/false/`""`/null for nullable), so no per-column
+knowledge is needed. One real alignment worth recording: the one coercion function that COULD throw
+on an empty string (`ParseWstrToI4`) only ever applies to a column this project's own
+nullable-inference machinery already marks nullable BY CONSTRUCTION (see the 2026-08-30
+"string-to-int passthrough coercion" section) -- so its default is `null`, not `""`, and
+`ParseWstrToI4(null)` returns `null` safely rather than throwing. Not a coincidence worth
+over-claiming, but not a lucky accident either: it's the same design (nullable-by-construction for
+anything a coercion could fail on) paying off a second time.
+
+**Verified against the dedicated concurrent fixture named in the plan**,
+`SyntheticFlatFileDestination.dtsx` (3 precedence-independent root flows, all three OLE DB
+Source-sourced, generated as one `Task.WhenAll` wave of `RunBranchAsync` calls): generated, built
+against a copy of `Etl.Core` (0 warnings/0 errors), and all 9 generated tests pass, including the
+new happy-path Fact -- confirmed by a verbose run that it genuinely executes and that `RunBranchAsync`
+is reached (the happy-path test calls whole-package `RunAsync`, which is what drives the concurrent
+wave). Spot-checked four more real fixtures that newly qualify
+(`SyntheticConditionalSplit`/`SyntheticDataConversion`/`SyntheticOleDbSourceTransform`/
+`SyntheticExcelSource`) -- each builds 0/0 and every generated test passes, including the new happy
+path. Spot-checked the still-excluded shapes for regression (`SyntheticLookupSingle`/
+`SyntheticAggregate`/`SyntheticMergeJoin`/`SyntheticSecondConnectionSql`/`SyntheticFileSystemTask`/
+`SyntheticScd`/`SyntheticScriptTaskSeams`): none gets the happy-path Fact, exactly as before.
+
+**Mutation suite: unchanged at 14/18** (re-run against a fresh `D:\tmp` scratch tree) -- this item
+targets coverage, not a specific mutation row in the plan's own table, so no change was expected and
+none was observed. **Full `Run-Tests.ps1` green** except the one already-known, pre-existing,
+environment-level `LoadEmployees` golden CRLF/LF mismatch (reproduced identically against the
+pre-6.9 baseline via `git stash`, confirming it is unrelated to this change).
+
+**Against the real RBC_Demo_ETL portfolio** (regenerated with `--fills` pointed at the existing
+fills library for `Package`'s own Script Task/Component seams, `--etl-core`, `apply-fills`): the
+whole solution still builds 0 warnings/0 errors, and all 5 test projects are still green --
+**63 tests total (was 62)**, the one new test being `Package_Exports`'s own newly-generated happy
+path. Coverage before/after (`Run-Coverage.ps1`, own-generated-code %):
+
+| Package | Before (own %) | After (own %) | Why |
+|---|---|---|---|
+| `Package` | 32.4 | 32.8 | still blocked (Script Tasks) |
+| `Package_Advanced` | 54.6 | 55.7 | still blocked (secondary-connection-adjacent gaps, encrypted secret) |
+| `Package_Exports` | **43.8** | **85.3** | **genuinely newly qualifies** -- 3 SQL-sourced flows, no Lookup/SCD/ScriptTask/FileSystemTask/secondary connection anywhere |
+| `Package_Legacy` | 73.4 | 73.4 | still blocked (its own `SQL_CacheSet_SecondDb` secondary connection) |
+| `Package_Transforms` | 63.7 | 63.7 | still blocked (Lookup) |
+
+**This is a real, better-than-predicted result for `Package_Exports` specifically, reported as
+measured rather than forced to match the plan's own "zero payoff" framing** -- its own coverage
+moved from below the 70% target to above it. The other four packages are each still excluded by a
+real, named blocker, matching the plan's prediction for those four. Commit `df7cb5f`.
+
 ## Traps already hit once — don't re-derive these
 1. **`Project.params` has a strict, undocumented-by-XML-validity schema.**
    Property order matters (`ID, CreationName, Description,
