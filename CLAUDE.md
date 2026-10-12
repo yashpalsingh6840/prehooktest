@@ -9426,6 +9426,136 @@ pre-existing, environment-level `LoadEmployees` golden CRLF/LF mismatch reproduc
 against a `git stash`-ed pre-fix baseline; 11+172+7 = 190 in `Etl.Core`, unaffected -- no
 `Etl.Core` changes this round).
 
+### Phase 8.7 closed (2026-10-12): `PackageGenerator.Generate()` split into a flow-shape dispatch table plus `PackageGenContext`, verified byte-identical
+
+The plan's own last item, explicitly its own separate PR "because of its risk" -- the target
+method turned out to be 1,355 lines (153-1507 of a 4,880-line file), not the plan's own rough
+111-1745 estimate, with a dozen sibling `Generate*Flow` helpers each taking up to ~20 positional
+parameters including four `ref string?` ones (`authMode`/`userId`/`targetServer`/
+`targetDatabase`). Scoped deliberately, not blindly, after finding real, confirmed risk in the
+obvious wide approach -- see "What was investigated and deliberately NOT changed" below.
+
+**The shape.** `PackageGenContext` (new file, `PackageGenContext.cs`) is a plain mutable
+`internal sealed class`, not a C# `record` as the plan's own prose literally says -- every
+collection on it is appended to throughout the whole per-flow dispatch loop, and
+`AuthMode`/`UserId`/`TargetServer`/`TargetDatabase` are plain mutable FIELDS (not auto-properties),
+specifically so a `Generate*Flow` helper that still takes `ref string?` parameters can be called
+with `ref ctx.AuthMode` completely unchanged -- C# allows `ref` to a mutable field, not to a
+property, and that one fact is what let every `Generate*Flow` helper's own signature and BODY stay
+100% untouched by this refactor; only their one call site (now inside a small per-shape handler
+method) changed what it passes. The dispatch table itself is
+`FlowShapeHandlers: (Func<DataFlowPlan,bool> Matches, Action<PackageGenContext,DataFlowPlan> Handle)[]`,
+an ordered array evaluated first-match-wins inside a `foreach (var (matches, handle) in
+FlowShapeHandlers) { if (!matches(flow)) continue; handle(ctx, flow); break; }` loop, preserving
+the exact order the old if/else-if chain checked shapes in (Lookup first, then Aggregate -- its own
+handler folds in the two pre-existing "combo" fatal-gap checks exactly where they already were,
+since each one's own condition already starts with `flow.Aggregate is not null` and so was always a
+no-op whenever Aggregate was null -- unchanged by moving it into a method only ever called once that
+predicate is already true -- then ConditionalSplit/MergeJoin/Union/Multicast/Scd/PctSampling/
+OleDbCommand, with the plain SQL/Flat-File-destination fallthrough as the catch-all last entry).
+
+**Scoped to exactly the per-flow dispatch loop, not `Generate`'s whole local-variable surface --
+confirmed by grepping every candidate name against the loop body first, not assumed.** Several
+locals `Generate` declares (`plan` itself, `allExecutables`, `sqlStatementIdentifiers`/its
+`ReserveStatementIdentifier` closure, `fileSystemTaskKeys`, the two ForEach-Data-Flow-Loop/For-Loop
+"wired" dictionaries) are never read or written inside the per-flow loop at all -- they're touched
+only by two SEPARATE small `foreach (var ... in plan.Steps.OfType<...>())` loops that run AFTER the
+main one, so they were left as ordinary locals, never threaded through `ctx`. `package`/`ns`/
+`emitSeams` are mirrored onto `ctx` (`ctx.Package`/`ctx.Namespace`/`ctx.EmitSeams`) purely for
+handler-body convenience -- they're never reassigned, so `Generate`'s own bare `package`/`ns`/
+`emitSeams` locals needed no changes either. Every `List<T>`/`Dictionary<K,V>`/`HashSet<T>` ctx field
+(`Files`, `Gaps`, `Tables`, `WiredFlows`, `CsvSampleCandidates`, ... 20 of them) is constructed ONCE
+by `Generate` and assigned into `ctx` BY REFERENCE at construction time, right before the loop --
+since these are reference types, `Generate`'s own pre-loop and post-loop code needed **zero
+rebinding**: it goes on reading the bare local (e.g. `tables.Count > 0` for the `DbContextEmitter`
+gate, `wiredFlows`/`wiredSplits`/... in the `programSteps` switch) and observes exactly what a
+handler mutated through `ctx.Tables`/`ctx.WiredFlows`, because both names point at the identical
+object. Only the four `string?` auth fields needed real surgery, since a string isn't a mutable
+container to alias through: their bare local declarations (`string? authMode = null;` etc.) were
+deleted outright, and every remaining reference anywhere in `Generate` from that point on -- inside
+the loop, inside the two post-loop mini-loops (still `ref ctx.AuthMode` there, unchanged otherwise),
+and the final `ResolveDatabaseAuth`/`PackageGenerateResult` return -- was renamed to `ctx.AuthMode`/
+etc. by a word-boundary-scoped regex pass, confirmed (not assumed) to hit no other meaning of those
+four identifiers anywhere in the method.
+
+**What was investigated and deliberately NOT changed, because it would have been a real,
+confirmed behavior risk, not a hypothetical one.** The four shared low-level helpers one call
+BELOW the top-level dispatch (`ResolveFlowSource` called 9 times, `BuildSqlFlowSource` 3,
+`ResolveMergeJoinSideSource` 2, `EmitAggregateRowEntityAndTransform` 2) were left with their
+existing signatures and bodies completely untouched. Checked directly, not guessed: `ResolveFlowSource`'s
+own optional `csvSampleCandidates`/`nullableColumnNames`/`secondaryConnections` parameters are
+genuinely OMITTED at some of its 9 call sites and supplied at others (e.g.
+`GenerateLookupThenAggregateFlow`'s own internal call omits `csvSampleCandidates` entirely, by
+design -- see `csvSampleCandidates`'s own doc comment, "pilot one shape first"). Folding those into
+`ctx` unconditionally would have made every caller start passing the real shared list where some
+deliberately pass nothing, silently widening which flow shapes register CSV sample test candidates
+-- exactly the kind of behavior drift this refactor's own byte-identity gate exists to catch, found
+by inspection before touching any code rather than after. Each of the dozen TOP-LEVEL
+`Generate*Flow` methods, by contrast, has exactly one call site in the whole file (confirmed by a
+grep count of each name), so folding ITS shared arguments into `ctx` carries no such risk -- there is
+only one caller, so there is no "which call site gets which value" question to get wrong.
+
+**A real, narrow transcription bug was caught and fixed before committing, not after.** The
+mechanical identifier rename (`gaps` -> `ctx.Gaps`, etc., applied via scoped regex across the
+extracted loop-body text) is blind to string-literal vs. code context by construction. A dedicated
+Python scan of every `$"..."` string literal in the original loop body for a standalone (not inside
+a `{}` interpolation hole) occurrence of any renamed identifier found exactly one real hit: the
+Lookup gap's own human-readable message said "answer this flow's own work packet under **gaps/**"
+(the literal output FOLDER name on disk), which the blind rename had turned into "under
+**ctx.Gaps**/" -- a real, generated-GAP-TEXT-breaking change, caught and reverted before it ever
+reached a diff. Three purely cosmetic renames inside `//` comments (no effect on generated output,
+since comments aren't part of either the compiled assembly or anything `ssisx generate` writes)
+were found the same way and reverted for readability, not because they were unsafe.
+
+**Byte-identity verification, exactly per the task's own required methodology, not a lighter
+substitute.** A throwaway xUnit test (`ZZDumpAllFixturesForRefactorVerification.cs`, deleted again
+before the final commit -- never part of the permanent suite) called `PackageGenerator.Generate`
+directly (the same call `GenerateGoldenFileTests` already uses, and an approach the task's own
+instructions explicitly allow) against every one of the **85** `.dtsx` fixtures under
+`tests/Ssis.Extract.Tests/Fixtures/`, writing every `Files`/`SiblingFiles` entry plus the ordered
+gap list to disk, before touching any code (`D:\tmp\87-before\`, **1,638 files**) and again after
+the refactor (`D:\tmp\87-after\`) -- `diff -rq` between the two: **zero differences, exit 0**.
+Separately, `ssisx generate --input ...\RBC_Demo_ETL --recursive` (the real portfolio named in the
+plan, never `SSIS_Packages_From_GitHub`) was run before (`D:\tmp\87-before-rbc\`, **219 files**, 5
+packages, 42 gaps, exit 3) and after (`D:\tmp\87-after-rbc\`, identical counts) -- `diff -rq
+--exclude=generate.log` found exactly one difference, `HOW-TO-FILL-GAPS.md`, and reading it showed
+every differing line was the literal `--out` PATH STRING itself (`D:\tmp\87-before-rbc\...` vs.
+`D:\tmp\87-after-rbc\...`, since the two runs used different output directories) -- not a behavior
+change. `generate.log` was excluded deliberately, confirmed first rather than assumed: it embeds a
+real per-package `Stopwatch` timing line (`GenerateCommand`'s own 2026-09-22 addition), the one
+place this tool's own generated output is NOT fully deterministic; grepped the whole codegen/CLI
+surface for `DateTime.Now`/`DateTime.UtcNow`/`Guid.NewGuid` first and confirmed every hit is a
+STRING LITERAL this tool EMITS into generated C# (e.g. `"Guid.NewGuid()"` inside
+`ComponentTestEmitter`), never an actual timestamp computed during generation itself.
+
+**Golden-file test, run with zero regeneration, as required.**
+`GenerateGoldenFileTests.Generate_MatchesGoldenFiles` was run both before and after: both runs show
+the IDENTICAL single failure (`LoadEmployees.dtsx`, a CRLF-vs-LF byte mismatch at the very first
+line, `\r\n` expected vs. `\n` actual) -- confirmed pre-existing and unrelated to this refactor by
+`git stash`-ing every change and re-running against the untouched baseline, which fails identically.
+No `SSISX_REGENERATE_GOLDEN=1` was ever run.
+
+**Full suite and mutation count, both unchanged.** `Run-Tests.ps1`: same 912 total in the `ssisx`
+solution (181+181+14+53+483, the one pre-existing CRLF failure accounted for) and 190 in `Etl.Core`
+(no `Etl.Core` changes this round) as the prior session's own closing tally -- an exact match, not
+just "still green," since a pure refactor should move neither number. `Run-MutationSuite.ps1`
+against a fresh `D:\tmp\mutation-87\` scratch tree: **14/18 killed, unchanged** from the Phase
+6.3-6.10/8.6 baseline.
+
+**Noted but deliberately not touched, per the task's own instruction not to fix anything found
+along the way:** the new handler methods' own indentation is mechanically inherited from their
+original position one nesting level deeper inside the old `foreach`/`if` chain (e.g. a method body
+at the usual 8-space class-member indent occasionally running to 16-20 spaces for an inner
+statement) -- valid C#, just not canonically reformatted. A scoped `dotnet format whitespace
+--verify-no-changes` pass was tried and shows this plus a number of OTHER, clearly pre-existing
+whitespace inconsistencies scattered throughout the rest of this file (e.g. around lines 2081,
+3556, 3908 -- all well outside anything this refactor touched), so a blanket reformat was not run,
+to avoid mixing an unrelated cosmetic change into this PR's own diff.
+
+Commit (this session, on top of `93f1982`): adds `Tools/SsisExtractor/src/Ssis.Extract.Codegen/
+PackageGenContext.cs` and modifies `PackageGenerator.cs` (434 insertions, 352 deletions, net +82
+lines -- the context-construction block and doc comments account for the growth).
+
 ## Traps already hit once — don't re-derive these
 1. **`Project.params` has a strict, undocumented-by-XML-validity schema.**
    Property order matters (`ID, CreationName, Description,
