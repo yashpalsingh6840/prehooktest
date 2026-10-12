@@ -9313,6 +9313,119 @@ measured rather than forced to match the plan's own "zero payoff" framing** -- i
 moved from below the 70% target to above it. The other four packages are each still excluded by a
 real, named blocker, matching the plan's prediction for those four. Commit `df7cb5f`.
 
+### Phase 8.6 closed (2026-10-12): skip the empty ambient transaction before a concurrent wave 0, fix a real misleading Flow-heading defect
+
+Picked up as the plan's own last D3 item. Investigating it first turned up that a PRIOR session
+had already landed PART of 8.6 (commit `66115aa`, "number Flow headings in print order; ASCII
+arrows in generated comments") without this file ever recording it -- that commit already fixed
+the "lone Flow 3" gap-numbering defect and switched the one Unicode `→` this emitter ever
+used to ASCII `->`. A byte-level search (not a naive `Get-Content`, which silently misdecodes
+UTF-8 multi-byte sequences under Windows PowerShell 5.1's default encoding and reports false
+negatives -- confirmed by re-checking the Sept-25 independent-review capture, which genuinely
+has `→` and which `Get-Content -Raw`'s own `.Contains` check missed) across every `.cs`/`.md`
+file in `Tools/SsisExtractor`/`Tools/SsisValidationKit` found zero remaining Unicode arrows
+anywhere in a path that reaches generated output -- the two live hits (`ComplexityScorer.cs`,
+`NonDeterministicColumnSpec.cs`) are this TOOL's own internal XML doc comments, never emitted
+into a generated package. So two of the three named sub-items were already done; this round
+closes the third, PLUS a real, separate defect found verifying the "already done" numbering fix
+against real data rather than trusting the prior commit's own message.
+
+**1. Skip the empty ambient transaction before a concurrent wave 0** (`PackageClassEmitter.Emit`,
+now returning a fifth `out bool firstWaveIsConcurrent`, threaded through `PackageGenerator.cs` to
+`RunAsyncFailureTestEmitter.Emit`). When `waveGroups[0].Count > 1` -- nothing sequential runs
+before the package's first `Task.WhenAll` at all -- the ambient transaction's own pre-wave
+`BeginAsync`/`GetBindTokenAsync` pair is skipped entirely, since it would otherwise open and get
+immediately committed again with no work ever done inside it. The wave's own post-`WhenAll`
+reopen is unconditional either way (whatever follows, including the final `uow.CommitAsync`,
+still needs an open transaction), and the skip only ever applies to the FIRST wave -- any LATER
+concurrent wave still closes/reopens the ambient transaction exactly as before, since by then it
+is genuinely open (a `isFirstSegment && firstWaveIsConcurrent` check at the one call site, not a
+separate runtime flag, since only wave index 0 can ever be the skip case).
+
+**The known complication was real and is now resolved properly, not papered over.**
+`RunAsyncFailureTestEmitter`'s own failure-injection test used to rely on `GetBindTokenAsync`
+firing as RunAsync's own very first statement (the ambient uow, always exactly one entry in
+`harness.CreatedUnitsOfWork`). With the ambient open skipped, `ThrowOnGetBindToken` (applied to
+EVERY `FakeUnitOfWork` resolved from DI, confirmed by reading `TestDoublesEmitter`'s own
+factory) instead fires inside EACH concurrent branch's own `RunBranchAsync` call -- and a real,
+pre-existing design detail surfaced tracing this through: `RunBranchAsync`'s own
+`GetBindTokenAsync` call sits OUTSIDE its inner `try`/`catch` (only `body(branchUow)` and
+`CommitAsync` are wrapped), so a fault there propagates with NO rollback attempted on that
+branch's own transaction either -- not a bug this round introduces or fixes, just a previously
+unexercised corner of an already-shipped emission now made visible. `RunAsyncFailureTestEmitter`
+gained a `firstWaveIsConcurrent` parameter (default `false`, so every pre-existing test call site
+compiles unchanged) and a THIRD test-body branch (`usesLookupPreload` still takes priority over
+it -- unrelated failure mode): `harness.ThrowOnGetBindToken` is still set, but the assertions
+become `var ambient = Assert.Single(uows, u => !u.BeginCalled)` (never began at all, never
+committed, never rolled back) plus `Assert.All(uows.Where(u => u.BeginCalled), u => { ...
+CommitCalled/RollbackCalled both false ... })` for every branch uow. A failure handler (when
+declared) is asserted against `ambient.ExecutedSqlWithoutTransaction` specifically, not
+`Assert.Single(harness.CreatedUnitsOfWork)` -- the catch block only ever touches the top-level
+`uow` variable, which IS the ambient one, regardless of concurrency.
+
+**2. The real Flow-heading defect, found verifying the "already done" numbering fix against real
+RBC data rather than trusting it.** Regenerating `Package_Exports.dtsx` (this round's own `1.`
+above is ALSO exercised for real here -- its first wave is a 3-way concurrent one) showed:
+```
+// Concurrent (3 executables -- ...): DFT_ExportDelimited, DFT_ExportFixedWidth, SQL_TruncateExportLog
+...
+// Flow 1: SQL_TruncateExportLog -> DFT_AdoNetRoundTrip
+await DFT_AdoNetRoundTrip(uow, ct);
+```
+`SQL_TruncateExportLog` already ran, inside the concurrent block above -- but the header,
+computed from `rootNodes.GroupBy(FirstFlowGroup)` (every root node the flow group EVER has,
+global and static), names it again directly above a lone `await DFT_AdoNetRoundTrip(...)`,
+falsely implying it runs a second time here. Reachable whenever one branch is deeper than a
+sibling sharing its early waves (a 3-node chain next to a 1-node one, say) -- the shallower
+branch's group vanishes from every later wave, so the deeper branch's own later node ends up
+alone with nothing else at that depth, triggering a FIRST-EVER singleton appearance whose
+precomputed display name still lists every node the whole group ever had, including ones that
+ran earlier inside a different concurrent block.
+
+Fixed by replacing the static, group-wide `groupDisplayNames` with a new `SegmentDisplayName`
+computed AT PRINT TIME, forward-looking only: starting from the node currently opening a header,
+it walks forward through `waveGroups` only as far as the run stays singleton AND stays the same
+flow group, naming only the nodes that will actually execute under this specific header. The
+flow NUMBER is still reused (not reassigned) if the same group reappears in a later, separate
+contiguous run -- only the listed NAMES changed, not the numbering scheme the prior commit
+already fixed. Verified end to end: `Package_Exports` now reads `// Flow 1: DFT_AdoNetRoundTrip`
+(the misleading `SQL_TruncateExportLog -> ` prefix is gone); re-running the WHOLE RBC portfolio
+(all 5 packages) afterward showed no other package's own headers changed at all -- this is the
+one real instance in the tracked portfolio.
+
+**Verified four ways:**
+1. **Three new unit tests**, `PackageClassEmitterTests.cs` (new file) -- hand-constructed
+   `ProgramRequest`s with explicit `Wave`/`FlowGroup` values (the same pattern
+   `ConditionalConstraintTests` already established for a pure emitter-text concern, no `.dtsx`
+   fixture needed): the ambient-skip fires only when wave 0 is genuinely concurrent (asserted via
+   the `// Concurrent` text appearing BEFORE the first `BeginAsync` call, and exactly one
+   `BeginAsync` in the whole file); the ambient open is UNCHANGED (two `BeginAsync` calls, open
+   before the wave, concurrent AFTER it) when something sequential runs first; and the header
+   defect's own exact repro shape (a 1-node, a 3-node, and another 1-node branch sharing early
+   waves) asserts `// Flow 1: SQL_B2` with neither `DFT_B0 -> SQL_B1 -> SQL_B2` nor even
+   `SQL_B1 -> SQL_B2` anywhere in the file.
+2. **Three new `RunAsyncFailureTestEmitterTests` cases**: the new branch's own exact assertion
+   text; the failure-handler variant naming `ambient.ExecutedSqlWithoutTransaction`; and
+   `usesLookupPreload`+`firstWaveIsConcurrent` both true still produces the Lookup-preload shape
+   (priority confirmed, not assumed).
+3. **The real RBC portfolio, regenerated with `--fills` pointed at the existing fills library,
+   `--etl-core`, `apply-fills`** (all 4 `Package` Script Task/Component seams applying cleanly,
+   unaffected): whole solution **0 warnings/0 errors**, all 5 test projects green (63/63, same
+   count as the 6.9 round). Read `Package_Advanced.cs`/`Package_Exports.cs` directly: the former
+   runs `SEQ_Prepare` sequentially before its own 3-way concurrent wave (`firstWaveIsConcurrent`
+   correctly `false`, ambient open correctly unchanged) while the latter's first wave IS the
+   3-way concurrent one (`firstWaveIsConcurrent` correctly `true`, ambient open correctly
+   skipped, reopened right after `Task.WhenAll`) -- both branches of the fix exercised on real
+   data in the same portfolio, not just the dedicated fixture below.
+4. **Mutation suite re-run against a fresh scratch tree**: **14/18 killed, unchanged** from the
+   Phase 6.3-6.10 baseline -- this item targets readability/a wasted round trip, not any row in
+   the plan's own mutation table, so no movement was expected and none occurred.
+
+Full `Run-Tests.ps1` green afterward (181+181+14+53+483 = 912 in the `ssisx` solution, same one
+pre-existing, environment-level `LoadEmployees` golden CRLF/LF mismatch reproduced identically
+against a `git stash`-ed pre-fix baseline; 11+172+7 = 190 in `Etl.Core`, unaffected -- no
+`Etl.Core` changes this round).
+
 ## Traps already hit once — don't re-derive these
 1. **`Project.params` has a strict, undocumented-by-XML-validity schema.**
    Property order matters (`ID, CreationName, Description,
