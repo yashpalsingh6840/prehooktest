@@ -878,7 +878,7 @@ public static partial class PackageGenerator
                 IncludeNotifications = includeNotifications,
             };
             Merge(files, gaps, ProgramEmitter.Emit(programRequest));
-            Merge(files, gaps, PackageClassEmitter.Emit(programRequest, out methodInventory, out var supportsFakeHappyPath, out var usesLookupPreload));
+            Merge(files, gaps, PackageClassEmitter.Emit(programRequest, out methodInventory, out var supportsFakeHappyPath, out var usesLookupPreload, out var firstWaveIsConcurrent));
 
             // Foundation phase of the generated-tests plan (Docs/Generated-Tests-Plan.md):
             // FakeUnitOfWork/RecordingNotifier/PackageHarness, emitted per package (the same
@@ -1042,7 +1042,7 @@ public static partial class PackageGenerator
                 .ToList();
             foreach (var f in TestDoublesEmitter.Emit(ns, className, dbContextTypeName, testDataFileEntries, sinkFileKeys, distinctFileSystemTaskKeys, forEachLoopKeys, secondaryConnections.Keys.ToList(), sampleDataFallbackEntries, fakeOverrideEntries.Count > 0).Files)
                 testFiles.Add(f with { RelativePath = $"{package.ObjectName}.Tests/{f.RelativePath}" });
-            var runAsyncTest = RunAsyncFailureTestEmitter.Emit(ns, className, plan.FailureHandlers.Count > 0, supportsFakeHappyPath, usesLookupPreload, includeNotifications, fakeOverrideEntries);
+            var runAsyncTest = RunAsyncFailureTestEmitter.Emit(ns, className, plan.FailureHandlers.Count > 0, supportsFakeHappyPath, usesLookupPreload, firstWaveIsConcurrent, includeNotifications, fakeOverrideEntries);
             var runAsyncTestFinal = runAsyncTest with { RelativePath = $"{package.ObjectName}.Tests/{runAsyncTest.RelativePath}" };
             testFiles.Add(runAsyncTestFinal);
             NoteTest(testCoverageNotes, runAsyncTestFinal, "RunAsync",

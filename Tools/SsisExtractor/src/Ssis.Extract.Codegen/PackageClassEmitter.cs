@@ -100,7 +100,7 @@ public static class PackageClassEmitter
 
 
     public static EmitResult Emit(ProgramRequest request, out IReadOnlyList<ComponentMethodEntry> methodInventory) =>
-        Emit(request, out methodInventory, out _, out _);
+        Emit(request, out methodInventory, out _, out _, out _);
 
     /// <param name="supportsFakeHappyPath">Whether a fakes-only, no-real-connectivity RunAsync
     /// happy-path test (Docs/Generated-Tests-Plan.md's "RunAsync -- happy path" row) is safe to
@@ -144,9 +144,18 @@ public static class PackageClassEmitter
     /// PackageHarness can never make succeed, so that -- not the ThrowOnGetBindToken fault injection
     /// every other package's test relies on -- is the failure such a package's test actually
     /// exercises.</param>
+    /// <param name="firstWaveIsConcurrent">Whether this package's very first thing to run (root
+    /// wave 0, see <c>PackageStep.Wave</c>) is itself a concurrent run of width &gt; 1 -- i.e.
+    /// nothing sequential runs before the first <c>Task.WhenAll</c> at all. When true, RunAsync's
+    /// own bootstrap below skips opening the ambient transaction (and fetching its bind token)
+    /// before that wave, since it would otherwise be opened and immediately committed with no work
+    /// ever done inside it -- a real, measurable round trip wasted for no behavioral benefit. See
+    /// <c>RunAsyncFailureTestEmitter</c>'s own doc comment for how its generated failure-injection
+    /// test adapts to this shape (the fault moves from the ambient uow to each concurrent branch's
+    /// own).</param>
     public static EmitResult Emit(
         ProgramRequest request, out IReadOnlyList<ComponentMethodEntry> methodInventory, out bool supportsFakeHappyPath,
-        out bool usesLookupPreload)
+        out bool usesLookupPreload, out bool firstWaveIsConcurrent)
     {
         var inventory = new List<ComponentMethodEntry>();
         var flows = request.Steps.OfType<ProgramFlowStep>().Select(s => s.Flow).ToList();
@@ -161,6 +170,7 @@ public static class PackageClassEmitter
             methodInventory = inventory;
             supportsFakeHappyPath = false;
             usesLookupPreload = false;
+            firstWaveIsConcurrent = false;
             return new EmitResult([], [new GenerationGap(request.PackageName, "no Data Flow Task could be planned for this package")]);
         }
 
@@ -1060,6 +1070,10 @@ public static class PackageClassEmitter
                 waveGroups[^1].Add(node);
         }
         var hasConcurrency = waveGroups.Any(g => g.Count > 1);
+        // 8.6: nothing sequential runs before a concurrent wave 0 -- the ambient transaction's own
+        // open/close pair below is skipped entirely in that case (see this method's own doc comment
+        // on this parameter), since it would otherwise do nothing but open and immediately commit.
+        firstWaveIsConcurrent = waveGroups.Count > 0 && waveGroups[0].Count > 1;
         // Every constructor call that hands _results to a PackageResult needs a stable snapshot
         // when it's a ConcurrentBag (no indexer, and enumeration order is unspecified) -- a plain
         // List<StepResult> already satisfies IReadOnlyList<StepResult> directly, so this is a
@@ -1107,27 +1121,56 @@ public static class PackageClassEmitter
         foreach (var lookup in lookups)
             run.Line($"{lookupFieldNames[lookup.VariableName]} = await {lookup.CacheClassName}.LoadAsync<{lookup.KeyClrType}>(SqlConnectionStringFactory.Build(Db()), r => r.{lookup.ReferenceKeyColumn}, ct);");
         if (lookups.Count > 0) run.Blank();
-        run.Line("await uow.BeginAsync(IsolationLevel.ReadCommitted, ct);");
-        run.Line("uowActive = true;");
-        run.Blank();
-        run.Line("// Fetched once, here, while this transaction's connection is guaranteed idle -- a lazy fetch");
-        run.Line("// from inside a step reproduced a real deadlock (SqlRowSource reading while SqlBulkCopy streams).");
-        run.Line("await uow.GetBindTokenAsync(ct);");
-        run.Blank();
+        // 8.6: when the very first thing this package runs IS a concurrent wave, opening the
+        // ambient transaction here would just be committed again immediately below with nothing
+        // ever done inside it -- skipped entirely; the wave's own reopen logic (below) opens it
+        // for whatever runs after, and the final uow.CommitAsync still applies to that reopened one.
+        if (!firstWaveIsConcurrent)
+        {
+            run.Line("await uow.BeginAsync(IsolationLevel.ReadCommitted, ct);");
+            run.Line("uowActive = true;");
+            run.Blank();
+            run.Line("// Fetched once, here, while this transaction's connection is guaranteed idle -- a lazy fetch");
+            run.Line("// from inside a step reproduced a real deadlock (SqlRowSource reading while SqlBulkCopy streams).");
+            run.Line("await uow.GetBindTokenAsync(ct);");
+            run.Blank();
+        }
 
         var rootFlowGroups = rootNodes.Select(FirstFlowGroup).Distinct().ToList();
         var showHeaders = rootFlowGroups.Count > 1;
         // Numbered in the order headers are actually PRINTED (a flow group that only ever runs
         // inside a concurrent wave never gets a header, so numbering by group index left gaps such
-        // as a lone "Flow 3").
+        // as a lone "Flow 3") -- and REUSED, not reassigned, if the same flow group reappears in a
+        // later, separate contiguous run of singleton waves (its branch didn't restart, it was just
+        // interrupted by an unrelated wave in between).
         var displayNum = new Dictionary<int, int>();
-        var groupDisplayNames = rootNodes.GroupBy(FirstFlowGroup)
-            .ToDictionary(g => g.Key, g => string.Join(" -> ", g.Select(NodeDisplayName)));
+
+        // 8.6: a flow group's own nodes can be split across more than one contiguous run of
+        // singleton waves -- e.g. a 3-deep chain A->B->C where some OTHER, shallower branch shares
+        // A's and B's own wave with it (so both run inside a "Concurrent (...)" block) but has
+        // nothing left by C's wave, leaving C alone. Joining ALL of a group's root nodes
+        // (regardless of position) into one header, as before, printed a MISLEADING header
+        // ("Flow N: A -> B -> C") directly above a lone `await C(...)` -- A and B already ran
+        // earlier, inside that concurrent block, not here. The header printed for a run must
+        // therefore only ever name the nodes that actually execute under it: just the nodes in
+        // THIS contiguous run, looking forward from the node currently starting it.
+        string SegmentDisplayName(int startIndex, int group)
+        {
+            var names = new List<string> { NodeDisplayName(waveGroups[startIndex][0]) };
+            var look = startIndex + 1;
+            while (look < waveGroups.Count && waveGroups[look].Count == 1 && FirstFlowGroup(waveGroups[look][0]) == group)
+            {
+                names.Add(NodeDisplayName(waveGroups[look][0]));
+                look++;
+            }
+            return string.Join(" -> ", names);
+        }
 
         int? lastPrintedFlowGroup = null;
         var isFirstSegment = true;
-        foreach (var wave in waveGroups)
+        for (var waveIndex = 0; waveIndex < waveGroups.Count; waveIndex++)
         {
+            var wave = waveGroups[waveIndex];
             if (wave.Count == 1)
             {
                 var node = wave[0];
@@ -1139,7 +1182,7 @@ public static class PackageClassEmitter
                     {
                         if (!displayNum.TryGetValue(group, out var flowNumber))
                             displayNum[group] = flowNumber = displayNum.Count + 1;
-                        run.Line($"// Flow {flowNumber}: {groupDisplayNames[group]}");
+                        run.Line($"// Flow {flowNumber}: {SegmentDisplayName(waveIndex, group)}");
                     }
                     lastPrintedFlowGroup = group;
                 }
@@ -1154,8 +1197,14 @@ public static class PackageClassEmitter
                 lastPrintedFlowGroup = null; // force the next singleton run's own header to reprint
                 run.Line($"// Concurrent ({wave.Count} executables -- SSIS ran these with no ordering constraint between them):");
                 foreach (var node in wave) run.Line($"//   - {NodeDisplayName(node)}");
-                run.Line("await uow.CommitAsync(ct);");
-                run.Line("uowActive = false;");
+                // 8.6: only the ambient transaction actually opened above needs closing first --
+                // when this IS wave 0 and it's concurrent, nothing opened it (see above), so there
+                // is nothing here to commit/mark inactive.
+                if (!(isFirstSegment && firstWaveIsConcurrent))
+                {
+                    run.Line("await uow.CommitAsync(ct);");
+                    run.Line("uowActive = false;");
+                }
                 run.Line("await Task.WhenAll(");
                 run.Indent();
                 for (var wi = 0; wi < wave.Count; wi++)

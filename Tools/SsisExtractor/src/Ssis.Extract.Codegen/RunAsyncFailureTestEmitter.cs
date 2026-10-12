@@ -12,8 +12,13 @@ namespace Ssis.Extract.Codegen;
 /// PackageHarness's deliberately-unreachable connection string (LookupCache.LoadAsync takes a raw
 /// connection string, never IUnitOfWork, so nothing can fake it) -- that failure is what such a
 /// package's test exercises instead, and its assertions differ accordingly (see this class's own
-/// <c>Emit</c> method and its <c>usesLookupPreload</c> parameter). The failure-path Fact above is
-/// still generatable from nothing but the package's own name and shape; the optional happy-path
+/// <c>Emit</c> method and its <c>usesLookupPreload</c> parameter). A package whose very first
+/// wave is itself concurrent (8.6) is a second exception: RunAsync defers that initial
+/// <c>BeginAsync</c>/<c>GetBindTokenAsync</c> pair until after the wave, since nothing sequential
+/// runs before it to need one, so the fault instead fires inside each concurrent branch's own
+/// <c>RunBranchAsync</c> call (see <c>Emit</c>'s own <c>firstWaveIsConcurrent</c> parameter). The
+/// failure-path Fact above is still generatable from nothing but the package's own name and
+/// shape; the optional happy-path
 /// Fact (phase 6.9) needs one more thing -- the generated source method name/row type pair for
 /// each SQL/Excel source PackageClassEmitter gave a fake-override seam, so it can set that seam
 /// before calling RunAsync -- unlike every other row in the taxonomy table, which needs the
@@ -43,8 +48,19 @@ public static class RunAsyncFailureTestEmitter
     /// {Method}FakeOverride seam (see ComponentMethodEntry.FakeOverrideNamespaceSuffix's own doc
     /// comment). Empty for a CSV/fixed-width-only package -- that shape never needed an override
     /// to support the happy path. Ignored when <paramref name="supportsHappyPath"/> is false.</param>
+    /// <param name="firstWaveIsConcurrent">8.6 -- see <c>PackageClassEmitter.Emit</c>'s own
+    /// parameter of the same name. When true (and <paramref name="usesLookupPreload"/> is false,
+    /// which always takes priority -- a Lookup preload's own failure mode is unrelated to
+    /// concurrency), RunAsync's generated bootstrap never calls <c>BeginAsync</c>/
+    /// <c>GetBindTokenAsync</c> on the AMBIENT uow before the wave at all, so
+    /// <c>ThrowOnGetBindToken</c> instead fires inside EVERY concurrent branch's own
+    /// <c>RunBranchAsync</c> call (each branch resolves its own FakeUnitOfWork, and the harness
+    /// applies the same fault to every one resolved -- see TestDoublesEmitter's own factory). More
+    /// than one FakeUnitOfWork is created as a result, so the single-<c>uow</c> assertions the
+    /// other shape uses no longer apply; see this method's own branch below for what does.</param>
     public static GeneratedFile Emit(
         string rootNamespace, string packageClassName, bool hasFailureHandlers, bool supportsHappyPath, bool usesLookupPreload,
+        bool firstWaveIsConcurrent = false,
         bool includeNotifications = false,
         IReadOnlyList<(string MethodName, string FullyQualifiedRowTypeName)>? fakeOverrideSources = null)
     {
@@ -101,6 +117,60 @@ public static class RunAsyncFailureTestEmitter
                 lines.Add("        // opened -- ExecuteSqlWithoutTransactionAsync's own precondition only blocks a");
                 lines.Add("        // CURRENTLY active transaction, which this state (BeginAsync never reached) is not.");
                 lines.Add("        Assert.NotEmpty(uow.ExecutedSqlWithoutTransaction);");
+                if (includeNotifications)
+                    lines.Add("        Assert.NotEmpty(harness.Notifier.Result!.FailureHandlersRun);");
+            }
+
+            lines.Add("    }");
+        }
+        else if (firstWaveIsConcurrent)
+        {
+            // 8.6: this package's own first wave is concurrent, so RunAsync never opens the
+            // ambient transaction (or fetches its bind token) before it -- see PackageClassEmitter's
+            // own emitted bootstrap. ThrowOnGetBindToken instead fires inside EACH concurrent
+            // branch's own RunBranchAsync call (every FakeUnitOfWork resolved from DI gets the
+            // same fault, see TestDoublesEmitter), so more than one is created: the ambient one
+            // (never began at all) plus one per branch (began, then faulted before its own
+            // try/catch -- RunBranchAsync's GetBindTokenAsync call sits OUTSIDE it -- so neither
+            // committed nor rolled back).
+            lines.Add("    public async Task RunAsync_RollsBackAndNotifiesFailure_WhenTheRunCannotStart()");
+            lines.Add("    {");
+            lines.Add("        using var harness = new PackageHarness();");
+            lines.Add("        harness.ThrowOnGetBindToken = new InvalidOperationException(\"synthetic failure injected by RunAsyncTests\");");
+            lines.Add("        var package = harness.Package();");
+            lines.Add("");
+            lines.Add("        var exitCode = await package.RunAsync(CancellationToken.None);");
+            lines.Add("");
+            lines.Add("        Assert.Equal(ExitCode.LoadFailed, exitCode);");
+            lines.Add("        var uows = harness.CreatedUnitsOfWork.ToList();");
+            lines.Add("        // This package's own first wave is concurrent (see {Package}.cs's own bootstrap),");
+            lines.Add("        // so the fault fires inside each branch's own RunBranchAsync, not on the ambient");
+            lines.Add("        // uow -- which is still resolved (the top-level `var uow = ...` always runs) but");
+            lines.Add("        // never gets as far as BeginAsync.");
+            lines.Add("        var ambient = Assert.Single(uows, u => !u.BeginCalled);");
+            lines.Add("        Assert.False(ambient.RollbackCalled);");
+            lines.Add("        Assert.False(ambient.CommitCalled);");
+            lines.Add("        var branchUows = uows.Where(u => u.BeginCalled).ToList();");
+            lines.Add("        Assert.NotEmpty(branchUows);");
+            lines.Add("        Assert.All(branchUows, u =>");
+            lines.Add("        {");
+            lines.Add("            // RunBranchAsync calls GetBindTokenAsync BEFORE its own try/catch, so a fault");
+            lines.Add("            // there propagates with no rollback attempted on that branch's own transaction.");
+            lines.Add("            Assert.False(u.CommitCalled);");
+            lines.Add("            Assert.False(u.RollbackCalled);");
+            lines.Add("        });");
+            if (includeNotifications)
+            {
+                lines.Add("        Assert.NotNull(harness.Notifier.Result);");
+                lines.Add("        Assert.False(harness.Notifier.Result!.Succeeded);");
+            }
+
+            if (hasFailureHandlers)
+            {
+                lines.Add("        // A handler runs against the AMBIENT uow specifically (RunAsync's own catch block");
+                lines.Add("        // only ever touches that one) -- its own _transactionActive precondition allows");
+                lines.Add("        // this since BeginAsync was never reached on it either.");
+                lines.Add("        Assert.NotEmpty(ambient.ExecutedSqlWithoutTransaction);");
                 if (includeNotifications)
                     lines.Add("        Assert.NotEmpty(harness.Notifier.Result!.FailureHandlersRun);");
             }
