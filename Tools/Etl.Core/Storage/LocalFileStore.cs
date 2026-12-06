@@ -21,8 +21,14 @@ public sealed class LocalFileStore : IFileStore
 
     public Task<IReadOnlyList<string>> ListAsync(string folder, string pattern, bool recurse, CancellationToken ct)
     {
-        var option = recurse ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
-        IReadOnlyList<string> files = Directory.EnumerateFiles(folder, pattern, option)
+        // Case-insensitive on the pattern, matching SSIS on Windows (a *.csv mask finds a.CSV too), on every OS.
+        var options = new EnumerationOptions
+        {
+            MatchCasing = MatchCasing.CaseInsensitive,
+            RecurseSubdirectories = recurse,
+            IgnoreInaccessible = true,
+        };
+        IReadOnlyList<string> files = Directory.EnumerateFiles(folder, pattern, options)
             .OrderBy(p => p, StringComparer.Ordinal).ToList();
         return Task.FromResult(files);
     }
