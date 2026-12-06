@@ -72,6 +72,18 @@ public interface IUnitOfWork : IAsyncDisposable
     Task<int> ExecuteSqlWithoutTransactionAsync(string sql, CancellationToken ct);
 
     /// <summary>
+    /// Creates a named savepoint inside the active transaction, so a later
+    /// <see cref="RollbackToSavepointAsync"/> can undo just the work done after it.
+    /// </summary>
+    Task SavepointAsync(string name, CancellationToken ct);
+
+    /// <summary>
+    /// Rolls the active transaction back to a savepoint made by <see cref="SavepointAsync"/>. The
+    /// transaction stays open; only work after that savepoint is undone.
+    /// </summary>
+    Task RollbackToSavepointAsync(string name, CancellationToken ct);
+
+    /// <summary>
     /// A SQL Server bind token (<c>sp_getbindtoken</c>) for this unit of work's own active
     /// transaction -- lets a SEPARATE connection (<see cref="Etl.Core.Data.SqlRowSource{TRow}"/>'s
     /// own, deliberately independent one) join that transaction's lock space via

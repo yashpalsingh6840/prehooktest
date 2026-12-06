@@ -2,6 +2,7 @@ using System.Data.Common;
 using Etl.Core.Abstractions;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Etl.Core.Data;
 
@@ -11,56 +12,94 @@ namespace Etl.Core.Data;
 /// while every other row lands normally.
 /// </summary>
 /// <remarks>
-/// Inserts row by row rather than via <see cref="SqlBulkSink{TEntity}"/>/SqlBulkCopy, and bypasses
-/// EF's change tracker (a raw parameterized <c>INSERT</c>, not <c>Add()</c>+<c>SaveChangesAsync()</c>).
-/// Both are necessary, not stylistic: SqlBulkCopy has no per-row failure signal (one bad row aborts
-/// the whole batch), and a destination resolved with no confident primary key is emitted
-/// <c>HasNoKey()</c>, which EF's tracker can't handle at all.
+/// Rows go in chunks of <paramref name="chunkSize"/>, each bulk-inserted under a savepoint. A chunk
+/// that fails is rolled back to its savepoint and replayed row by row through a prepared statement,
+/// so only the genuinely bad rows are redirected and the rest of the chunk still lands. Batching is
+/// what makes the common case fast; the per-row replay only runs for chunks that actually contain a
+/// failure. Savepoints require an active transaction, which a load step always has (see
+/// <see cref="IUnitOfWork.BulkInsertAsync"/>).
 ///
 /// Catches <see cref="DbException"/> (not just <c>SqlException</c>) so this is unit-testable without
 /// a real database. On the redirected row, <c>ErrorCode</c> is filled from
 /// <see cref="SqlException.Number"/> when available (SSIS's own OLE DB HRESULT has no equivalent
 /// here); <c>ErrorColumn</c> is left to the caller's <c>mapToError</c> delegate. If the error sink's
 /// own write throws, that propagates and aborts the run -- there's no second level of redirect.
+/// Only the first 10 redirected rows are logged; the rest are counted and summarized at the end.
 /// </remarks>
 public sealed class RedirectingSqlSink<TEntity, TErrorEntity>(
     IBulkSink<TErrorEntity> errorSink,
     Func<TEntity, DbException, TErrorEntity> mapToError,
-    ILogger<RedirectingSqlSink<TEntity, TErrorEntity>> logger) : IBulkSink<TEntity>
+    ILogger<RedirectingSqlSink<TEntity, TErrorEntity>> logger,
+    int chunkSize = 10_000,
+    IOptions<BulkCopyOptions>? bulkOptions = null) : IBulkSink<TEntity>
     where TEntity : class
     where TErrorEntity : class
 {
+    private const int MaxLoggedRedirects = 10;
+
+    private readonly BulkCopyOptions _bulk = (bulkOptions ?? Options.Create(new BulkCopyOptions())).Value;
+
     public async Task<long> WriteAsync(IUnitOfWork uow, IAsyncEnumerable<TEntity> rows, CancellationToken ct)
     {
         var map = EntityTableMap.For(uow.Context, typeof(TEntity));
+        var mappings = map.Columns
+            .Select(c => new BulkColumnMapping(c.PropertyName, c.ColumnName))
+            .ToArray();
         var insertSql = BuildInsertSql(map);
 
         long written = 0;
+        var redirected = 0;
+        var chunkNo = 0;
         List<TErrorEntity>? errorRows = null;
+        var chunk = new List<TEntity>(chunkSize);
+
+        async Task FlushChunkAsync()
+        {
+            if (chunk.Count == 0) return;
+
+            var savepoint = $"redir{++chunkNo}";
+            await uow.SavepointAsync(savepoint, ct);
+            try
+            {
+                await using var reader = new ObjectDataReader<TEntity>(ToChunkAsync(chunk), map.Columns, ct);
+                written += await uow.BulkInsertAsync(map.QuotedName, reader, mappings, _bulk, ct);
+            }
+            catch (Exception ex) when (ex is DbException or InvalidOperationException)
+            {
+                await uow.RollbackToSavepointAsync(savepoint, ct);
+
+                await using var prepared = await uow.PrepareAsync(insertSql, map.Columns.Count, ct);
+                foreach (var entity in chunk)
+                {
+                    try
+                    {
+                        written += await prepared.ExecuteAsync(map.Columns.Select(c => c.GetValue(entity)).ToArray(), ct);
+                    }
+                    catch (DbException rowEx)
+                    {
+                        if (++redirected <= MaxLoggedRedirects)
+                            logger.LogWarning(rowEx, "{Table}: row redirected ({Message})", map.Table, rowEx.Message);
+                        (errorRows ??= []).Add(mapToError(entity, rowEx));
+                    }
+                }
+            }
+            chunk.Clear();
+        }
 
         await foreach (var entity in rows.WithCancellation(ct))
         {
-            var values = map.Columns.Select(c => c.GetValue(entity)).ToArray();
-            try
-            {
-                await uow.ExecuteSqlAsync(insertSql, values, ct);
-                written++;
-            }
-            catch (DbException ex)
-            {
-                logger.LogWarning(ex, "{Table}: row redirected on insert failure ({Message})", map.Table, ex.Message);
-                (errorRows ??= []).Add(mapToError(entity, ex));
-            }
+            chunk.Add(entity);
+            if (chunk.Count >= chunkSize) await FlushChunkAsync();
         }
+        await FlushChunkAsync();
 
         if (errorRows is { Count: > 0 })
         {
-            var redirected = await errorSink.WriteAsync(uow, ToAsyncEnumerable(errorRows), ct);
-            logger.LogInformation("{Table}: {Count:N0} row(s) redirected", map.Table, redirected);
+            await errorSink.WriteAsync(uow, ToAsyncEnumerable(errorRows), ct);
         }
 
-        logger.LogInformation("{Table}: row-by-row insert complete, {Rows:N0} row(s), {Errors:N0} redirected",
-            map.Table, written, errorRows?.Count ?? 0);
+        logger.LogInformation("{Table}: batched insert complete, {Rows:N0} row(s), {Errors:N0} redirected",
+            map.Table, written, redirected);
         return written;
     }
 
@@ -70,6 +109,14 @@ public sealed class RedirectingSqlSink<TEntity, TErrorEntity>(
         var columnList = string.Join(", ", map.Columns.Select(c => $"[{c.ColumnName}]"));
         var placeholders = string.Join(", ", map.Columns.Select((_, i) => $"{{{i}}}"));
         return $"INSERT INTO {map.QuotedName} ({columnList}) VALUES ({placeholders})";
+    }
+
+    private static async IAsyncEnumerable<TEntity> ToChunkAsync(List<TEntity> chunk)
+    {
+        foreach (var entity in chunk)
+            yield return entity;
+
+        await Task.CompletedTask;
     }
 
     private static async IAsyncEnumerable<TErrorEntity> ToAsyncEnumerable(List<TErrorEntity> rows)

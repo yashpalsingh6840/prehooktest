@@ -19,3 +19,5 @@ Open: P0.1 STOPPED (see above); Wave 1 starts without baseline perf numbers.
 | P1.10 | DONE | wave1 | Core 227/227 | generated packages now succeed on zero rows; nothing wires PipelineOptions yet (P2.4) |
 | X2 | DONE | wave1 | validator 2 + hints 5 | S3 skip via IFileStore type; StorageOptions has no mode |
 | P1.4 | DONE | wave1 | Core 231/231, Codegen 520/520, fixture SyntheticOleDbCommand 4/4 live | SqlCommand.PrepareAsync failed (untyped params) -> used A.3 fallback: reused command, no Prepare. null->DBNull and ScdBranch prepared path not live-verified |
+| P1.5 | DONE | wave1 | Core 234/234 (mirror repo), Codegen 520/520, SyntheticErrorRedirect 3/3 | Mirror had stale comment diff on UnitOfWork.cs; Tools bytes won. Benchmark skipped (no harness) |
+| P1.7 | DONE | wave1 | 15 failures -> 10 warnings test passes | in same edit as P1.5 |

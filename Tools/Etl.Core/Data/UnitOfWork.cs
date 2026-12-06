@@ -144,6 +144,20 @@ public sealed class UnitOfWork(
         return bulkOptions;
     }
 
+    public Task SavepointAsync(string name, CancellationToken ct)
+    {
+        (Transaction ?? throw new InvalidOperationException(
+            "SavepointAsync requires an active UnitOfWork transaction.")).Save(name);
+        return Task.CompletedTask;
+    }
+
+    public Task RollbackToSavepointAsync(string name, CancellationToken ct)
+    {
+        (Transaction ?? throw new InvalidOperationException(
+            "RollbackToSavepointAsync requires an active UnitOfWork transaction.")).Rollback(name);
+        return Task.CompletedTask;
+    }
+
     public async Task<string> GetBindTokenAsync(CancellationToken ct)
     {
         if (_bindToken is not null) return _bindToken;
