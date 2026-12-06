@@ -23,3 +23,7 @@ Open: P0.1 STOPPED (see above); Wave 1 starts without baseline perf numbers.
 | P1.7 | DONE | wave1 | 15 failures -> 10 warnings test passes | in same edit as P1.5 |
 | P1.8 | DONE | wave1 | Rewrite repo 237+11+7, Codegen 520/520 | goldens: only 2 FakeUnitOfWork (+1 line) |
 | P1.9 | DONE | wave1 | Rewrite repo Core 252/252 incl. live Integration OPENJSON test | no ordinalRecheck flag (E.2 says none) |
+
+## Wave 1 gate
+ssisx Codegen 520, Extract 181, Expr 181, Svk 14, Cli 57 all green; Etl.Core (rewrite repo) 252 + LoadEmployees 11 + LoadReferenceData 7. RBC regenerate+build 0 err, tests 17/15/15/9/27 green. Own-code %: Package 87.6, Advanced 70.5, Exports 69.2, Legacy 94.1, Transforms 78.6 (unchanged; Wave 1 is runtime only). Mutation 14/18 (same survivors). Determinism: DETERMINISTIC (330 files). Benchmarks skipped (P0.1 STOPPED). Generated packages unchanged until Wave 2 wires options.
+Open: P0.1 STOPPED; P1.4 PrepareAsync fallback; P1.10 zero-row behaviour change not yet wired (P2.4).
