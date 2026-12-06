@@ -9,4 +9,8 @@ var builder = EtlHost.Create(args, PackageName);
 builder.Services.AddEtlDbContext<LoadReferenceDataDbContext>();
 
 using var host = builder.Build();
-return await new LoadReferenceDataPackage(host.Services).RunAsync(CancellationToken.None);
+using var shutdown = new CancellationTokenSource();
+Console.CancelKeyPress += (_, e) => { e.Cancel = true; shutdown.Cancel(); };
+using var sigterm = System.Runtime.InteropServices.PosixSignalRegistration.Create(
+    System.Runtime.InteropServices.PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; shutdown.Cancel(); });
+return await new LoadReferenceDataPackage(host.Services).RunAsync(shutdown.Token);

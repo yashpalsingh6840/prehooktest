@@ -579,7 +579,11 @@ public static class ProgramEmitter
         if (request.IncludeNotifications) w.Line("builder.Services.AddEmailNotifications(builder.Configuration);");
         w.Blank();
         w.Line("using var host = builder.Build();");
-        w.Line($"return await new {className}(host.Services).RunAsync(CancellationToken.None);");
+        w.Line("using var shutdown = new CancellationTokenSource();");
+        w.Line("Console.CancelKeyPress += (_, e) => { e.Cancel = true; shutdown.Cancel(); };");
+        w.Line("using var sigterm = System.Runtime.InteropServices.PosixSignalRegistration.Create(");
+        w.Line("    System.Runtime.InteropServices.PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; shutdown.Cancel(); });");
+        w.Line($"return await new {className}(host.Services).RunAsync(shutdown.Token);");
 
         return new EmitResult([new GeneratedFile("Program.cs", w.Render())], []);
     }
