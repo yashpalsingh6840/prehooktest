@@ -22,3 +22,4 @@ Open: P0.1 STOPPED (see above); Wave 1 starts without baseline perf numbers.
 | P1.5 | DONE | wave1 | Core 234/234 (mirror repo), Codegen 520/520, SyntheticErrorRedirect 3/3 | Mirror had stale comment diff on UnitOfWork.cs; Tools bytes won. Benchmark skipped (no harness) |
 | P1.7 | DONE | wave1 | 15 failures -> 10 warnings test passes | in same edit as P1.5 |
 | P1.8 | DONE | wave1 | Rewrite repo 237+11+7, Codegen 520/520 | goldens: only 2 FakeUnitOfWork (+1 line) |
+| P1.9 | DONE | wave1 | Rewrite repo Core 252/252 incl. live Integration OPENJSON test | no ordinalRecheck flag (E.2 says none) |
