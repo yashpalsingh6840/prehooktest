@@ -1,0 +1,19 @@
+name: generated-packages-ci
+on: [push, pull_request]
+jobs:
+  test:
+    strategy: { matrix: { os: [ubuntu-latest, windows-latest] } }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: '10.0.x' }
+      - run: dotnet build generate/Generated.slnx -c Release -nodeReuse:false
+      - run: dotnet test generate/Generated.slnx -c Release --no-build -nodeReuse:false --filter "Category!=Integration" --settings generate/coverage.runsettings --collect "XPlat Code Coverage" --results-directory cov
+      - run: dotnet tool install -g dotnet-reportgenerator-globaltool
+      - run: reportgenerator -reports:"cov/**/coverage.cobertura.xml" -targetdir:covreport -reporttypes:TextSummary
+      - shell: pwsh
+        run: |
+          $line = (Get-Content covreport/Summary.txt | Select-String 'Line coverage').Line
+          $pct = [double]([regex]::Match($line,'([\d\.]+)%').Groups[1].Value)
+          if ($pct -lt 80) { Write-Error "Coverage $pct% < 80%"; exit 1 }

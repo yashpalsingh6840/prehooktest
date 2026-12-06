@@ -645,6 +645,26 @@ internal static class GenerateCommand
         slnLines.Add("</Solution>");
         File.WriteAllText(Path.Combine(generateDir, "Generated.slnx"), JoinLines(slnLines));
 
+        // P0.2 (D1): coverage settings for the generated solution. Run-Coverage.ps1 passes this to
+        // `dotnet test --settings`, and templates/package-ci.yml passes the same file in CI.
+        File.WriteAllText(Path.Combine(generateDir, "coverage.runsettings"), JoinLines(
+        [
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
+            "<RunSettings>",
+            "  <DataCollectionRunSettings>",
+            "    <DataCollectors>",
+            "      <DataCollector friendlyName=\"XPlat Code Coverage\">",
+            "        <Configuration>",
+            "          <Format>cobertura</Format>",
+            "          <Exclude>[Etl.Core]*,[*.Tests]*</Exclude>",
+            "          <ExcludeByAttribute>GeneratedCodeAttribute,CompilerGeneratedAttribute,ExcludeFromCodeCoverageAttribute</ExcludeByAttribute>",
+            "        </Configuration>",
+            "      </DataCollector>",
+            "    </DataCollectors>",
+            "  </DataCollectionRunSettings>",
+            "</RunSettings>",
+        ]));
+
         if (etlCorePath is null)
         {
             gaps.Add(new GenerationGap("Etl.Core", "this generator does not produce Etl.Core -- it is hand-written shared plumbing (SqlBulkCopy wrapper, CSV reader, host, email notifier), not derivable from any .dtsx. Pass --etl-core <path> to copy it in as part of this command, or copy the Etl.Core folder shipped alongside this tool (Tools/Etl.Core, a sibling of Tools/SsisExtractor) to generate/Etl.Core/ by hand before building."));

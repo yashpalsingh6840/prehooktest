@@ -37,7 +37,8 @@
   .\Run-Coverage.ps1 -GeneratedRoot D:\tmp\sandeep-e2e\gen\generate -Package Package_Advanced,Package_Legacy
 
 .NOTES
-  Exit codes: 0 = every test project passed; 1 = at least one test project failed; 2 = no
+  Exit codes: 0 = every test project passed; 1 = at least one test project failed; 4 = -Threshold
+  given and a package's own-code line % is below it (checked only when no test failed); 2 = no
   `{Package}.Tests.csproj` exists at all (or none matched -Package) -- expected, not an error,
   whenever 0 packages fully generated a wired Program.cs (every flow in the portfolio was blocked
   on a Tier-3/unfilled-seam gap). This is a plain exit code, never a terminating error -- a caller
@@ -51,7 +52,10 @@ param(
 
     [string[]] $Package,
 
-    [string] $Configuration = 'Release'
+    [string] $Configuration = 'Release',
+
+    # P0.2 (D1): when > 0, exit 4 if any package's own-generated-code line % is below it.
+    [double] $Threshold = 0
 )
 
 # Deliberately NOT 'Stop': a native command's stderr (e.g. dotnet test's own [FAIL] lines,
@@ -120,7 +124,11 @@ foreach ($proj in $testProjects) {
     Write-Host "=== $pkgName ===" -ForegroundColor Cyan
 
     $runStartUtc = [DateTime]::UtcNow
-    & dotnet test $proj.FullName -c $Configuration -nodeReuse:false --filter 'Category!=Integration' --collect:"XPlat Code Coverage" |
+    # P0.2: the generated solution ships coverage.runsettings (ssisx generate); use it when present.
+    $settingsArgs = @()
+    $runSettingsPath = Join-Path $GeneratedRoot 'coverage.runsettings'
+    if (Test-Path $runSettingsPath) { $settingsArgs = @('--settings', $runSettingsPath) }
+    & dotnet test $proj.FullName -c $Configuration -nodeReuse:false --filter 'Category!=Integration' --collect:"XPlat Code Coverage" @settingsArgs |
         ForEach-Object { Write-Host $_ }
     $testExit = $LASTEXITCODE
 
@@ -206,4 +214,15 @@ Write-Host "Coverage report written: $reportPath" -ForegroundColor Green
 # forces a real array, whose .Count is always correct regardless of match count.
 $anyTestFailed = @($rows | Where-Object { $_.TestExit -ne 0 }).Count -gt 0
 if ($anyTestFailed) { exit 1 }
+
+# P0.2 (D1): coverage gate, checked only after test failures (exit 1 beats exit 4). A package with
+# no coverage file at all counts as 0%.
+if ($Threshold -gt 0) {
+    $belowGate = @($rows | Where-Object { $null -eq $_.OwnPct -or $_.OwnPct -lt $Threshold })
+    foreach ($r in $belowGate) {
+        $pct = if ($null -eq $r.OwnPct) { 0 } else { $r.OwnPct }
+        Write-Host "COVERAGE GATE FAILED: $($r.Package) $pct% < $Threshold%" -ForegroundColor Red
+    }
+    if ($belowGate.Count -gt 0) { exit 4 }
+}
 exit 0
