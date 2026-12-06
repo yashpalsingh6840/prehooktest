@@ -9,7 +9,7 @@ import settingsRouter from "./routes/settings.js";
 import systemRouter from "./routes/system.js";
 
 const app = express();
-const PORT = 5174;
+const PORT = Number(process.env.SSISUI_PORT ?? 5174);
 
 app.use(express.json());
 
