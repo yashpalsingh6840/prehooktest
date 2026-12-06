@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Etl.Core.Abstractions;
+using Etl.Core.Data;
 using Microsoft.Extensions.Logging;
 
 namespace Etl.Core.Pipeline;
@@ -28,10 +29,12 @@ public sealed class OleDbCommandStep<TRow>(
         long read = 0;
         long written = 0;
 
+        // Prepared once for the whole run (P1.4); each row only rebinds parameter values.
+        await using var prepared = await uow.PrepareAsync(sqlTemplate, UnitOfWork.CountPlaceholders(sqlTemplate), ct);
         await foreach (var row in source.ReadAsync(ct))
         {
             read++;
-            written += await uow.ExecuteSqlAsync(sqlTemplate, parameterValues(row), ct);
+            written += await prepared.ExecuteAsync(parameterValues(row), ct);
         }
 
         // Fails before the package's transaction commits (still inside the generated Program.cs's

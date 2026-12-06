@@ -37,6 +37,13 @@ public interface IUnitOfWork : IAsyncDisposable
     Task<int> ExecuteSqlAsync(string sql, object?[] parameters, CancellationToken ct);
 
     /// <summary>
+    /// Prepares a parameterized statement once for a long run of per-row executions (an OLE DB Command
+    /// or an SCD command branch). <paramref name="sqlTemplate"/> uses the same EF {n} placeholders as
+    /// <see cref="ExecuteSqlAsync(string, object?[], CancellationToken)"/>.
+    /// </summary>
+    Task<IPreparedSql> PrepareAsync(string sqlTemplate, int parameterCount, CancellationToken ct);
+
+    /// <summary>
     /// An OLE DB Destination in fast-load mode. Implemented for real via SqlBulkCopy enlisted in
     /// this unit of work's own connection/transaction; returns the row count actually written.
     /// </summary>

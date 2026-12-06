@@ -1,4 +1,5 @@
 using Etl.Core.Abstractions;
+using Etl.Core.Data;
 
 namespace Etl.Core.Pipeline;
 
@@ -48,8 +49,9 @@ public sealed class ScdBranch<TRow>(
         if (commandSql is null || _commandBuffer.Count == 0) return 0;
 
         long affected = 0;
+        await using var prepared = await uow.PrepareAsync(commandSql, UnitOfWork.CountPlaceholders(commandSql), ct);
         foreach (var parameters in _commandBuffer)
-            affected += await uow.ExecuteSqlAsync(commandSql, parameters, ct); // P1.4 switches to PrepareAsync
+            affected += await prepared.ExecuteAsync(parameters, ct);
         _commandBuffer.Clear();
         return affected;
     }

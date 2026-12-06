@@ -54,6 +54,40 @@ public sealed class UnitOfWork(
     public Task<int> ExecuteSqlAsync(string sql, object?[] parameters, CancellationToken ct) =>
         context.Database.ExecuteSqlRawAsync(sql, parameters.Select(p => p ?? DBNull.Value), ct);
 
+    /// <summary>Converts EF's "{0}" placeholders to the named @p0, @p1, ... ADO.NET form a prepared command needs.</summary>
+    internal static string ToNamedParameters(string template) =>
+        System.Text.RegularExpressions.Regex.Replace(template, @"\{(\d+)\}", "@p$1");
+
+    /// <summary>Highest "{n}" placeholder in the template, plus one; zero when there are none.</summary>
+    internal static int CountPlaceholders(string template) =>
+        System.Text.RegularExpressions.Regex.Matches(template, @"\{(\d+)\}")
+            .Select(m => int.Parse(m.Groups[1].Value))
+            .DefaultIfEmpty(-1)
+            .Max() + 1;
+
+    public Task<IPreparedSql> PrepareAsync(string sqlTemplate, int parameterCount, CancellationToken ct)
+    {
+        var command = Connection.CreateCommand();
+        command.Transaction = Transaction;            // null in PerTask mode is fine
+        command.CommandText = ToNamedParameters(sqlTemplate);
+        for (var i = 0; i < parameterCount; i++) command.Parameters.Add(new SqlParameter($"@p{i}", DBNull.Value));
+        return Task.FromResult<IPreparedSql>(new PreparedSql(command));
+    }
+
+    // Deliberately NOT SqlCommand.PrepareAsync: SqlClient rejects Prepare while any parameter lacks an explicitly
+    // set type, and these parameters are only typed by the first value bound -- after Prepare would run. Measured
+    // against a live SQL Server ("requires all parameters to have an explicitly set type"). The reused command
+    // still avoids per-row command construction, which is the cost that matters for a per-row statement.
+    private sealed class PreparedSql(SqlCommand command) : IPreparedSql
+    {
+        public async Task<int> ExecuteAsync(object?[] values, CancellationToken ct)
+        {
+            for (var i = 0; i < values.Length; i++) command.Parameters[i].Value = values[i] ?? DBNull.Value;
+            return await command.ExecuteNonQueryAsync(ct);
+        }
+        public ValueTask DisposeAsync() => command.DisposeAsync();
+    }
+
     public async Task<long> BulkInsertAsync(
         string destinationTable,
         DbDataReader reader,

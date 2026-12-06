@@ -69,6 +69,14 @@ public sealed class FakeUnitOfWork(DbContext context) : IUnitOfWork
         return Task.FromResult(1);
     }
 
+    public Task<IPreparedSql> PrepareAsync(string sqlTemplate, int parameterCount, CancellationToken ct) =>
+        Task.FromResult<IPreparedSql>(new FakePreparedSql(this, sqlTemplate));
+    private sealed class FakePreparedSql(FakeUnitOfWork owner, string sql) : IPreparedSql
+    {
+        public Task<int> ExecuteAsync(object?[] values, CancellationToken ct) => owner.ExecuteSqlAsync(sql, values, ct);
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
     public async Task<long> BulkInsertAsync(
         string destinationTable,
         DbDataReader reader,
