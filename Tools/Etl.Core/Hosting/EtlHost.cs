@@ -31,6 +31,13 @@ public static class EtlHost
 {
     public static HostApplicationBuilder Create(string[] args, string packageName)
     {
+        if (AppContext.TryGetSwitch("System.Globalization.Invariant", out var invariant) && invariant
+            || Environment.GetEnvironmentVariable("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT") is "1" or "true")
+            throw new InvalidOperationException(
+                "Globalization-invariant mode is on. Generated packages need ICU: culture-aware comparisons translated from SSIS " +
+                "would silently become ordinal, and Microsoft.Data.SqlClient fails. Use a non-Alpine base image " +
+                "(mcr.microsoft.com/dotnet/runtime:<ver>) or install ICU and set DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=false.");
+
         CodePageSupport.EnsureRegistered();
 
         var builder = Host.CreateApplicationBuilder(args);

@@ -10,6 +10,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <InvariantGlobalization>false</InvariantGlobalization>
     <UserSecretsId>f5bcbc4f-19cd-5b58-241c-e47e02f86f93</UserSecretsId>
   </PropertyGroup>
 

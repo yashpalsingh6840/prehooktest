@@ -86,6 +86,8 @@ public static class ProjectEmitter
 
         lines.Add("  <PropertyGroup>");
         lines.Add("    <OutputType>Exe</OutputType>");
+        // X-d: generated packages need ICU (see EtlHost.Create's own guard), so never opt into invariant globalization.
+        lines.Add("    <InvariantGlobalization>false</InvariantGlobalization>");
         if (needsUserSecrets)
             lines.Add($"    <UserSecretsId>{DeterministicUserSecretsId(request.PackageName)}</UserSecretsId>");
         lines.Add("  </PropertyGroup>");
