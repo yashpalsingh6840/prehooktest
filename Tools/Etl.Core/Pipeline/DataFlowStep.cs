@@ -15,7 +15,8 @@ public sealed class DataFlowStep<TRow, TEntity>(
     IRowSource<TRow> source,
     IRowTransform<TRow, TEntity> transform,
     IBulkSink<TEntity> sink,
-    ILogger<DataFlowStep<TRow, TEntity>> logger) : ILoadTask
+    ILogger<DataFlowStep<TRow, TEntity>> logger,
+    bool failOnEmptySource = false) : ILoadTask
     where TEntity : class
 {
     public string Name => name;
@@ -39,8 +40,12 @@ public sealed class DataFlowStep<TRow, TEntity>(
         // Fails before the package's transaction commits (still inside the generated Program.cs's
         // own try block) rather than silently succeeding with an empty load.
         if (read == 0)
-            throw new InvalidOperationException(
-                $"{name}: source '{source.Name}' produced zero rows -- refusing to commit an empty load.");
+        {
+            if (failOnEmptySource)
+                throw new InvalidOperationException(
+                    $"{name}: source '{source.Name}' produced zero rows -- refusing to commit an empty load.");
+            logger.LogWarning("{Step}: source '{Source}' produced zero rows", name, source.Name);
+        }
 
         logger.LogInformation("{Step}: {Read:N0} read, {Written:N0} written in {Ms} ms",
             name, read, written, stopwatch.ElapsedMilliseconds);

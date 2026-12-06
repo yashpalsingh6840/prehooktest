@@ -1,4 +1,42 @@
+using System.Text.RegularExpressions;
+using Etl.Core.Storage;
+using Microsoft.Extensions.Options;
+
 namespace Etl.Core.Hosting;
+
+/// <summary>
+/// Fails startup on Linux when a configured <see cref="FileSourceEntry"/> still carries a Windows
+/// path (a drive letter, a UNC prefix, or a backslash). SSIS on Windows accepted these silently;
+/// on Linux they would only fail later, at the first file access, with a "not found" that hides
+/// the real cause. Skipped entirely when the package reads from S3, where paths are object keys.
+/// </summary>
+public sealed class FileSourceOptionsValidator(IFileStore store) : IValidateOptions<FileSourceOptions>
+{
+    private static readonly Regex DriveLetter = new(@"^[A-Za-z]:", RegexOptions.Compiled);
+
+    public ValidateOptionsResult Validate(string? name, FileSourceOptions options)
+    {
+        if (OperatingSystem.IsWindows()) return ValidateOptionsResult.Success;
+        if (store is not LocalFileStore) return ValidateOptionsResult.Success;
+
+        var failures = new List<string>();
+        foreach (var (key, entry) in options.Files)
+        {
+            var folder = entry.SourceFolder;
+            if (DriveLetter.IsMatch(folder) || folder.StartsWith(@"\\", StringComparison.Ordinal) || folder.Contains('\\'))
+                failures.Add(
+                    $"FileSource:Files:{key}:SourceFolder is a Windows path ('{folder}'). " +
+                    $"Override it for Linux (env var FileSource__Files__{key}__SourceFolder=/data/...).");
+
+            if (entry.SourceFileName.Contains('\\'))
+                failures.Add(
+                    $"FileSource:Files:{key}:SourceFileName contains a Windows path separator ('{entry.SourceFileName}'). " +
+                    "Linux file names do not split on '\\'.");
+        }
+
+        return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
+    }
+}
 
 /// <summary>One named Flat File Source: the folder/filename pair SSIS would have carried as a
 /// pair of project/package parameters.</summary>

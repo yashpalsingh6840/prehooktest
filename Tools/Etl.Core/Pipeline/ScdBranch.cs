@@ -41,14 +41,16 @@ public sealed class ScdBranch<TRow>(
         sink?.Add(row, in ctx);
     }
 
+    public int BufferedCount => _commandBuffer.Count + (sink?.BufferedCount ?? 0);
+
     public async Task<long> ExecuteCommandsAsync(IUnitOfWork uow, CancellationToken ct)
     {
-        if (commandSql is null) return 0;
+        if (commandSql is null || _commandBuffer.Count == 0) return 0;
 
         long affected = 0;
         foreach (var parameters in _commandBuffer)
-            affected += await uow.ExecuteSqlAsync(commandSql, parameters, ct);
-
+            affected += await uow.ExecuteSqlAsync(commandSql, parameters, ct); // P1.4 switches to PrepareAsync
+        _commandBuffer.Clear();
         return affected;
     }
 

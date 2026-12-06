@@ -12,3 +12,9 @@ Baseline (P0): ssisx suite: Codegen 518/520 (2 golden CRLF failures: LoadEmploye
 ## Wave 0 gate
 Tests: ssisx all green after X3 follow-up; Etl.Core 178; RBC build 0 err, all 5 test projects green (17/15/15/9/27). Own-code line % (Etl.Core now excluded by runsettings): Package 87.6, Advanced 70.5, Exports 69.2, Legacy 94.1, Transforms 78.6. Mutation 14/18. Determinism: DETERMINISTIC (320 files). apply-fills exits 1 on RBC (open gaps; not investigated).
 Open: P0.1 STOPPED (see above); Wave 1 starts without baseline perf numbers.
+| P1.1 | DONE | wave1 | Core BulkOptions 5/5 | static ToSqlBulkCopyOptions used (SqlTransaction not fakeable) |
+| P1.2 | DONE | wave1 | BranchFlush 5/5; benchmark skipped (no harness, P0.1 STOPPED) | SCD test 3 uses Historical cmd+insert; FlatFile BOM gated on overwrite && !_hasWritten |
+| P1.3 | DONE | wave1 | Accumulator 21/21 | added missing using in appendix code |
+| P1.6 | DONE | wave1 | FlatFile/Csv 15/15 | test uses é (plan literal was mojibake) |
+| P1.10 | DONE | wave1 | Core 227/227 | generated packages now succeed on zero rows; nothing wires PipelineOptions yet (P2.4) |
+| X2 | DONE | wave1 | validator 2 + hints 5 | S3 skip via IFileStore type; StorageOptions has no mode |

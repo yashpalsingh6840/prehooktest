@@ -14,7 +14,10 @@ public interface IConditionalSplitBranch<in TRow>
     /// see <see cref="FlushAsync"/>.</summary>
     void Add(TRow row, in RowContext ctx);
 
-    /// <summary>Bulk-inserts every row buffered so far and returns the row count written.
+    /// <summary>Rows buffered since the last flush. Steps flush a branch once this reaches their threshold.</summary>
+    int BufferedCount { get; }
+
+    /// <summary>Writes and CLEARS everything buffered since the last flush. Returns the row count written.
     /// A branch that received zero rows writes nothing and returns 0.</summary>
     Task<long> FlushAsync(IUnitOfWork uow, CancellationToken ct);
 }

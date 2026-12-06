@@ -30,7 +30,7 @@ public sealed class ExcelRowSource<TRow>(string name, ExcelSourceOptions options
     {
         var store = fileStore ?? LocalFileStore.Instance;
         if (!await store.ExistsAsync(options.FilePath, ct))
-            throw new FileNotFoundException($"{name}: Excel source not found: {options.FilePath}", options.FilePath);
+            throw new FileNotFoundException($"{name}: Excel source not found: {options.FilePath}{FileNameHints.NotFoundSuffix(store, options.FilePath)}", options.FilePath);
 
         // ExcelReaderFactory's own default configuration calls Encoding.GetEncoding(1252) even
         // for a modern .xlsx workbook -- not built into .NET without this, same reason

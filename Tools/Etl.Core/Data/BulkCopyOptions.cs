@@ -20,5 +20,14 @@ public sealed class BulkCopyOptions
     /// <summary>0 = no timeout, matching CommandTimeout=0.</summary>
     public int TimeoutSeconds { get; init; }
 
-    public int NotifyAfter { get; init; } = 10_000;
+    /// <summary>Maps to SqlBulkCopyOptions.KeepIdentity (FastLoadKeepIdentity). Default false.</summary>
+    public bool KeepIdentity { get; init; }
+
+    /// <summary>Maps to SqlBulkCopyOptions.KeepNulls (FastLoadKeepNulls). Default false.</summary>
+    public bool KeepNulls { get; init; }
+
+    /// <summary>Maps to SqlBulkCopyOptions.FireTriggers (FastLoadOptions FIRE_TRIGGERS). Default false.</summary>
+    public bool FireTriggers { get; init; }
+
+    public int NotifyAfter { get; init; } = 100_000;
 }

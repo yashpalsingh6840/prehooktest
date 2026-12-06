@@ -65,7 +65,9 @@ public sealed class SlowlyChangingDimensionStep<TRow, TKey>(
     Func<TRow, object?[]> attributeValues,
     ScdClassifier classifier,
     ScdBranches<TRow> branches,
-    ILogger<SlowlyChangingDimensionStep<TRow, TKey>> logger) : ILoadTask
+    ILogger<SlowlyChangingDimensionStep<TRow, TKey>> logger,
+    int flushThreshold = 100_000,
+    bool failOnEmptySource = false) : ILoadTask
     where TKey : notnull
 {
     public string Name => name;
@@ -78,6 +80,8 @@ public sealed class SlowlyChangingDimensionStep<TRow, TKey>(
         logger.LogInformation("{Step}: {Rows:N0} current dimension row(s) cached", name, reference.Count);
 
         long read = 0;
+        long affected = 0;
+        long written = 0;
         var routed = new Dictionary<ScdRouting, long>();
 
         await foreach (var row in source.ReadAsync(ct))
@@ -96,19 +100,31 @@ public sealed class SlowlyChangingDimensionStep<TRow, TKey>(
             Route(routing, ScdRouting.FixedAttribute, branches.FixedAttribute, row, in rowCtx, routed);
             Route(routing, ScdRouting.ChangingAttributeUpdates, branches.ChangingAttributeUpdates, row, in rowCtx, routed);
             Route(routing, ScdRouting.HistoricalAttributeInserts, branches.HistoricalAttributeInserts, row, in rowCtx, routed);
+
+            // Mid-stream flush: a branch that reaches the threshold gets its own commands then its
+            // own inserts, so the phase-1-before-phase-2 ordering holds within every chunk too.
+            foreach (var b in branches.All())
+            {
+                if (b.BufferedCount >= flushThreshold)
+                {
+                    affected += await b.ExecuteCommandsAsync(uow, ct);
+                    written += await b.FlushAsync(uow, ct);
+                }
+            }
         }
 
         // Same rule as DataFlowStep/ConditionalSplitStep/MulticastStep -- fail before the package's
         // transaction commits rather than silently succeeding with an empty load.
         if (read == 0)
         {
-            throw new InvalidOperationException(
-                $"{name}: source '{source.Name}' produced zero rows -- refusing to commit an empty load.");
+            if (failOnEmptySource)
+                throw new InvalidOperationException(
+                    $"{name}: source '{source.Name}' produced zero rows -- refusing to commit an empty load.");
+            logger.LogWarning("{Step}: source '{Source}' produced zero rows", name, source.Name);
         }
 
         // Phase 1 -- every branch's per-row commands, before any insert. See this type's own doc
         // comment for why this ordering is load-bearing.
-        long affected = 0;
         foreach (var branch in branches.All())
         {
             var branchAffected = await branch.ExecuteCommandsAsync(uow, ct);
@@ -118,7 +134,6 @@ public sealed class SlowlyChangingDimensionStep<TRow, TKey>(
         }
 
         // Phase 2 -- every branch's bulk insert.
-        long written = 0;
         foreach (var branch in branches.All())
         {
             var branchWritten = await branch.FlushAsync(uow, ct);

@@ -2,12 +2,14 @@ using System.Reflection;
 using Etl.Core.Abstractions;
 using Etl.Core.Csv;
 using Etl.Core.Data;
+using Etl.Core.Pipeline;
 using Etl.Core.Storage;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Configuration.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 
 namespace Etl.Core.Hosting;
 
@@ -61,7 +63,10 @@ public static class EtlHost
 
         builder.Services.Configure<DatabaseOptions>(builder.Configuration.GetSection("TargetDatabase"));
         builder.Services.Configure<FileSourceOptions>(builder.Configuration.GetSection("FileSource"));
+        builder.Services.AddSingleton<IValidateOptions<FileSourceOptions>, FileSourceOptionsValidator>();
+        builder.Services.AddOptions<FileSourceOptions>().ValidateOnStart();
         builder.Services.Configure<BulkCopyOptions>(builder.Configuration.GetSection("BulkCopy"));
+        builder.Services.Configure<PipelineOptions>(builder.Configuration.GetSection("Pipeline"));
 
         // Local filesystem by default; a package generated with --storage s3 replaces this via AddS3FileStore.
         builder.Services.TryAddSingleton<IFileStore>(LocalFileStore.Instance);

@@ -36,7 +36,10 @@ public interface IScdBranch<in TRow>
     /// number of rows affected. A branch with no command does nothing and returns 0.</summary>
     Task<long> ExecuteCommandsAsync(IUnitOfWork uow, CancellationToken ct);
 
-    /// <summary>Phase 2: bulk-inserts this branch's own buffered rows, if it has a sink. Returns
-    /// the row count written. A branch with no sink does nothing and returns 0.</summary>
+    /// <summary>Commands plus sink rows buffered since the last flush. Steps flush a branch once this reaches their threshold.</summary>
+    int BufferedCount { get; }
+
+    /// <summary>Phase 2: bulk-inserts this branch's own buffered rows, if it has a sink, and CLEARS them.
+    /// Returns the row count written. A branch with no sink does nothing and returns 0.</summary>
     Task<long> FlushAsync(IUnitOfWork uow, CancellationToken ct);
 }

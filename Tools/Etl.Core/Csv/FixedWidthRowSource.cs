@@ -34,7 +34,7 @@ public sealed class FixedWidthRowSource<TRow>(
 
         var store = fileStore ?? LocalFileStore.Instance;
         if (!await store.ExistsAsync(options.FilePath, ct))
-            throw new FileNotFoundException($"{Name}: fixed-width source not found: {options.FilePath}", options.FilePath);
+            throw new FileNotFoundException($"{Name}: fixed-width source not found: {options.FilePath}{FileNameHints.NotFoundSuffix(store, options.FilePath)}", options.FilePath);
 
         var encoding = Encoding.GetEncoding(options.CodePage);
         await using var stream = await store.OpenReadAsync(options.FilePath, ct);

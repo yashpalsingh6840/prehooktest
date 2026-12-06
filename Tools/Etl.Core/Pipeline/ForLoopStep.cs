@@ -42,7 +42,8 @@ public sealed class ForLoopStep<TRow, TEntity>(
     Func<IRowSource<TRow>> sourceFactory,
     IRowTransform<TRow, TEntity> transform,
     IBulkSink<TEntity> sink,
-    ILogger<DataFlowStep<TRow, TEntity>> stepLogger) : ILoadTask
+    ILogger<DataFlowStep<TRow, TEntity>> stepLogger,
+    bool failOnEmptySource = false) : ILoadTask
     where TEntity : class
 {
     public string Name => name;
@@ -59,7 +60,7 @@ public sealed class ForLoopStep<TRow, TEntity>(
             ct.ThrowIfCancellationRequested();
 
             var source = sourceFactory();
-            var iterationStep = new DataFlowStep<TRow, TEntity>($"{name}[{iteration}]", source, transform, sink, stepLogger);
+            var iterationStep = new DataFlowStep<TRow, TEntity>($"{name}[{iteration}]", source, transform, sink, stepLogger, failOnEmptySource);
             var result = await iterationStep.RunAsync(uow, load, ct);
             totalRead += result.RowsRead;
             totalWritten += result.RowsWritten;

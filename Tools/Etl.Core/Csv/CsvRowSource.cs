@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -52,7 +53,7 @@ public sealed class CsvRowSource<TRow> : IRowSource<TRow>
     private readonly ClassMap _classMap;
     private readonly IFileStore _fileStore;
     private readonly bool _divertErrorsToErrorRows;
-    private readonly (PropertyInfo Property, int MaxWidth)[] _widthChecks;
+    private readonly (string Name, Func<TRow, string?> Get, int MaxWidth)[] _widthChecks;
     private readonly List<CsvErrorRow> _errorRows = [];
 
     public CsvRowSource(string name, CsvSourceOptions options, ClassMap classMap, IFileStore? fileStore = null, bool divertErrorsToErrorRows = false)
@@ -78,7 +79,7 @@ public sealed class CsvRowSource<TRow> : IRowSource<TRow>
     public async IAsyncEnumerable<TRow> ReadAsync([EnumeratorCancellation] CancellationToken ct)
     {
         if (!await _fileStore.ExistsAsync(_options.FilePath, ct))
-            throw new FileNotFoundException($"{Name}: CSV source not found: {_options.FilePath}", _options.FilePath);
+            throw new FileNotFoundException($"{Name}: CSV source not found: {_options.FilePath}{FileNameHints.NotFoundSuffix(_fileStore, _options.FilePath)}", _options.FilePath);
 
         var encoding = Encoding.GetEncoding(_options.CodePage);
         await using var stream = await _fileStore.OpenReadAsync(_options.FilePath, ct);
@@ -146,18 +147,25 @@ public sealed class CsvRowSource<TRow> : IRowSource<TRow>
 
     private void EnforceWidths(TRow row, long rowNumber)
     {
-        foreach (var (property, maxWidth) in _widthChecks)
+        foreach (var (name, get, maxWidth) in _widthChecks)
         {
-            var value = (string?)property.GetValue(row) ?? string.Empty;
-            WidthGuard.Wstr(value, maxWidth, $"{Name}.{property.Name}", rowNumber);
+            var value = get(row) ?? string.Empty;
+            WidthGuard.Wstr(value, maxWidth, $"{Name}.{name}", rowNumber);
         }
     }
 
-    private static (PropertyInfo, int)[] BuildWidthChecks() =>
+    private static (string Name, Func<TRow, string?> Get, int MaxWidth)[] BuildWidthChecks() =>
         typeof(TRow).GetProperties(BindingFlags.Public | BindingFlags.Instance)
             .Where(p => p.PropertyType == typeof(string))
             .Select(p => (Property: p, Attr: p.GetCustomAttribute<SsisWidthAttribute>()))
             .Where(x => x.Attr is not null)
-            .Select(x => (x.Property, x.Attr!.MaxWidth))
+            .Select(x => (x.Property.Name, CompileStringGetter(x.Property), x.Attr!.MaxWidth))
             .ToArray();
-}
+
+    /// <summary>Compiled once per source instance -- EnforceWidths runs per row, so a reflection
+    /// GetValue there would pay the reflection cost on every cell of every row.</summary>
+    private static Func<TRow, string?> CompileStringGetter(PropertyInfo property)
+    {
+        var p = Expression.Parameter(typeof(TRow));
+        return Expression.Lambda<Func<TRow, string?>>(Expression.Property(p, property), p).Compile();
+    }}

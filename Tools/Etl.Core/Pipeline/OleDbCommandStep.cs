@@ -17,7 +17,8 @@ public sealed class OleDbCommandStep<TRow>(
     IRowSource<TRow> source,
     string sqlTemplate,
     Func<TRow, object?[]> parameterValues,
-    ILogger<OleDbCommandStep<TRow>> logger) : ILoadTask
+    ILogger<OleDbCommandStep<TRow>> logger,
+    bool failOnEmptySource = false) : ILoadTask
 {
     public string Name => name;
 
@@ -37,8 +38,12 @@ public sealed class OleDbCommandStep<TRow>(
         // own try block) rather than silently succeeding with an empty load -- same rule as
         // DataFlowStep/ConditionalSplitStep/MulticastStep.
         if (read == 0)
-            throw new InvalidOperationException(
-                $"{name}: source '{source.Name}' produced zero rows -- refusing to commit an empty load.");
+        {
+            if (failOnEmptySource)
+                throw new InvalidOperationException(
+                    $"{name}: source '{source.Name}' produced zero rows -- refusing to commit an empty load.");
+            logger.LogWarning("{Step}: source '{Source}' produced zero rows", name, source.Name);
+        }
 
         logger.LogInformation("{Step}: {Read:N0} read, {Written:N0} rows affected in {Ms} ms",
             name, read, written, stopwatch.ElapsedMilliseconds);

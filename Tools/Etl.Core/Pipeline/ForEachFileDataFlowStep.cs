@@ -33,7 +33,8 @@ public sealed class ForEachFileDataFlowStep<TRow, TEntity>(
     IRowTransform<TRow, TEntity> transform,
     IBulkSink<TEntity> sink,
     ILogger<DataFlowStep<TRow, TEntity>> stepLogger,
-    IFileStore? fileStore = null) : ILoadTask
+    IFileStore? fileStore = null,
+    bool failOnEmptySource = false) : ILoadTask
     where TEntity : class
 {
     public string Name => name;
@@ -55,7 +56,7 @@ public sealed class ForEachFileDataFlowStep<TRow, TEntity>(
             };
 
             var source = sourceFactory(currentFile);
-            var iterationStep = new DataFlowStep<TRow, TEntity>($"{name}[{Path.GetFileName(path)}]", source, transform, sink, stepLogger);
+            var iterationStep = new DataFlowStep<TRow, TEntity>($"{name}[{Path.GetFileName(path)}]", source, transform, sink, stepLogger, failOnEmptySource);
             var result = await iterationStep.RunAsync(uow, load, ct);
             totalRead += result.RowsRead;
             totalWritten += result.RowsWritten;

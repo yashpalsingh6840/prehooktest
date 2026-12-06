@@ -16,18 +16,23 @@ public sealed class ConditionalSplitBranch<TRow, TEntity>(
     IBulkSink<TEntity> sink) : IConditionalSplitBranch<TRow>
     where TEntity : class
 {
-    private readonly List<TEntity> _buffer = [];
+    private List<TEntity> _buffer = [];
 
     public string Name => name;
-
+    public int BufferedCount => _buffer.Count;
     public void Add(TRow row, in RowContext ctx) => _buffer.Add(transform.Map(row, in ctx));
 
-    public async Task<long> FlushAsync(IUnitOfWork uow, CancellationToken ct) =>
-        _buffer.Count == 0 ? 0 : await sink.WriteAsync(uow, ToAsyncEnumerable(), ct);
-
-    private async IAsyncEnumerable<TEntity> ToAsyncEnumerable()
+    public async Task<long> FlushAsync(IUnitOfWork uow, CancellationToken ct)
     {
-        foreach (var item in _buffer)
+        if (_buffer.Count == 0) return 0;
+        var batch = _buffer;
+        _buffer = new List<TEntity>(Math.Min(batch.Count, 100_000));
+        return await sink.WriteAsync(uow, ToAsyncEnumerable(batch), ct);
+    }
+
+    private static async IAsyncEnumerable<TEntity> ToAsyncEnumerable(List<TEntity> items)
+    {
+        foreach (var item in items)
             yield return item;
 
         await Task.CompletedTask;

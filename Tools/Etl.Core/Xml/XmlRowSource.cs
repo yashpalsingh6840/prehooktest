@@ -33,7 +33,7 @@ public sealed class XmlRowSource<TRow>(string name, XmlSourceOptions options, Fu
     {
         var store = fileStore ?? LocalFileStore.Instance;
         if (!await store.ExistsAsync(options.FilePath, ct))
-            throw new FileNotFoundException($"{name}: XML source not found: {options.FilePath}", options.FilePath);
+            throw new FileNotFoundException($"{name}: XML source not found: {options.FilePath}{FileNameHints.NotFoundSuffix(store, options.FilePath)}", options.FilePath);
 
         XDocument document;
         await using (var stream = await store.OpenReadAsync(options.FilePath, ct))

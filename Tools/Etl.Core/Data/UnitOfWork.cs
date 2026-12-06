@@ -70,9 +70,7 @@ public sealed class UnitOfWork(
         //   FastLoadOptions      = ""    -> do not set CheckConstraints / FireTriggers
         // UseInternalTransaction must NEVER be set -- SqlBulkCopy throws when combined with
         // an external transaction, which is exactly what we're passing.
-        var bulkOptions = SqlBulkCopyOptions.Default;
-        if (options.UseTableLock) bulkOptions |= SqlBulkCopyOptions.TableLock;
-        if (options.CheckConstraints) bulkOptions |= SqlBulkCopyOptions.CheckConstraints;
+        var bulkOptions = ToSqlBulkCopyOptions(options);
 
         await using var bulk = bulkCopyFactory.Create(Connection, bulkOptions, transaction);
         bulk.DestinationTableName = destinationTable;
@@ -89,6 +87,27 @@ public sealed class UnitOfWork(
 
         await bulk.WriteToServerAsync(reader, ct);
         return bulk.RowsCopied;
+    }
+
+    /// <summary>
+    /// Maps the .dtsx fast-load flags onto SqlBulkCopyOptions. Kept internal and static so it can be
+    /// unit-tested without a live transaction (see UnitOfWorkBulkOptionsTests).
+    /// </summary>
+    internal static SqlBulkCopyOptions ToSqlBulkCopyOptions(BulkCopyOptions options)
+    {
+        // SqlBulkCopyOptions.Default (== None) is the faithful mapping of the source .dtsx files:
+        //   FastLoadKeepNulls    = false -> do not set KeepNulls
+        //   FastLoadKeepIdentity = false -> do not set KeepIdentity
+        //   FastLoadOptions      = ""    -> do not set CheckConstraints / FireTriggers
+        // UseInternalTransaction must NEVER be set -- SqlBulkCopy throws when combined with
+        // an external transaction, which is exactly what we're passing.
+        var bulkOptions = SqlBulkCopyOptions.Default;
+        if (options.UseTableLock) bulkOptions |= SqlBulkCopyOptions.TableLock;
+        if (options.CheckConstraints) bulkOptions |= SqlBulkCopyOptions.CheckConstraints;
+        if (options.KeepIdentity) bulkOptions |= SqlBulkCopyOptions.KeepIdentity;
+        if (options.KeepNulls) bulkOptions |= SqlBulkCopyOptions.KeepNulls;
+        if (options.FireTriggers) bulkOptions |= SqlBulkCopyOptions.FireTriggers;
+        return bulkOptions;
     }
 
     public async Task<string> GetBindTokenAsync(CancellationToken ct)
