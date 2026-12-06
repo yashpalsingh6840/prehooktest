@@ -6,8 +6,14 @@ namespace Ssis.Extract.Dtsx;
 /// (the buffer connection), not <see cref="LineageSpec"/> (column-level value provenance, which
 /// by design skips straight past a passthrough component like Multicast to the true producer --
 /// see that type's own doc comment). <see cref="ColumnCount"/> is the receiving input's own
-/// column count, which is meaningful even for a passthrough hop.</summary>
-public sealed record ComponentFlowEdge(string FromRefId, string FromName, string ToRefId, string ToName, int ColumnCount);
+/// column count, which is meaningful even for a passthrough hop. <see cref="FromOutputName"/> is
+/// the SENDING output's own name (e.g. a Conditional Split case's own output name, or "Multicast
+/// Output 2") -- phase 7.4 of the independent-review fix plan: a diagram edge used to be labeled
+/// by <see cref="ColumnCount"/> alone, which reads as "0 cols" for a Row Count/error-output-only
+/// hop and tells a reviewer nothing about WHICH branch the arrow represents on a component with
+/// several outputs. Null only for a component whose own output has no name at all (not evidenced
+/// anywhere -- every real output carries one, even a default-named "OLE DB Source Output").</summary>
+public sealed record ComponentFlowEdge(string FromRefId, string FromName, string ToRefId, string ToName, int ColumnCount, string? FromOutputName = null);
 
 /// <summary>
 /// <see cref="OrderedComponentRefIds"/> is every component in <see cref="PipelineSpec.Components"/>,
@@ -57,7 +63,8 @@ public static class PipelineFlowOrder
             if (fromComp.RefId == toComp.RefId) continue; // shouldn't happen; guards against a malformed path being read as a self-loop
 
             var input = toComp.Inputs.FirstOrDefault(i => i.RefId == path.EndId);
-            edges.Add(new ComponentFlowEdge(fromComp.RefId, fromComp.Name, toComp.RefId, toComp.Name, input?.Columns.Count ?? 0));
+            var output = fromComp.Outputs.FirstOrDefault(o => o.RefId == path.StartId);
+            edges.Add(new ComponentFlowEdge(fromComp.RefId, fromComp.Name, toComp.RefId, toComp.Name, input?.Columns.Count ?? 0, output?.Name));
         }
 
         // One edge per distinct (producer, consumer) pair -- two paths between the same two

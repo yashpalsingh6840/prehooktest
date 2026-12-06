@@ -48,8 +48,10 @@ public class SampleDataEmitterTests
         Assert.Equal(4, lines.Length);
         Assert.Equal("SKIP", lines[0]);
         Assert.Equal("Rec,Amount", lines[1]);
-        Assert.Equal("Sample,7", lines[2]);
-        Assert.Equal("Sample,7", lines[3]);
+        // Phase 6.1 (merged from phase0-extractor): each column now gets its own distinct,
+        // name-derived literal ("Rec_1", a per-name numeric seed) instead of one shared "Sample"/7.
+        Assert.StartsWith("Rec_1,", lines[2]);
+        Assert.Equal(lines[2], lines[3]);
     }
 
     [Fact]
@@ -76,6 +78,6 @@ public class SampleDataEmitterTests
 
         Assert.NotNull(result);
         var lines = result!.File.Content.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
-        Assert.Equal(["Name", "Sample", "Sample"], lines);
+        Assert.Equal(["Name", "Name_1", "Name_1"], lines);
     }
 }

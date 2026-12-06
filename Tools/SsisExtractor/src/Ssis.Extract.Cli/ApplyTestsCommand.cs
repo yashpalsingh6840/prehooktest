@@ -85,6 +85,7 @@ internal static class ApplyTestsCommand
         var unknownPackages = new List<string>();
         var noTestProject = new List<string>();
         var records = new List<MoreTestRecordSpec>();
+        var unresolvedTargets = new List<string>();
 
         if (Directory.Exists(fillsDir))
         {
@@ -144,11 +145,23 @@ internal static class ApplyTestsCommand
                         case MoreTestStatus.Unverified: unverified.Add(label); break;
                     }
 
+                    // Phase 6.10: check the claimed Targets= against the package README's method table.
+                    bool? targetsResolved = null;
+                    if (provenance?.Targets is { Length: > 0 } targetsText
+                        && ReadReadme(generateDir, packageName) is { } readme)
+                    {
+                        var missing = targetsText.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries)
+                            .Where(target => !TargetNamedInReadme(readme, target)).ToList();
+                        targetsResolved = missing.Count == 0;
+                        foreach (var target in missing)
+                            unresolvedTargets.Add($"{packageName}/MoreTests/{fileName}: Targets '{target}' is not named in {packageName}/README.md");
+                    }
+
                     records.Add(new MoreTestRecordSpec
                     {
                         Package = packageName, FileName = fileName, Status = status,
                         Attributed = provenance is not null,
-                        Author = provenance?.Author, Date = provenance?.Date, Targets = provenance?.Targets,
+                        Author = provenance?.Author, Date = provenance?.Date, Targets = provenance?.Targets, TargetsResolved = targetsResolved,
                         CompilerErrors = verification.Rejected.TryGetValue(fileName, out var errors) ? errors : null,
                     });
                 }
@@ -163,7 +176,7 @@ internal static class ApplyTestsCommand
             manifestPath);
 
         Report(fillsDir, manifestPath, applied, unattributed, rejected, unverified, unverifiedReasons,
-            unknownPackages, noTestProject);
+            unknownPackages, noTestProject, unresolvedTargets);
 
         if (unknownPackages.Count > 0) return 1;
         // 3 = some files were not applied (rejected) or could not be verified: a warning for the
@@ -278,6 +291,36 @@ internal static class ApplyTestsCommand
         }
     }
 
+    private static string? ReadReadme(string generateDir, string packageName)
+    {
+        var path = Path.Combine(generateDir, packageName, "README.md");
+        return File.Exists(path) ? File.ReadAllText(path) : null;
+    }
+
+    /// <summary>A target such as <c>FooTransform.SCR_Cleanse</c> counts as named when the whole text
+    /// or its last dotted segment appears as a whole identifier in the README.</summary>
+    private static bool TargetNamedInReadme(string readme, string target)
+    {
+        target = target.Trim();
+        if (target.Length == 0) return true;
+        var last = target[(target.LastIndexOf('.') + 1)..];
+        return ContainsIdentifier(readme, target) || (last.Length > 0 && ContainsIdentifier(readme, last));
+    }
+
+    private static bool ContainsIdentifier(string text, string identifier)
+    {
+        var start = 0;
+        while ((start = text.IndexOf(identifier, start, StringComparison.Ordinal)) >= 0)
+        {
+            var before = start == 0 ? ' ' : text[start - 1];
+            var afterIdx = start + identifier.Length;
+            var after = afterIdx >= text.Length ? ' ' : text[afterIdx];
+            if (!(char.IsLetterOrDigit(before) || before == '_') && !(char.IsLetterOrDigit(after) || after == '_')) return true;
+            start += identifier.Length;
+        }
+        return false;
+    }
+
     private static MoreTestProvenance? ExtractLeadingProvenance(string content)
     {
         foreach (var rawLine in content.Split('\n'))
@@ -311,7 +354,7 @@ internal static class ApplyTestsCommand
     private static void Report(
         string fillsDir, string manifestPath, List<string> applied, List<string> unattributed,
         List<string> rejected, List<string> unverified, Dictionary<string, string> unverifiedReasons,
-        List<string> unknownPackages, List<string> noTestProject)
+        List<string> unknownPackages, List<string> noTestProject, List<string> unresolvedTargets)
     {
         var sb = new StringBuilder();
         sb.AppendLine($"apply-tests: {applied.Count + unattributed.Count} file(s) applied from {fillsDir}");
@@ -348,6 +391,13 @@ internal static class ApplyTestsCommand
             sb.AppendLine("More-tests for a package with no {Package}.Tests project (was it generated with --skip-tests,");
             sb.AppendLine("or does it have zero starter tests at all?):");
             foreach (var line in noTestProject) sb.AppendLine($"  ? {line}");
+        }
+
+        if (unresolvedTargets.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("warning: a more-test claims a Targets= entry that the package README does not name (the test was still applied):");
+            foreach (var line in unresolvedTargets) sb.AppendLine($"  ! {line}");
         }
 
         if (applied.Count == 0 && unattributed.Count == 0 && unknownPackages.Count == 0 && noTestProject.Count == 0)

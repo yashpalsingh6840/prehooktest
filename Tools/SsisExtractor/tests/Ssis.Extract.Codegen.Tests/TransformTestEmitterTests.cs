@@ -60,8 +60,11 @@ public class TransformTestEmitterTests
         var file = Assert.Single(result.Files);
         Assert.Equal("TargetTransformTests.cs", file.RelativePath);
 
-        // The plain passthrough column.
-        Assert.Contains("ID = 7,", file.Content);
+        // The plain passthrough column -- distinct per column name since Phase 6.1 (independent-
+        // review fix plan): computed via the same RepresentativeLiteral this emitter itself calls,
+        // rather than a hardcoded value that would silently drift the moment the seed algorithm
+        // changes.
+        Assert.Contains($"ID = {TransformTestEmitter.RepresentativeLiteral("int", "ID")},", file.Content);
         // Both converted columns' raw source properties, with a canonical, cleanly-parseable value.
         Assert.Contains("CustomerIdText = \"123\",", file.Content);
         Assert.Contains("SignupDateText = \"2020-06-15\",", file.Content);
@@ -175,7 +178,115 @@ public class TransformTestEmitterTests
         // the Data Conversion outputs directly, and the plain "ID" passthrough.
         Assert.Contains("Assert.Equal((int?)123, result.CustomerId_i4);", file.Content);
         Assert.Contains("Assert.Equal((DateOnly?)new DateOnly(2020, 6, 15), result.SignupDate_dt);", file.Content);
-        Assert.Contains("ID = 7,", file.Content);
+        Assert.Contains($"ID = {TransformTestEmitter.RepresentativeLiteral("int", "ID")},", file.Content);
+
+        CodeAssertions.AssertNoSyntaxErrors(file.Content);
+    }
+
+    [Fact]
+    public void Emit_RendersANonStringDerivedColumnOutput_ForANumericTernary()
+    {
+        // SyntheticTernary.dtsx: DER_Enrich.SignFlag <- Amount < 0 ? -1 : 1 -- a numeric (i4)
+        // ternary with no outer (DT_WSTR/DT_STR,n) cast at all. Phase 6.7 (independent-review fix
+        // plan) dropped the earlier "string-only" restriction on a computed column's own output
+        // type; this is the direct proof the generic oracle-literal renderer actually handles a
+        // non-string CLR type, not just string (SignFlag's own sibling column, Category, is a
+        // string ternary and was already covered before this phase).
+        var package = LoadSyntheticFixture("SyntheticTernary.dtsx");
+        var pipeline = TestFixtures.FindPipeline(package, "DFT_Load");
+        var derivedColumn = Component(pipeline, "DER_Enrich");
+        var destination = Component(pipeline, "OLE DB Destination");
+
+        var result = TransformTestEmitter.Emit(new TransformTestRequest(
+            TestNamespace: "Test.Tests",
+            TransformClassName: "TargetTransform",
+            MappingNamespace: "Test.Mapping",
+            RowTypeNamespace: "Test.Sql",
+            RowTypeName: "TargetSqlRow",
+            EntityNamespace: "Test.Model",
+            EntityName: "Target",
+            Pipeline: pipeline,
+            DerivedColumns: [derivedColumn],
+            DestinationComponent: destination));
+
+        Assert.Empty(result.Gaps);
+        var file = Assert.Single(result.Files);
+        // Amount's own representative value (a StableSeed-derived positive decimal) is never
+        // negative, so the ternary's "else" branch (1) is what the oracle genuinely computes --
+        // not hand-picked to make the assertion look right.
+        Assert.Contains("// SignFlag <- Amount < 0 ? -1 : 1", file.Content);
+        Assert.Contains("Assert.Equal(1, result.SignFlag);", file.Content);
+
+        CodeAssertions.AssertNoSyntaxErrors(file.Content);
+    }
+
+    [Fact]
+    public void Emit_BuildsANullInputRow_ForAnIsNullGuardedSqlSourcedColumn()
+    {
+        // SyntheticDateDiff.dtsx: DER_Enrich.TenureDays <- ISNULL(SignupDate) ? -1 :
+        // DATEDIFF("dd",SignupDate,GETDATE()) -- ISNULL guards a RAW SQL-sourced column directly
+        // (not one produced by a Data Conversion, which is the already-gapped cross-reference
+        // case covered above). NullableColumnNames mirrors exactly what PackageGenerator.
+        // ResolveNullableColumnNames computes for a flow with this one DerivedColumn and no Data
+        // Conversion -- the authoritative set this emitter requires before it will build a NULL
+        // row at all (see TransformTestRequest.NullableColumnNames's own doc comment).
+        var package = LoadSyntheticFixture("SyntheticDateDiff.dtsx");
+        var pipeline = TestFixtures.FindPipeline(package, "DFT_Load");
+        var derivedColumn = Component(pipeline, "DER_Enrich");
+        var destination = Component(pipeline, "OLE DB Destination");
+        var nullableColumnNames = NullabilityInference.InferNullableColumnNames([derivedColumn]);
+
+        var result = TransformTestEmitter.Emit(new TransformTestRequest(
+            TestNamespace: "Test.Tests",
+            TransformClassName: "TargetTransform",
+            MappingNamespace: "Test.Mapping",
+            RowTypeNamespace: "Test.Sql",
+            RowTypeName: "TargetSqlRow",
+            EntityNamespace: "Test.Model",
+            EntityName: "Target",
+            Pipeline: pipeline,
+            DerivedColumns: [derivedColumn],
+            DestinationComponent: destination,
+            NullableColumnNames: nullableColumnNames));
+
+        Assert.Empty(result.Gaps);
+        var file = Assert.Single(result.Files);
+        Assert.Contains("Map_PropagatesNull_ThroughAnIsNullGuardedReference", file.Content);
+        Assert.Contains("SignupDate = null,", file.Content);
+        // The ISNULL branch's own fallback (-1), oracle-evaluated against the SAME null override,
+        // not hand-encoded.
+        Assert.Contains("Assert.Equal(-1, result.TenureDays); // TenureDays: ISNULL(SignupDate) branch", file.Content);
+
+        CodeAssertions.AssertNoSyntaxErrors(file.Content);
+    }
+
+    [Fact]
+    public void Emit_DoesNotBuildANullInputRow_WhenNullableColumnNamesIsNotSupplied()
+    {
+        // Same fixture as above, but WITHOUT threading NullableColumnNames through -- the
+        // conservative default (null -> treated as empty) this emitter falls back to for any
+        // caller that hasn't computed the authoritative set yet. Proves the NULL row is never
+        // guessed into existence just because an ISNULL(...) happens to appear in the expression.
+        var package = LoadSyntheticFixture("SyntheticDateDiff.dtsx");
+        var pipeline = TestFixtures.FindPipeline(package, "DFT_Load");
+        var derivedColumn = Component(pipeline, "DER_Enrich");
+        var destination = Component(pipeline, "OLE DB Destination");
+
+        var result = TransformTestEmitter.Emit(new TransformTestRequest(
+            TestNamespace: "Test.Tests",
+            TransformClassName: "TargetTransform",
+            MappingNamespace: "Test.Mapping",
+            RowTypeNamespace: "Test.Sql",
+            RowTypeName: "TargetSqlRow",
+            EntityNamespace: "Test.Model",
+            EntityName: "Target",
+            Pipeline: pipeline,
+            DerivedColumns: [derivedColumn],
+            DestinationComponent: destination));
+
+        Assert.Empty(result.Gaps);
+        var file = Assert.Single(result.Files);
+        Assert.DoesNotContain("Map_PropagatesNull", file.Content);
 
         CodeAssertions.AssertNoSyntaxErrors(file.Content);
     }

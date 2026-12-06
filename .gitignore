@@ -36,3 +36,6 @@ Thumbs.db
 # removed again; ignored here so a re-run doesn't re-add ~64MB of binaries.
 Tools/SsisExtractor/scripts-for-client.zip
 Tools/SsisExtractor/scripts-for-client-parts/
+
+# Local assistant session logs (not source)
+Tools/session-logs/

@@ -49,7 +49,18 @@ namespace Ssis.Extract.Codegen;
 /// <c>PackageGenerator</c> (the Sink-SQL/Sink-FlatFile/direct-invocation starter tests) used to key
 /// off <see cref="SsisName"/> back when it WAS the entity name -- this field lets them keep doing
 /// exactly that without caring what <see cref="SsisName"/> now means.</param>
-public sealed record ComponentMethodEntry(string Kind, string SsisName, string MethodName, string Signature, string? RowTypeName = null, string? EntityName = null);
+/// <param name="FakeOverrideNamespaceSuffix">Only ever set for <c>Kind == "Source"</c>, and only
+/// when <see cref="PackageClassEmitter.EmitSourceMethod"/> actually emitted a
+/// <c>{MethodName}FakeOverride</c> testability seam next to it -- a direct (non-secondary-
+/// connection) SQL source or an Excel source, the two shapes <see cref="RunAsyncFailureTestEmitter"/>'s
+/// own happy-path test (phase 6.9) now knows how to fake with no real connectivity at all. The
+/// value is the row type's own namespace suffix ("Sql" or "Excel", matching the folder its row-type
+/// emitter writes into -- <c>SqlRowEmitter</c>/<c>ExcelRowEmitter</c>'s own doc comments) so a
+/// caller can build the fully-qualified <c>{Namespace}.{suffix}.{RowTypeName}</c> reference without
+/// re-deriving which folder a given source kind lands in a second time. Null for every other source
+/// kind (CSV/fixed-width already has a real, working fallback; XML/Lookup/secondary-connection/the
+/// composite sources -- Merge Join, Union, Aggregate, a filtered Lookup no-match -- have none).</param>
+public sealed record ComponentMethodEntry(string Kind, string SsisName, string MethodName, string Signature, string? RowTypeName = null, string? EntityName = null, string? FakeOverrideNamespaceSuffix = null);
 
 /// <summary>The three method-signature templates <see cref="PackageClassEmitter"/> emits,
 /// extracted so <see cref="PackageReadmeEmitter"/> renders the identical text in its own
@@ -70,28 +81,61 @@ public static class PackageClassEmitter
 {
     public static string ClassName(string packageName) => $"{packageName}Package";
 
+    /// <summary>Whether a source method declares a <c>uow</c> parameter (single source of truth shared
+    /// with the starter-test emitters, so a test never calls a source with the wrong arguments).
+    /// Only a SQL source on the package's own connection binds to the transaction; file/Excel sources and
+    /// a secondary-connection SQL source never touch it.</summary>
+    internal static bool SourceNeedsUow(FlowSourceSpec source) => source switch
+    {
+        // A secondary-connection source never receives uow at all (see SqlFlowSource's own
+        // doc comment) -- declaring the parameter anyway would be the same unused-uow wart
+        // File/Excel/CSV sources are already spared.
+        SqlFlowSource sql => sql.SecondaryConnectionManagerName is null,
+        MergeJoinFlowSource mj => SourceNeedsUow(mj.LeftSource) || SourceNeedsUow(mj.RightSource),
+        UnionFlowSource union => union.Sides.Any(SourceNeedsUow),
+        AggregateFlowSource agg => SourceNeedsUow(agg.InnerSource),
+        LookupNoMatchFilteredFlowSource noMatch => SourceNeedsUow(noMatch.InnerSource),
+        _ => false,
+    };
+
+
     public static EmitResult Emit(ProgramRequest request, out IReadOnlyList<ComponentMethodEntry> methodInventory) =>
-        Emit(request, out methodInventory, out _, out _);
+        Emit(request, out methodInventory, out _, out _, out _);
 
     /// <param name="supportsFakeHappyPath">Whether a fakes-only, no-real-connectivity RunAsync
     /// happy-path test (Docs/Generated-Tests-Plan.md's "RunAsync -- happy path" row) is safe to
     /// generate for this package. False the instant ANY source or step could reach out to
-    /// something FakeUnitOfWork/PackageHarness cannot fake: a direct SQL/ADO NET source (opens a
-    /// real connection to resolve its own metadata), an Excel or XML source (each reads a real
-    /// .xlsx/.xml file -- no Tier-A sample data exists for either shape, no writer for either
-    /// format in this stack), a Lookup preload (LookupCache.LoadAsync
+    /// something FakeUnitOfWork/PackageHarness cannot fake: a Lookup preload (LookupCache.LoadAsync
     /// takes a raw connection STRING, never IUnitOfWork, so it is never faked regardless of what
-    /// the rest of the flow does), a secondary-connection SQL step (same reason), or a Script
-    /// Task (an arbitrary, hand-ported fill -- e.g. the real Package.dtsx's own
-    /// SCR_NotifyAndLogProgress fill genuinely calls ctx.Uow.Context.Set&lt;T&gt;().CountAsync(),
-    /// which WOULD try to open FakeUnitOfWork's fake connection string for real), or a File System
-    /// Task (FileSystemActionRunner.RunAsync always calls the real System.IO.File.Copy/Move/...,
-    /// no IUnitOfWork/interface indirection at all -- PackageHarness's own FileSourceOptions
-    /// wiring for a File System Task key gives it a real, resolvable path, but not a SOURCE FILE
-    /// WITH CONTENT ALREADY ON DISK, which only the dedicated "File System Task" starter test
-    /// itself writes before calling the step directly; see ComponentTestEmitter.EmitFileSystemTaskTest's
-    /// own doc comment). A CSV/fixed-width source writing to a SQL or Flat File sink is the one
-    /// shape proven safe so far.</param>
+    /// the rest of the flow does), a secondary-connection SQL source/step (same reason -- it never
+    /// gets the <c>{Method}FakeOverride</c> seam below, see <c>SourceNeedsUow</c>'s own doc
+    /// comment), an XML source (reads a real .xml file -- no writer for that format in this stack,
+    /// and unlike SQL/Excel it has never been given a fake-override seam), a Script Task (an
+    /// arbitrary, hand-ported fill -- e.g. the real Package.dtsx's own SCR_NotifyAndLogProgress
+    /// fill genuinely calls ctx.Uow.Context.Set&lt;T&gt;().CountAsync(), which WOULD try to open
+    /// FakeUnitOfWork's fake connection string for real), a File System Task (FileSystemActionRunner.RunAsync
+    /// always calls the real System.IO.File.Copy/Move/..., no IUnitOfWork/interface indirection at
+    /// all -- PackageHarness's own FileSourceOptions wiring for a File System Task key gives it a
+    /// real, resolvable path, but not a SOURCE FILE WITH CONTENT ALREADY ON DISK, which only the
+    /// dedicated "File System Task" starter test itself writes before calling the step directly;
+    /// see ComponentTestEmitter.EmitFileSystemTaskTest's own doc comment), an SCD (its own OLE DB
+    /// Command branch can bind a Derived-Column-computed parameter this test has no evidence for),
+    /// a ForEach Loop/ForEach-Data-Flow-Loop (each enumerates a real folder on disk), or any
+    /// COMPOSITE source -- Merge Join, Union, Aggregate, a filtered Lookup no-match -- since none
+    /// of those ever gets its own top-level <c>EmitSourceMethod</c> call (their own left/right/inner
+    /// sides are emitted as LOCAL FUNCTIONS inside the owning flow's one method, see
+    /// <c>EmitSource</c>'s own composite cases below), so there is no single seam to override.
+    ///
+    /// Phase 6.9 (2026-10): a direct, PRIMARY-connection SQL source and an Excel source are no
+    /// longer disqualifiers -- <see cref="EmitSourceMethod"/> gives each its own
+    /// <c>{Method}FakeOverride</c> property (a <c>Func&lt;IRowSource&lt;TRow&gt;&gt;?</c>), checked
+    /// FIRST inside the method body, before anything that would open a real connection/file. A
+    /// test sets it to a <c>FakeRowSource&lt;TRow&gt;</c> (TestDoublesEmitter) yielding one
+    /// default-initialized row; production code (the override left null) is byte-for-byte
+    /// unaffected. A CSV/fixed-width source writing to a SQL or Flat File sink was the one shape
+    /// proven safe before this; SQL and Excel are now proven safe the same way (see
+    /// RunAsyncFailureTestEmitterTests and the real portfolio verification in this project's own
+    /// CLAUDE.md).</param>
     /// <param name="usesLookupPreload">Whether this package has any Lookup at all -- exposed
     /// separately from <paramref name="supportsFakeHappyPath"/> (which folds it in among several
     /// other disqualifiers) because a Lookup-bearing package's RunAsync failure-path starter test
@@ -100,9 +144,18 @@ public static class PackageClassEmitter
     /// PackageHarness can never make succeed, so that -- not the ThrowOnGetBindToken fault injection
     /// every other package's test relies on -- is the failure such a package's test actually
     /// exercises.</param>
+    /// <param name="firstWaveIsConcurrent">Whether this package's very first thing to run (root
+    /// wave 0, see <c>PackageStep.Wave</c>) is itself a concurrent run of width &gt; 1 -- i.e.
+    /// nothing sequential runs before the first <c>Task.WhenAll</c> at all. When true, RunAsync's
+    /// own bootstrap below skips opening the ambient transaction (and fetching its bind token)
+    /// before that wave, since it would otherwise be opened and immediately committed with no work
+    /// ever done inside it -- a real, measurable round trip wasted for no behavioral benefit. See
+    /// <c>RunAsyncFailureTestEmitter</c>'s own doc comment for how its generated failure-injection
+    /// test adapts to this shape (the fault moves from the ambient uow to each concurrent branch's
+    /// own).</param>
     public static EmitResult Emit(
         ProgramRequest request, out IReadOnlyList<ComponentMethodEntry> methodInventory, out bool supportsFakeHappyPath,
-        out bool usesLookupPreload)
+        out bool usesLookupPreload, out bool firstWaveIsConcurrent)
     {
         var inventory = new List<ComponentMethodEntry>();
         var flows = request.Steps.OfType<ProgramFlowStep>().Select(s => s.Flow).ToList();
@@ -117,6 +170,7 @@ public static class PackageClassEmitter
             methodInventory = inventory;
             supportsFakeHappyPath = false;
             usesLookupPreload = false;
+            firstWaveIsConcurrent = false;
             return new EmitResult([], [new GenerationGap(request.PackageName, "no Data Flow Task could be planned for this package")]);
         }
 
@@ -165,12 +219,20 @@ public static class PackageClassEmitter
         var usesScriptTasks = request.Steps.Any(s => s is ProgramScriptTaskStep);
         var usesFileSystemTask = request.Steps.Any(s => s is ProgramFileSystemStep);
 
-        // See this overload's own doc comment for exactly why each of these disqualifies a
-        // no-real-connectivity happy-path test -- allSources is already flattened through Merge
-        // Join/Aggregate/Union's own nested sides, so this single check covers a SqlFlowSource
-        // hiding inside any of them too.
-        supportsFakeHappyPath = !allSources.Any(s => s is SqlFlowSource)
-            && !usesExcel && !usesXml && !usesLookupPreload && scds.Count == 0 && secondaryConnectionNames.Count == 0
+        // Phase 6.9: a direct SQL or an Excel source is no longer a disqualifier on its own -- each
+        // gets its own {Method}FakeOverride seam from EmitSourceMethod below. What's still
+        // unfakeable is any COMPOSITE source (Merge Join/Union/Aggregate/a filtered Lookup
+        // no-match) -- none of those gets its own top-level source method to override at all, its
+        // left/right/inner side(s) being local functions inside the owning flow's one method
+        // instead (see EmitSource's own composite cases) -- plus everything the overload's own doc
+        // comment already names (Lookup preload, secondary connection, XML, Script Task, File
+        // System Task, SCD, a ForEach/ForEach-Data-Flow loop). allSources is already flattened
+        // through Merge Join/Aggregate/Union's own nested sides, so this one check also covers a
+        // composite hiding INSIDE another composite's own side (unevidenced, but not assumed safe).
+        var hasUnfakeableCompositeSource = allSources.Any(s =>
+            s is MergeJoinFlowSource or UnionFlowSource or AggregateFlowSource or LookupNoMatchFilteredFlowSource);
+        supportsFakeHappyPath = !hasUnfakeableCompositeSource
+            && !usesXml && !usesLookupPreload && scds.Count == 0 && secondaryConnectionNames.Count == 0
             && !usesScriptTasks && !usesFileSystemTask && dataFlowLoops.Count == 0 && forLoops.Count == 0;
 
         var ns = request.RootNamespace;
@@ -212,6 +274,29 @@ public static class PackageClassEmitter
         // fn.SourcePropertyName is a raw source-row column name -- see
         // PackageGenerator.SanitizeIdentifier's own doc comment (a SOURCE-side reference, sanitized
         // bare at each use, same convention as every other row.{X}/r.{X} reference in this file).
+        // Set by EmitSourceMethod while it emits a plain (non-Lookup-keyed) Aggregate source, so the
+        // Aggregate case in EmitSource refers to the internal static helper methods by name.
+        string? aggregateHelperBase = null;
+        string? mergeJoinHelperBase = null;
+
+        void EmitAggregateInitializerBody(CodeWriter w, AggregateFlowSource agg, bool isCompositeKey)
+        {
+            if (isCompositeKey)
+                foreach (var g in agg.GroupByColumns)
+                {
+                    var id = PackageGenerator.SanitizeIdentifier(g.OutputPropertyName);
+                    w.Line($"{id} = key.{id},");
+                }
+            else
+                w.Line($"{PackageGenerator.SanitizeIdentifier(agg.GroupByColumns[0].OutputPropertyName)} = key,");
+            for (var i = 0; i < agg.Functions.Count; i++)
+            {
+                var fn = agg.Functions[i];
+                var comma = i < agg.Functions.Count - 1 ? "," : "";
+                w.Line($"{PackageGenerator.SanitizeIdentifier(fn.OutputPropertyName)} = {EmitAggregateFunctionExpression(fn)}{comma}");
+            }
+        }
+
         string EmitAggregateFunctionExpression(AggregateFunctionFieldSpec fn)
         {
             var src = fn.SourcePropertyName is null ? null : PackageGenerator.SanitizeIdentifier(fn.SourcePropertyName);
@@ -312,6 +397,8 @@ public static class PackageClassEmitter
                 }
                 case MergeJoinFlowSource mj:
                 {
+                    var joinHelper = mergeJoinHelperBase;
+                    mergeJoinHelperBase = null; // nested sources below are emitted inline
                     w.OpenBlock($"IRowSource<{mj.LeftRowTypeName}> BuildLeft()");
                     EmitSource(w, mj.LeftRowTypeName, mj.LeftSource, "return ");
                     w.CloseBlock();
@@ -320,6 +407,15 @@ public static class PackageClassEmitter
                     EmitSource(w, mj.RightRowTypeName, mj.RightSource, "return ");
                     w.CloseBlock();
                     w.Blank();
+                    if (joinHelper is not null)
+                    {
+                        // The join itself lives in an internal static helper (emitted right after this
+                        // source method) so a test can feed it its own left/right rows and exercise the
+                        // PRODUCTION join type and mapper.
+                        w.Line($"{assignPrefix}{joinHelper}_Join(BuildLeft(), BuildRight());");
+                        break;
+                    }
+
                     w.Line($"{assignPrefix}new MergeJoinRowSource<{mj.LeftRowTypeName}, {mj.RightRowTypeName}, {mj.KeyClrType}, {rowTypeName}>(");
                     w.Indent();
                     w.Line($"{Str(mj.ComponentName)}, BuildLeft(), BuildRight(),");
@@ -390,26 +486,24 @@ public static class PackageClassEmitter
                     w.Indent();
                     w.Line($"{Str(agg.ComponentName)},");
                     w.Line("BuildAggregateSource(),");
-                    w.Line($"row => {keySelector},");
-                    w.Line($"(key, rows) => new {rowTypeName}");
-                    w.Line("{");
-                    w.Indent();
-                    if (isCompositeKey)
-                        foreach (var g in agg.GroupByColumns)
-                        {
-                            var id = PackageGenerator.SanitizeIdentifier(g.OutputPropertyName);
-                            w.Line($"{id} = key.{id},");
-                        }
-                    else
-                        w.Line($"{PackageGenerator.SanitizeIdentifier(agg.GroupByColumns[0].OutputPropertyName)} = key,");
-                    for (var i = 0; i < agg.Functions.Count; i++)
+                    if (aggregateHelperBase is { } helperBase && agg.LookupKey is null)
                     {
-                        var fn = agg.Functions[i];
-                        var comma = i < agg.Functions.Count - 1 ? "," : "";
-                        w.Line($"{PackageGenerator.SanitizeIdentifier(fn.OutputPropertyName)} = {EmitAggregateFunctionExpression(fn)}{comma}");
+                        // The key selector and projection live in internal static methods (emitted
+                        // right after this source method, see EmitSourceMethod) so a test can call
+                        // the PRODUCTION logic instead of re-implementing it.
+                        w.Line($"{helperBase}_GroupKey,");
+                        w.Line($"{helperBase}_Project);");
                     }
-                    w.Dedent();
-                    w.Line("});");
+                    else
+                    {
+                        w.Line($"row => {keySelector},");
+                        w.Line($"(key, rows) => new {rowTypeName}");
+                        w.Line("{");
+                        w.Indent();
+                        EmitAggregateInitializerBody(w, agg, isCompositeKey);
+                        w.Dedent();
+                        w.Line("});");
+                    }
                     w.Dedent();
                     break;
                 }
@@ -472,19 +566,6 @@ public static class PackageClassEmitter
         // transaction (see SqlRowSource's own doc comment). Csv/FixedWidth/Excel read from a file
         // and never touch it -- declaring an unused `uow` parameter on every source method
         // regardless would be a real, visible wart in generated code meant to be read and reviewed.
-        bool SourceNeedsUow(FlowSourceSpec source) => source switch
-        {
-            // A secondary-connection source never receives uow at all (see SqlFlowSource's own
-            // doc comment) -- declaring the parameter anyway would be the same unused-uow wart
-            // File/Excel/CSV sources are already spared.
-            SqlFlowSource sql => sql.SecondaryConnectionManagerName is null,
-            MergeJoinFlowSource mj => SourceNeedsUow(mj.LeftSource) || SourceNeedsUow(mj.RightSource),
-            UnionFlowSource union => union.Sides.Any(SourceNeedsUow),
-            AggregateFlowSource agg => SourceNeedsUow(agg.InnerSource),
-            LookupNoMatchFilteredFlowSource noMatch => SourceNeedsUow(noMatch.InnerSource),
-            _ => false,
-        };
-
         // concreteReturnTypeName/divertErrorsToErrorRows: only ever set by the ProgramFlowStep
         // case below, when flow.ErrorOutputRoute is configured -- a flow's own buffered error
         // rows (CsvRowSource<T>.ErrorRows) are only reachable from the CALL SITE if the method's
@@ -500,11 +581,79 @@ public static class PackageClassEmitter
             var name = Reserve(PackageGenerator.SanitizeIdentifier(source.ComponentName));
             var needsUow = SourceNeedsUow(source);
             var signature = MethodSignatures.ForSource(name, rowTypeName, needsUow, concreteReturnTypeName);
+            // Phase 6.9: a direct (non-secondary-connection) SQL source or an Excel source gets a
+            // test-only override seam -- checked FIRST inside the method body, before anything
+            // that would open a real connection/file, so a happy-path test can substitute a
+            // FakeRowSource<T> with zero production-path change when the seam is left null (see
+            // ComponentMethodEntry.FakeOverrideNamespaceSuffix's own doc comment for why exactly
+            // these two shapes and not the others).
+            var fakeOverrideNamespace = source switch
+            {
+                SqlFlowSource { SecondaryConnectionManagerName: null } => "Sql",
+                ExcelFlowSource => "Excel",
+                _ => (string?)null,
+            };
+            if (fakeOverrideNamespace is not null)
+            {
+                componentMethods.Line($"/// <summary>Test-only seam -- when set, <c>{name}()</c> returns this instead of");
+                componentMethods.Line("/// constructing the real row source, so a fakes-only happy-path RunAsync test can");
+                componentMethods.Line("/// exercise this flow with no real connectivity at all. Always null in production.</summary>");
+                componentMethods.Line($"internal Func<IRowSource<{rowTypeName}>>? {name}FakeOverride {{ get; set; }}");
+                componentMethods.Blank();
+            }
             componentMethods.OpenBlock(signature);
+            if (fakeOverrideNamespace is not null)
+            {
+                componentMethods.Line($"if ({name}FakeOverride is {{ }} fake) return fake();");
+                componentMethods.Blank();
+            }
+            var plainAggregate = source as AggregateFlowSource is { LookupKey: null } ? (AggregateFlowSource)source : null;
+            aggregateHelperBase = plainAggregate is not null ? name : null;
+            var topMergeJoin = source as MergeJoinFlowSource;
+            mergeJoinHelperBase = topMergeJoin is not null ? name : null;
             EmitSource(componentMethods, rowTypeName, source, "return ", divertErrorsToErrorRows);
+            aggregateHelperBase = null;
+            mergeJoinHelperBase = null;
             componentMethods.CloseBlock();
             componentMethods.Blank();
-            inventory.Add(new ComponentMethodEntry("Source", source.ComponentName, name, signature, rowTypeName));
+            if (topMergeJoin is not null)
+            {
+                componentMethods.OpenBlock($"internal static IRowSource<{rowTypeName}> {name}_Join(IRowSource<{topMergeJoin.LeftRowTypeName}> left, IRowSource<{topMergeJoin.RightRowTypeName}> right)");
+                componentMethods.Line($"return new MergeJoinRowSource<{topMergeJoin.LeftRowTypeName}, {topMergeJoin.RightRowTypeName}, {topMergeJoin.KeyClrType}, {rowTypeName}>(");
+                componentMethods.Indent();
+                componentMethods.Line($"{Str(topMergeJoin.ComponentName)}, left, right,");
+                componentMethods.Line($"{topMergeJoin.MapperClassName}.LeftKey, {topMergeJoin.MapperClassName}.RightKey,");
+                componentMethods.Line($"Comparer<{topMergeJoin.KeyClrType}>.Default,");
+                componentMethods.Line($"MergeJoinType.{topMergeJoin.JoinType},");
+                componentMethods.Line($"{topMergeJoin.MapperClassName}.Map);");
+                componentMethods.Dedent();
+                componentMethods.CloseBlock();
+                componentMethods.Blank();
+            }
+            if (plainAggregate is not null)
+            {
+                var isComposite = plainAggregate.GroupByColumns.Count > 1;
+                var keyClr = isComposite
+                    ? $"({string.Join(", ", plainAggregate.GroupByColumns.Select(g => $"{g.ClrType} {PackageGenerator.SanitizeIdentifier(g.OutputPropertyName)}"))})"
+                    : plainAggregate.GroupByColumns[0].ClrType;
+                var keyExpr = isComposite
+                    ? $"({string.Join(", ", plainAggregate.GroupByColumns.Select(g => $"row.{PackageGenerator.SanitizeIdentifier(g.OutputPropertyName)}"))})"
+                    : $"row.{PackageGenerator.SanitizeIdentifier(plainAggregate.GroupByColumns[0].OutputPropertyName)}";
+                componentMethods.OpenBlock($"internal static {keyClr} {name}_GroupKey({plainAggregate.SourceRowTypeName} row)");
+                componentMethods.Line($"return {keyExpr};");
+                componentMethods.CloseBlock();
+                componentMethods.Blank();
+                componentMethods.OpenBlock($"internal static {rowTypeName} {name}_Project({keyClr} key, IReadOnlyList<{plainAggregate.SourceRowTypeName}> rows)");
+                componentMethods.Line($"return new {rowTypeName}");
+                componentMethods.Line("{");
+                componentMethods.Indent();
+                EmitAggregateInitializerBody(componentMethods, plainAggregate, isComposite);
+                componentMethods.Dedent();
+                componentMethods.Line("};");
+                componentMethods.CloseBlock();
+                componentMethods.Blank();
+            }
+            inventory.Add(new ComponentMethodEntry("Source", source.ComponentName, name, signature, rowTypeName, FakeOverrideNamespaceSuffix: fakeOverrideNamespace));
             return name;
         }
 
@@ -965,6 +1114,10 @@ public static class PackageClassEmitter
                 waveGroups[^1].Add(node);
         }
         var hasConcurrency = waveGroups.Any(g => g.Count > 1);
+        // 8.6: nothing sequential runs before a concurrent wave 0 -- the ambient transaction's own
+        // open/close pair below is skipped entirely in that case (see this method's own doc comment
+        // on this parameter), since it would otherwise do nothing but open and immediately commit.
+        firstWaveIsConcurrent = waveGroups.Count > 0 && waveGroups[0].Count > 1;
         // Every constructor call that hands _results to a PackageResult needs a stable snapshot
         // when it's a ConcurrentBag (no indexer, and enumeration order is unspecified) -- a plain
         // List<StepResult> already satisfies IReadOnlyList<StepResult> directly, so this is a
@@ -1012,24 +1165,56 @@ public static class PackageClassEmitter
         foreach (var lookup in lookups)
             run.Line($"{lookupFieldNames[lookup.VariableName]} = await {lookup.CacheClassName}.LoadAsync<{lookup.KeyClrType}>(SqlConnectionStringFactory.Build(Db()), r => r.{lookup.ReferenceKeyColumn}, ct);");
         if (lookups.Count > 0) run.Blank();
-        run.Line("await uow.BeginAsync(IsolationLevel.ReadCommitted, ct);");
-        run.Line("uowActive = true;");
-        run.Blank();
-        run.Line("// Fetched once, here, while this transaction's connection is guaranteed idle -- a lazy fetch");
-        run.Line("// from inside a step reproduced a real deadlock (SqlRowSource reading while SqlBulkCopy streams).");
-        run.Line("await uow.GetBindTokenAsync(ct);");
-        run.Blank();
+        // 8.6: when the very first thing this package runs IS a concurrent wave, opening the
+        // ambient transaction here would just be committed again immediately below with nothing
+        // ever done inside it -- skipped entirely; the wave's own reopen logic (below) opens it
+        // for whatever runs after, and the final uow.CommitAsync still applies to that reopened one.
+        if (!firstWaveIsConcurrent)
+        {
+            run.Line("await uow.BeginAsync(IsolationLevel.ReadCommitted, ct);");
+            run.Line("uowActive = true;");
+            run.Blank();
+            run.Line("// Fetched once, here, while this transaction's connection is guaranteed idle -- a lazy fetch");
+            run.Line("// from inside a step reproduced a real deadlock (SqlRowSource reading while SqlBulkCopy streams).");
+            run.Line("await uow.GetBindTokenAsync(ct);");
+            run.Blank();
+        }
 
         var rootFlowGroups = rootNodes.Select(FirstFlowGroup).Distinct().ToList();
         var showHeaders = rootFlowGroups.Count > 1;
-        var displayNum = rootFlowGroups.Select((g, i) => (g, i)).ToDictionary(x => x.g, x => x.i + 1);
-        var groupDisplayNames = rootNodes.GroupBy(FirstFlowGroup)
-            .ToDictionary(g => g.Key, g => string.Join(" → ", g.Select(NodeDisplayName)));
+        // Numbered in the order headers are actually PRINTED (a flow group that only ever runs
+        // inside a concurrent wave never gets a header, so numbering by group index left gaps such
+        // as a lone "Flow 3") -- and REUSED, not reassigned, if the same flow group reappears in a
+        // later, separate contiguous run of singleton waves (its branch didn't restart, it was just
+        // interrupted by an unrelated wave in between).
+        var displayNum = new Dictionary<int, int>();
+
+        // 8.6: a flow group's own nodes can be split across more than one contiguous run of
+        // singleton waves -- e.g. a 3-deep chain A->B->C where some OTHER, shallower branch shares
+        // A's and B's own wave with it (so both run inside a "Concurrent (...)" block) but has
+        // nothing left by C's wave, leaving C alone. Joining ALL of a group's root nodes
+        // (regardless of position) into one header, as before, printed a MISLEADING header
+        // ("Flow N: A -> B -> C") directly above a lone `await C(...)` -- A and B already ran
+        // earlier, inside that concurrent block, not here. The header printed for a run must
+        // therefore only ever name the nodes that actually execute under it: just the nodes in
+        // THIS contiguous run, looking forward from the node currently starting it.
+        string SegmentDisplayName(int startIndex, int group)
+        {
+            var names = new List<string> { NodeDisplayName(waveGroups[startIndex][0]) };
+            var look = startIndex + 1;
+            while (look < waveGroups.Count && waveGroups[look].Count == 1 && FirstFlowGroup(waveGroups[look][0]) == group)
+            {
+                names.Add(NodeDisplayName(waveGroups[look][0]));
+                look++;
+            }
+            return string.Join(" -> ", names);
+        }
 
         int? lastPrintedFlowGroup = null;
         var isFirstSegment = true;
-        foreach (var wave in waveGroups)
+        for (var waveIndex = 0; waveIndex < waveGroups.Count; waveIndex++)
         {
+            var wave = waveGroups[waveIndex];
             if (wave.Count == 1)
             {
                 var node = wave[0];
@@ -1037,7 +1222,12 @@ public static class PackageClassEmitter
                 if (lastPrintedFlowGroup != group)
                 {
                     if (!isFirstSegment) run.Blank();
-                    if (showHeaders) run.Line($"// Flow {displayNum[group]}: {groupDisplayNames[group]}");
+                    if (showHeaders)
+                    {
+                        if (!displayNum.TryGetValue(group, out var flowNumber))
+                            displayNum[group] = flowNumber = displayNum.Count + 1;
+                        run.Line($"// Flow {flowNumber}: {SegmentDisplayName(waveIndex, group)}");
+                    }
                     lastPrintedFlowGroup = group;
                 }
 
@@ -1051,8 +1241,14 @@ public static class PackageClassEmitter
                 lastPrintedFlowGroup = null; // force the next singleton run's own header to reprint
                 run.Line($"// Concurrent ({wave.Count} executables -- SSIS ran these with no ordering constraint between them):");
                 foreach (var node in wave) run.Line($"//   - {NodeDisplayName(node)}");
-                run.Line("await uow.CommitAsync(ct);");
-                run.Line("uowActive = false;");
+                // 8.6: only the ambient transaction actually opened above needs closing first --
+                // when this IS wave 0 and it's concurrent, nothing opened it (see above), so there
+                // is nothing here to commit/mark inactive.
+                if (!(isFirstSegment && firstWaveIsConcurrent))
+                {
+                    run.Line("await uow.CommitAsync(ct);");
+                    run.Line("uowActive = false;");
+                }
                 run.Line("await Task.WhenAll(");
                 run.Indent();
                 for (var wi = 0; wi < wave.Count; wi++)
@@ -1191,6 +1387,9 @@ public static class PackageClassEmitter
             ? "private readonly ConcurrentBag<StepResult> _results = [];"
             : "private readonly List<StepResult> _results = [];");
         w2.Line("private LoadContext _load = null!;");
+        // Testability seam: _load is otherwise only set by RunAsync, so a test could not call a
+        // step method such as DFT_X(uow, ct) directly. internal, so only the .Tests project sees it.
+        w2.Line("internal void SetLoadContextForTests(LoadContext load) => _load = load;");
         foreach (var lookup in lookups)
             w2.Line($"private Dictionary<{lookup.KeyClrType}, {lookup.CacheClassName}.ReferenceRow> {lookupFieldNames[lookup.VariableName]} = null!;");
         foreach (var flagName in reachedFlagFieldNames.Values)

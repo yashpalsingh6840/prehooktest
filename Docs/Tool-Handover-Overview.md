@@ -304,9 +304,9 @@ own PoC or real third-party GitHub SSIS portfolios — never speculative work wi
 
 | Category | Supported | Partial / Notable Limits |
 |---|---|---|
-| **Control Flow** | Execute SQL Task (incl. cross-database), Data Flow Task, Sequence Containers (nested), ForEach Loop (file enumerator, SQL-per-iteration or Data-Flow-per-iteration body), File System Task, Script Task *(as a reviewed AI-ported seam)*, Expression Task, `OnError` event handlers, disabled-task skipping, parallel/concurrent branches, precedence constraints (Success, Success+Expression, Failure) | Other precedence-constraint combinations (Completion, Expression-only) not yet auto-translated |
-| **Data Flow — Sources** | Flat File (delimited + fixed-width), OLE DB, ADO NET, Excel (standard mode) | Excel via a raw SQL query is limited to a plain "whole sheet" query, not arbitrary SQL |
-| **Data Flow — Transforms** | Derived Column, Data Conversion (9 target types), Conditional Split (incl. multi-hop remerge), Lookup (full-cache, both match/no-match routing), Multicast, Sort, Merge / Union All, Merge Join, Aggregate (Group By + Count), Row Count, OLE DB Command, Slowly Changing Dimension, Script Component *(as a reviewed AI-ported seam)*, Character Map, automatic numeric type coercion (6 measured conversion pairings) | Lookup is full-cache only (no per-row query mode); Aggregate supports Count, not yet Sum/Avg/Min/Max |
+| **Control Flow** | Execute SQL Task (incl. cross-database), Data Flow Task, Sequence Containers (nested), ForEach Loop (file enumerator, SQL-per-iteration or Data-Flow-per-iteration body), File System Task, Script Task *(as a reviewed AI-ported seam)*, Expression Task, `OnError` event handlers, disabled-task skipping, parallel/concurrent branches, For Loop, precedence constraints (Success, Success+Expression, Failure, plus Completion, Expression-only and Failure-OR-expression when the successor is a single terminal Execute SQL Task, which runs both as a step and as a failure handler) | Other precedence-constraint combinations, and those same combinations for any other kind of successor, are reported as gaps |
+| **Data Flow — Sources** | Flat File (delimited + fixed-width), OLE DB, ADO NET, Excel (standard mode), XML Source | Excel via a raw SQL query is limited to `SELECT * FROM [Sheet$]` with an optional AND-ed WHERE clause, not arbitrary SQL |
+| **Data Flow — Transforms** | Derived Column, Data Conversion (9 target types), Conditional Split (incl. multi-hop remerge), Lookup (full-cache, both match/no-match routing), Multicast, Sort, Merge / Union All, Merge Join, Aggregate (Group By + Count), Row Count, OLE DB Command, Slowly Changing Dimension, Copy Map (Copy Column), Percentage Sampling, Script Component *(as a reviewed AI-ported seam)*, automatic numeric type coercion (6 measured conversion pairings) | Lookup is full-cache only (no per-row query mode); Aggregate supports aggregation types 1-7 (Count, Count All, Count Distinct, Sum, Average, Min, Max); **Character Map is not supported** and is reported as a Tier-3 gap |
 | **Data Flow — Destinations** | OLE DB, ADO NET, Flat File (delimited + fixed-width, with real padding/truncation behavior) | — |
 
 Anything outside this list is reported as an honest **Tier‑3 gap**, never silently skipped or
@@ -574,11 +574,12 @@ everything else.** A few real examples, taken directly from the instruction file
 - *Walkthrough:* "Do not open every generated `.sql`/`.csv` file line by line" — read the summary,
   not the raw data.
 
-**3. Work packets deduplicate evidence instead of repeating it.** If one Script Component has
-five columns that each turned into their own gap, all five work packets embed the *same* script
-source and the *same* evidence — but the instructions say to **read one packet per component, not
-one per gap**, and to skip the boilerplate sections that repeat identically across every packet
-for that component.
+**3. Work packets deduplicate evidence instead of repeating it.** One Script Component that
+produces several columns is ONE work packet (one combined seam), and a Script Task or Script
+Component packet is merged with its companion test-oracle packet, so the script source and the
+evidence appear exactly once. Encrypted connection-manager secrets are not packets at all: they are
+one portfolio-wide `secrets-checklist.md`. Where two gaps still share evidence, the instructions say
+to **read one packet per component, not one per gap**.
 
 **4. A subprocess's console noise is not free — so we silence it.** An AI agent's tool call
 captures a command's *entire* console output as part of its own context, regardless of what it's

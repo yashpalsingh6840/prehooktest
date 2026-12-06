@@ -386,7 +386,7 @@ public static class AiPacketEmitter
         if (isScriptTask)
         {
             return $$"""
-                A **second `partial` part** of the class `ssisx generate --seams` already emitted for this
+                A **second `partial` part** of the class `ssisx generate` already emitted for this
                 task, implementing its one unimplemented seam. Do NOT write the `ILoadTask` implementation,
                 the `Name` property, or the `StepResult` -- all of that is generated already. The skeleton
                 below is the COMPLETE file to respond with (same `using`s, same namespace, same class name
@@ -410,23 +410,7 @@ public static class AiPacketEmitter
                 }
                 ```
 
-                What the original script's `Dts.*` calls map to, all reachable from `ctx`:
-
-                | SSIS | here |
-                |---|---|
-                | `Dts.Connections[...].AcquireConnection` for SQL | `ctx.Uow` -- the package's one shared connection/transaction (`ExecuteSqlAsync`) |
-                | `Dts.Variables["System::PackageName"]` | `ctx.Load.PackageName` (also `RunId`, `StartedAtUtc`) |
-                | `Dts.Variables["User::Whatever"]` | `ctx.Variables.Get<T>(name)` / `.Set(name, value)`, shared with every other ported Script Task in this package |
-                | `Dts.Connections[...].ConnectionString`, or any other configured value | resolve it from `ctx.Services` (e.g. `IOptions<FileSourceOptions>`) -- add `using Microsoft.Extensions.DependencyInjection;` for `GetRequiredService` |
-                | `Dts.Events.FireError` + `Dts.TaskResult = Failure` | `throw` -- this is this rewrite's OWN documented equivalent of a Script Task `Failure` result, not merely "seemed reasonable": an unhandled exception from `RunAsync` triggers the same rollback + `FailureHandlers` path a `Value=Failure` precedence constraint or `OnError` handler would, and fails the whole run the same way SSIS's own task-failure semantics do. Treat this as settled unless the packet says otherwise. |
-                | `Dts.Events.FireInformation` | an `ILogger` resolved from `ctx.Services` |
-                | `DateTime.Now` / `DateTime.UtcNow` | `DateTime.UtcNow` directly -- there is no per-call "now" on `ctx` (`ctx.Load.StartedAtUtc` is fixed at the whole RUN's start, not this task's own execution moment, and would silently collapse a real elapsed-time computation to ~0). Call out the local-to-UTC timezone change; do not assume it is inconsequential. |
-
-                Note the transaction difference and do not try to work around it: this task's SQL joins the
-                package's single all-or-nothing transaction, whereas SSIS auto-committed per task.
-
-                **If the task's real logic cannot be reproduced against these abstractions**, say so
-                explicitly instead of inventing a substitute. That answer is more useful than a plausible one.
+                {{ScriptTaskDtsMappingRecap}}
 
                 """;
         }
@@ -505,7 +489,7 @@ public static class AiPacketEmitter
         """;
 
     private const string ScriptTaskContract = """
-        A **second `partial` part** of the class `ssisx generate --seams` already emitted for this
+        A **second `partial` part** of the class `ssisx generate` already emitted for this
         task, implementing its one unimplemented seam. Do NOT write the `ILoadTask` implementation,
         the `Name` property, or the `StepResult` -- all of that is generated already. Write only this:
 
@@ -532,30 +516,55 @@ public static class AiPacketEmitter
         Add your own `using` lines: the generated part's usings do not carry over to yours, so
         resolving anything from `ctx.Services` needs `using Microsoft.Extensions.DependencyInjection;`.
 
-        What the original script's `Dts.*` calls map to, all reachable from `ctx`:
+        """ + ScriptTaskDtsMappingRecap;
+
+    /// <summary>
+    /// Independent-review fix plan, packet-corpus-size round: the full `Dts.*` mapping table used
+    /// to be embedded verbatim in every Script Task work packet in a run -- identical bytes
+    /// repeated once per gap. The FULL table (this constant) is now written once, into
+    /// <c>gaps/TESTING-API.md</c> (see <c>GenerateCommand.BuildTestingApiReference</c>); each
+    /// packet embeds only <see cref="ScriptTaskDtsMappingRecap"/>, a condensed one-paragraph
+    /// stand-in plus a pointer. <c>public</c> so <c>Ssis.Extract.Cli</c> can reference it directly.
+    /// </summary>
+    public const string ScriptTaskDtsMappingTable = """
+        What a Script Task's original `Dts.*` calls map to, all reachable from `ctx`:
 
         | SSIS | here |
         |---|---|
         | `Dts.Connections[...].AcquireConnection` for SQL | `ctx.Uow` -- the package's one shared connection/transaction (`ExecuteSqlAsync`) |
         | `Dts.Variables["System::PackageName"]` | `ctx.Load.PackageName` (also `RunId`, `StartedAtUtc`) |
         | `Dts.Variables["User::Whatever"]` | `ctx.Variables.Get<T>(name)` / `.Set(name, value)`, shared with every other ported Script Task in this package |
-        | `Dts.Connections[...].ConnectionString`, or any other configured value | resolve it from `ctx.Services` (e.g. `IOptions<FileSourceOptions>`) |
+        | `Dts.Connections[...].ConnectionString`, or any other configured value | resolve it from `ctx.Services` (e.g. `IOptions<FileSourceOptions>`) -- add `using Microsoft.Extensions.DependencyInjection;` for `GetRequiredService` |
         | `Dts.Events.FireError` + `Dts.TaskResult = Failure` | `throw` -- this is this rewrite's OWN documented equivalent of a Script Task `Failure` result, not merely "seemed reasonable": an unhandled exception from `RunAsync` triggers the same rollback + `FailureHandlers` path a `Value=Failure` precedence constraint or `OnError` handler would, and fails the whole run the same way SSIS's own task-failure semantics do. Treat this as settled unless the packet says otherwise. |
         | `Dts.Events.FireInformation` | an `ILogger` resolved from `ctx.Services` |
         | `DateTime.Now` / `DateTime.UtcNow` | `DateTime.UtcNow` directly -- there is no per-call "now" on `ctx` (`ctx.Load.StartedAtUtc` is fixed at the whole RUN's start, not this task's own execution moment, and would silently collapse a real elapsed-time computation to ~0). Call out the local-to-UTC timezone change; do not assume it is inconsequential. |
 
         Note the transaction difference and do not try to work around it: this task's SQL joins the
         package's single all-or-nothing transaction, whereas SSIS auto-committed per task.
+        """;
+
+    /// <summary>The condensed, per-packet stand-in for <see cref="ScriptTaskDtsMappingTable"/> --
+    /// keeps the three highest-value mappings (SQL, failure, time) inline so a packet read in
+    /// isolation is still actionable, and points at the full table for everything else.</summary>
+    private const string ScriptTaskDtsMappingRecap = """
+        See `gaps/TESTING-API.md` for the full `Dts.*` mapping table (identical for every Script
+        Task in this run). In short: `Dts.Connections[...].AcquireConnection` for SQL -> `ctx.Uow`;
+        `Dts.Variables[...]` -> `ctx.Variables.Get<T>(name)`/`.Set(name, value)`;
+        `Dts.Events.FireError` + `Dts.TaskResult = Failure` -> `throw` (this rewrite's documented
+        equivalent -- it triggers the same rollback + `FailureHandlers` path a real `Failure`
+        constraint/`OnError` handler would); `Dts.Events.FireInformation` -> an `ILogger` from
+        `ctx.Services`; `DateTime.Now`/`DateTime.UtcNow` -> `DateTime.UtcNow` directly (call out the
+        local-to-UTC change; `ctx.Load.StartedAtUtc` is the RUN's start, not this call's moment).
+        This task's SQL joins the package's one shared transaction -- SSIS auto-committed per task.
 
         **If the task's real logic cannot be reproduced against these abstractions**, say so
         explicitly instead of inventing a substitute. That answer is more useful than a plausible one.
-
         """;
 
     private const string ScriptComponentContract = """
         The body of ONE method computing EVERY column this Script Component produces, together, for
         a single row -- not one method per column. It will be spliced into the generated transform as
-        a `partial` method returning the combined record `ssisx generate --seams` already declared, so
+        a `partial` method returning the combined record `ssisx generate` already declared, so
         it must be a pure function of the row:
 
         ```csharp
@@ -594,13 +603,23 @@ public static class AiPacketEmitter
 
     /// <summary>
     /// The ONE pinned reference block for writing a generated test, defined once here and reused
-    /// VERBATIM by <see cref="TestOracleContractFor"/>, <c>Tools/.github/prompts/ssisx-test.prompt.md</c>
-    /// (a later phase), and <c>Tools/COPILOT_TESTING_GUIDE.md</c> -- so all three cannot silently
-    /// drift out of agreement with each other or with what <see cref="TestDoublesEmitter"/> actually
-    /// emits. Covers exactly what a TEST-ORACLE packet's own reader needs and nothing else: this is
-    /// not a general testing tutorial.
+    /// VERBATIM by <c>Tools/.github/prompts/ssisx-test.prompt.md</c> and
+    /// <c>Tools/COPILOT_TESTING_GUIDE.md</c> -- so neither can silently drift out of agreement with
+    /// what <see cref="TestDoublesEmitter"/> actually emits. Covers exactly what a TEST-ORACLE
+    /// packet's own reader needs and nothing else: this is not a general testing tutorial.
+    ///
+    /// <para><b>Independent-review fix plan, packet-corpus-size round:</b> this used to be embedded
+    /// VERBATIM inside every TEST-ORACLE answer (<see cref="TestOracleContractFor"/>) -- identical
+    /// bytes repeated once per Script Task/Component/router/Aggregate/ForEach-loop gap in a run, the
+    /// single largest contributor to cross-packet duplication (measured: ~2.4K chars x 6 occurrences
+    /// = ~14.8K of RBC's 79.7K-char corpus). <c>GenerateCommand</c> now writes this SAME constant
+    /// ONCE per run, unconditionally, to <c>&lt;out&gt;/gaps/TESTING-API.md</c> (same
+    /// written-every-time-regardless pattern as <c>secrets-checklist.md</c>, Phase 5.3) --
+    /// <see cref="TestOracleContractFor"/> embeds only a short recap plus a pointer to that file.
+    /// Promoted from <c>internal</c> to <c>public</c> so <c>Ssis.Extract.Cli</c> can reference it
+    /// directly instead of a second, driftable copy.</para>
     /// </summary>
-    internal const string PinnedTestingApiBlock = """
+    public const string PinnedTestingApiBlock = """
         **Known-good testing API -- do not read `TestDoubles/` to confirm any of this:**
 
         - `using var harness = new PackageHarness();` -- one per test, disposed at the end (a `using`
@@ -615,7 +634,9 @@ public static class AiPacketEmitter
           Its public surface: `BeginCalled`/`CommitCalled`/`RollbackCalled` (bool), `ExecutedSql`
           (`List<string>`), `ExecutedParameterizedSql` (`List<ParameterizedSqlCall>`),
           `ExecutedSqlWithoutTransaction` (`List<string>`), `BulkInserts` (`List<BulkInsertCall>`,
-          each with `DestinationTable`/`ColumnMappings`/`RowsWritten`). Set `ThrowOnGetBindToken`
+          each with `DestinationTable`/`ColumnMappings`/`RowsWritten`, plus `Rows` (the written row values) and
+          `ColumnNames`). `package.SetLoadContextForTests(new LoadContext(...))` lets a test call a
+          step method such as `DFT_X(uow, ct)` directly. Set `ThrowOnGetBindToken`
           (an `Exception?`) before the call to make the very next `GetBindTokenAsync` throw it,
           or `ThrowOnSqlWithoutTransactionContaining` (a `string?` substring match) to make the
           next `ExecuteSqlWithoutTransactionAsync` whose SQL contains it throw instead.
@@ -637,6 +658,30 @@ public static class AiPacketEmitter
         - **Get every method's exact signature from `<Package>/README.md`'s own component table,
           never by reading `<Package>.cs` top to bottom.** It is generated fresh every run
           specifically so an assistant never has to.
+        """;
+
+    /// <summary>The per-packet stand-in for <see cref="PinnedTestingApiBlock"/> -- same facts,
+    /// condensed, pointing at the one full copy this run wrote to <c>gaps/TESTING-API.md</c>
+    /// (identical for every package in the run, so reading it twice is pure waste; see that
+    /// file's own header). Keeps the two highest-value facts inline (the harness constructor
+    /// shape, and that anything needing a real dependency must carry the Integration trait) so a
+    /// packet read in isolation is still actionable without the sibling file.</summary>
+    private const string TestingApiRecap = """
+        **Known-good testing API (full reference: `gaps/TESTING-API.md`, written once per run,
+        identical for every package in it) -- do not read `TestDoubles/` to confirm this:**
+
+        `new PackageHarness()` gives you `.Package()` (a package instance wired to fakes -- no
+        database, file server, or Script Task connections) and `.NewUnitOfWork()` (a standalone
+        `FakeUnitOfWork` for calling one method directly). Pass
+        `new PackageHarness(useSampleDataForFileSources: true)` for a happy-path `RunAsync` test
+        on a CSV/fixed-width-sourced package. Anything needing a real dependency this harness
+        cannot fake for free (a real database, `.xlsx` file, or secondary-connection server)
+        needs `[Trait("Category", "Integration")]` -- `dotnet test --filter Category!=Integration`
+        is the always-green baseline, so this tag is required, not optional, on such a test. See
+        `gaps/TESTING-API.md` for the fake's full member list (fault injection, bulk-insert/SQL
+        capture, file-path helpers) -- and get every method's exact signature from
+        `<Package>/README.md`'s own component table, never by reading `<Package>.cs` top to
+        bottom.
         """;
 
     private static string ResponseFormat(GenerationGap gap) => gap.Kind switch
@@ -709,7 +754,7 @@ public static class AiPacketEmitter
             `<Package>.Tests/Fills/` by `ssisx apply-fills`, alongside the generated starter tests.
 
             """);
-        sb.Append(PinnedTestingApiBlock);
+        sb.Append(TestingApiRecap);
         sb.Append("\n\n");
         sb.Append(ResolveTestOracleShape(package, gap) switch
         {

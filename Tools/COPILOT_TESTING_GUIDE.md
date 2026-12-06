@@ -8,7 +8,7 @@ what you're looking at.
 
 ## The acceptance bar
 
-Right after a fresh `ssisx generate --seams --etl-core Etl.Core --fills fills-library`, with
+Right after a fresh `ssisx generate --etl-core Etl.Core --fills fills-library`, with
 **zero fills applied**, on a machine with **no database reachable**:
 
 ```powershell

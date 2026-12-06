@@ -22,23 +22,23 @@ public class DesignationTransformTests
     {
         var row = new DesignationCsvRow
         {
-            DesignationID = 7,
-            DesignationCode = "Sample",
-            Title = "Sample",
-            JobLevel = 7,
-            Band = "Sample",
+            DesignationID = 74,
+            DesignationCode = "DesignationCode_1",
+            Title = "Title_1",
+            JobLevel = 97,
+            Band = "Band_1",
         };
         var ctx = new RowContext(RowNumber: 1, LoadedAtUtc: new DateTime(2020, 6, 15, 12, 0, 0, DateTimeKind.Utc), SourceName: "DesignationTransform");
 
         var result = new DesignationTransform().Map(row, ctx);
 
-        Assert.Equal(7, result.DesignationID);
-        Assert.Equal("Sample", result.DesignationCode);
-        Assert.Equal("Sample", result.Title);
-        Assert.Equal(7, result.JobLevel);
-        Assert.Equal("Sample", result.Band);
+        Assert.Equal(74, result.DesignationID);
+        Assert.Equal("DesignationCode_1", result.DesignationCode);
+        Assert.Equal("Title_1", result.Title);
+        Assert.Equal(97, result.JobLevel);
+        Assert.Equal("Band_1", result.Band);
         // DesignationKey <- (DT_WSTR,25)(UPPER(DesignationCode) + "-" + (DT_WSTR,10)JobLevel)
-        Assert.Equal("SAMPLE-7", result.DesignationKey);
+        Assert.Equal("DESIGNATIONCODE_1-97", result.DesignationKey);
         // LoadedAtUtc <- GETUTCDATE()
         Assert.Equal(new DateTime(2020, 6, 15, 12, 0, 0, DateTimeKind.Utc), result.LoadedAtUtc);
     }

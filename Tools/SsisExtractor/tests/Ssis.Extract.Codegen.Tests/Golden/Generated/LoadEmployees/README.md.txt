@@ -36,7 +36,7 @@ source/sink method's own row-mapping logic consumes it, not a separate row here.
 | Seq | Component | Type | What it does |
 |---|---|---|---|
 | 1 | FF_SRC_Employees | Microsoft.FlatFileSource | Reads flat file via `CM_EmployeesCsv` |
-| 2 | DER_MergeColumns | Microsoft.DerivedColumn |  |
+| 2 | DER_MergeColumns | Microsoft.DerivedColumn | FullName <- (DT_WSTR,101)(FirstName + " " + LastName); Location <- (DT_WSTR,60)(City + ", " + State); EmployeeKey <- (DT_WSTR,20)(UPPER(SUBSTRING(Department,1,3)) + "-…; LoadedAtUtc <- GETUTCDATE() |
 | 3 | OLEDST_Employee | Microsoft.OLEDBDestination | Writes `[dbo].[Employee]` via `CM_TargetDb` (fast load) |
 
 ## Data flow sources and sinks

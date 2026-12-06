@@ -11,11 +11,11 @@ Two pieces, in the order they were built:
    dependency) — a parser + evaluator for the SSIS expression language, covering exactly the
    operators/functions/casts this PoC's expressions and the ground-truth oracle corpus
    exercise. Not the full SSIS grammar guessed from documentation.
-2. **`ssisx testgen`** — consumes that library to generate an xUnit test file per package,
+2. **`ssisx extract`** — consumes that library to generate an xUnit test file per package,
    with boundary cases derived from facts already in the spec.
 
 ```powershell
-ssisx testgen --input ..\..\SSIS --out out
+ssisx extract --input ..\..\SSIS --out out
 ```
 
 Writes `out/testgen/<Package>.ExpressionTests.cs` (one file per package, one class per Derived
@@ -122,10 +122,10 @@ float arithmetic. The two affected rows (`5.0/2` and `(DT_WSTR,20)(5.0/2)`) are 
 in `OracleCorpusTests.KnownDivergences`, with a test (`KnownDivergences_StillEvaluateWithoutCrashing`)
 pinning that they still produce *some* value rather than crash. **A Transformation rule that
 does float arithmetic before casting to string needs a human-reviewed golden-value test, not a
-generated one** — `ssisx testgen` does not attempt to generate boundary cases for such an
+generated one** — `ssisx extract` does not attempt to generate boundary cases for such an
 expression's exact string output for this reason.
 
-## `ssisx testgen` — what it generates and why
+## `ssisx extract` — what it generates and why
 
 For each Derived Column output column (an expression with a producing component, a target
 type, and resolvable upstream inputs via `LineageBuilder`, plan §5.1):
@@ -159,7 +159,7 @@ type, and resolvable upstream inputs via `LineageBuilder`, plan §5.1):
 
 ## Measured on this PoC
 
-Running `ssisx testgen` against both packages: **5 expressions covered, 3 skipped** (all three
+Running `ssisx extract` against both packages: **5 expressions covered, 3 skipped** (all three
 skips are the `LoadedAtUtc` columns' `GETUTCDATE()` — the exact same three columns the
 non-determinism manifest names, see CLAUDE.md's slice-4 note). 30 generated `[Fact]` methods
 across the two output files, all compiling and passing when built against a real xUnit project
@@ -171,7 +171,7 @@ referencing `Ssis.Runtime.Expressions` — verified end to end, not just eyeball
   `VariableExpression`/`PrecedenceConstraint` kinds (also harvested by `ExpressionHarvester`)
   reference package variables/parameters whose runtime values aren't derivable from the
   extracted spec alone — there's no static input to generate a boundary case from. Not
-  attempted here; still visible via `ssisx report`'s `expressions.csv`.
+  attempted here; still visible via `ssisx extract`'s `expressions.csv`.
 - **Boundary cases are heuristic, not exhaustive.** `ExceedsTargetLength` overloads every
   string-typed input at once rather than isolating which one actually matters; a case that
   doesn't error is dropped rather than proving anything. This finds real divergences (see the

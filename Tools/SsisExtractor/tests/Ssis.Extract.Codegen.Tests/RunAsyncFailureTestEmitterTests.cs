@@ -66,4 +66,47 @@ public class RunAsyncFailureTestEmitterTests
 
         Assert.Contains("RunAsync_Succeeds_AgainstFakesWithNoFaultInjected", file.Content);
     }
+
+    [Fact]
+    public void Emit_AssertsMultipleUnitsOfWork_WhenThePackagesFirstWaveIsConcurrent()
+    {
+        // 8.6: PackageClassEmitter never opens the ambient transaction before a concurrent wave 0
+        // at all, so ThrowOnGetBindToken fires inside each branch's own RunBranchAsync instead --
+        // more than one FakeUnitOfWork gets created, so the single-uow assertions the other shape
+        // uses (Assert.Single(harness.CreatedUnitsOfWork)) no longer apply.
+        var file = RunAsyncFailureTestEmitter.Emit(
+            "MyPackage", "MyPackagePackage", hasFailureHandlers: false, supportsHappyPath: false, usesLookupPreload: false,
+            firstWaveIsConcurrent: true);
+
+        Assert.Contains("harness.ThrowOnGetBindToken = new InvalidOperationException", file.Content);
+        Assert.Contains("var ambient = Assert.Single(uows, u => !u.BeginCalled);", file.Content);
+        Assert.Contains("var branchUows = uows.Where(u => u.BeginCalled).ToList();", file.Content);
+        Assert.Contains("Assert.NotEmpty(branchUows);", file.Content);
+        Assert.DoesNotContain("var uow = Assert.Single(harness.CreatedUnitsOfWork);", file.Content);
+    }
+
+    [Fact]
+    public void Emit_AssertsFailureHandlersRunAgainstTheAmbientUow_WhenThePackagesFirstWaveIsConcurrentAndDeclaresHandlers()
+    {
+        var file = RunAsyncFailureTestEmitter.Emit(
+            "MyPackage", "MyPackagePackage", hasFailureHandlers: true, supportsHappyPath: false, usesLookupPreload: false,
+            firstWaveIsConcurrent: true, includeNotifications: true);
+
+        Assert.Contains("Assert.NotEmpty(ambient.ExecutedSqlWithoutTransaction);", file.Content);
+        Assert.Contains("Assert.NotEmpty(harness.Notifier.Result!.FailureHandlersRun);", file.Content);
+    }
+
+    [Fact]
+    public void Emit_PrefersTheLookupPreloadShape_WhenBothUsesLookupPreloadAndFirstWaveIsConcurrentAreTrue()
+    {
+        // usesLookupPreload always takes priority (see Emit's own doc comment) -- a Lookup
+        // preload's own failure mode (a real, unfakeable connection attempt before BeginAsync is
+        // ever reached) is unrelated to whether the package's first wave happens to be concurrent.
+        var file = RunAsyncFailureTestEmitter.Emit(
+            "MyPackage", "MyPackagePackage", hasFailureHandlers: false, supportsHappyPath: false, usesLookupPreload: true,
+            firstWaveIsConcurrent: true);
+
+        Assert.DoesNotContain("harness.ThrowOnGetBindToken =", file.Content);
+        Assert.Contains("Assert.False(uow.BeginCalled);", file.Content);
+    }
 }

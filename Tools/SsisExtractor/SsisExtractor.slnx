@@ -23,5 +23,6 @@
   <Folder Name="/svk/">
     <Project Path="../SsisValidationKit/src/SvkCore/SvkCore.csproj" />
     <Project Path="../SsisValidationKit/src/SvkCli/SvkCli.csproj" />
+    <Project Path="../SsisValidationKit/tests/SvkCore.Tests/SvkCore.Tests.csproj" />
   </Folder>
 </Solution>

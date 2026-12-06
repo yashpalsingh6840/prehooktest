@@ -30,9 +30,13 @@ public static class SampleDataPlanner
         var sources = new List<SourceTouchPoint>();
         var destinations = new List<DestinationTouchPoint>();
         var lookups = new List<LookupTouchPoint>();
+        var splits = new List<SplitProbe>();
+        var joins = new List<JoinKeyPair>();
+        var hintsBySourceRefId = new Dictionary<string, SourceHints>(StringComparer.Ordinal);
 
         foreach (var ex in allExecutables.Where(e => e.DataFlowTask is not null))
         {
+            DeriveHints(ex.DataFlowTask!.Pipeline, hintsBySourceRefId, splits, joins);
             foreach (var comp in ex.DataFlowTask!.Pipeline.Components)
             {
                 if (comp.FlatFileSource is not null)
@@ -41,17 +45,17 @@ public static class SampleDataPlanner
                         && connectionManagersByName.TryGetValue(cmName, out var cm)
                         ? cm.FlatFileFormat
                         : null;
-                    sources.Add(BuildSource(comp, TouchPointKind.FlatFileSource, null, format));
+                    sources.Add(BuildSource(comp, TouchPointKind.FlatFileSource, null, format) with { Hints = hintsBySourceRefId.GetValueOrDefault(comp.RefId) });
                 }
                 if (comp.ExcelSource is not null)
                 {
                     var hasHeaderRow = ResolveExcelHasHeaderRow(comp.ExcelSource.ConnectionName, connectionManagersByName);
-                    sources.Add(BuildSource(comp, TouchPointKind.ExcelSource, comp.ExcelSource.OpenRowset, excelHasHeaderRow: hasHeaderRow));
+                    sources.Add(BuildSource(comp, TouchPointKind.ExcelSource, comp.ExcelSource.OpenRowset, excelHasHeaderRow: hasHeaderRow) with { Hints = hintsBySourceRefId.GetValueOrDefault(comp.RefId) });
                 }
                 if (comp.OleDbSource is not null)
-                    sources.Add(BuildSource(comp, TouchPointKind.SqlSource, comp.OleDbSource.OpenRowset));
+                    sources.Add(BuildSource(comp, TouchPointKind.SqlSource, comp.OleDbSource.OpenRowset) with { Hints = hintsBySourceRefId.GetValueOrDefault(comp.RefId) });
                 if (comp.AdoNetSource is not null)
-                    sources.Add(BuildSource(comp, TouchPointKind.SqlSource, comp.AdoNetSource.TableOrViewName));
+                    sources.Add(BuildSource(comp, TouchPointKind.SqlSource, comp.AdoNetSource.TableOrViewName) with { Hints = hintsBySourceRefId.GetValueOrDefault(comp.RefId) });
 
                 if (comp.OleDbDestination is not null)
                     destinations.Add(BuildDestination(comp, TouchPointKind.SqlDestination, comp.OleDbDestination.OpenRowset, primaryKeys));
@@ -71,7 +75,118 @@ public static class SampleDataPlanner
             }
         }
 
-        return new PackagePlan { PackageName = package.ObjectName, Sources = sources, Destinations = destinations, Lookups = lookups };
+        return new PackagePlan { PackageName = package.ObjectName, Sources = sources, Destinations = destinations, Lookups = lookups, Splits = splits, Joins = joins };
+    }
+
+    /// <summary>Phase 7.5: looks across one data flow for what its sources' values must satisfy
+    /// -- Data Conversion targets (text must parse), Conditional Split literals (rows must reach
+    /// every output) and Merge Join keys (both sides draw from a shared pool). Fills
+    /// <paramref name="hintsBySourceRefId"/>, <paramref name="splits"/> and
+    /// <paramref name="joins"/> in place.</summary>
+    private static void DeriveHints(PipelineSpec pipeline, Dictionary<string, SourceHints> hintsBySourceRefId, List<SplitProbe> splits, List<JoinKeyPair> joins)
+    {
+        var trace = new PipelineTrace(pipeline);
+        SourceHints HintsFor(PipelineComponentSpec source)
+        {
+            if (!hintsBySourceRefId.TryGetValue(source.RefId, out var hints))
+                hintsBySourceRefId[source.RefId] = hints = new SourceHints();
+            return hints;
+        }
+
+        // Data Conversion: the converted text column must parse as its target type.
+        foreach (var comp in pipeline.Components.Where(c => c.DataConvert is not null))
+        {
+            foreach (var column in comp.DataConvert!.Columns)
+            {
+                if (column.TargetDataType is not { } target || !SampleDataBias.IsParsedTarget(target)) continue;
+                var (sourceColumn, _) = trace.Resolve(column.OutputColumnName);
+                foreach (var source in trace.UpstreamSources(comp, sourceColumn))
+                    if (IsTextColumn(source, sourceColumn)) HintsFor(source).ParseAs[sourceColumn] = target;
+            }
+        }
+
+        // Conditional Split: harvest the literals each case compares against.
+        foreach (var comp in pipeline.Components.Where(c => c.ConditionalSplit is not null))
+        {
+            var payload = comp.ConditionalSplit!;
+            var cases = payload.Cases.Where(c => c.FriendlyExpression is not null)
+                .OrderBy(c => c.EvaluationOrder ?? int.MaxValue)
+                .Select(c => (c.OutputName, c.FriendlyExpression!)).ToList();
+            if (cases.Count == 0) continue;
+
+            var references = new List<SplitReference>();
+            PipelineComponentSpec? sourceForSplit = null;
+            var evaluable = true;
+            var literalsByColumn = new Dictionary<string, (List<string> Strings, List<double> Numbers)>(StringComparer.Ordinal);
+            foreach (var (_, expression) in cases)
+            {
+                var names = new List<string>();
+                var strings = new List<string>();
+                var numbers = new List<double>();
+                try { SampleDataBias.Harvest(Ssis.Runtime.Expressions.SsisExpression.Parse(expression), names, strings, numbers); }
+                catch (Ssis.Runtime.Expressions.SsisExpressionError) { evaluable = false; continue; }
+
+                foreach (var name in names)
+                {
+                    var (sourceColumn, parseAs) = trace.Resolve(name);
+                    var candidates = trace.UpstreamSources(comp, sourceColumn);
+                    if (candidates.Count == 0) { evaluable = false; continue; }
+                    sourceForSplit ??= candidates[0];
+                    if (!ReferenceEquals(sourceForSplit, candidates[0]) && sourceForSplit.RefId != candidates[0].RefId) evaluable = false;
+                    if (references.All(r => r.Alias != name)) references.Add(new SplitReference(name, sourceColumn, parseAs));
+                    if (!literalsByColumn.TryGetValue(sourceColumn, out var lit)) literalsByColumn[sourceColumn] = lit = ([], []);
+                    foreach (var s in strings) if (!lit.Strings.Contains(s)) lit.Strings.Add(s);
+                    foreach (var n in numbers) if (!lit.Numbers.Contains(n)) lit.Numbers.Add(n);
+                }
+            }
+
+            if (sourceForSplit is null) continue;
+            var hints = HintsFor(sourceForSplit);
+            foreach (var (column, (strs, nums)) in literalsByColumn)
+            {
+                foreach (var s in strs)
+                {
+                    hints.AddPreferred(column, s);
+                    hints.AddPreferred(column, "a" + s + "b");
+                }
+                foreach (var n in nums)
+                {
+                    hints.AddPreferred(column, n - 1);
+                    hints.AddPreferred(column, n);
+                    hints.AddPreferred(column, n + 1);
+                }
+            }
+
+            splits.Add(new SplitProbe(comp.Name, sourceForSplit.Name, payload.DefaultOutputName ?? "Default", cases, references, evaluable));
+        }
+
+        // Merge Join: both inputs come through a Sort; the two Sort keys, traced to their
+        // sources, are the join keys.
+        foreach (var comp in pipeline.Components.Where(c => c.MergeJoin is not null))
+        {
+            var sides = new List<(PipelineComponentSpec Source, string Column)>();
+            foreach (var input in comp.Inputs)
+            {
+                if (trace.Feeder(input.RefId) is not { Sort: { } sort } sortComponent) continue;
+                var key = sort.Keys.OrderBy(k => Math.Abs(k.Position)).FirstOrDefault();
+                if (key is null) continue;
+                var (sourceColumn, _) = trace.Resolve(key.ColumnName);
+                if (trace.UpstreamSources(sortComponent, sourceColumn).FirstOrDefault() is { } source)
+                    sides.Add((source, sourceColumn));
+            }
+
+            if (sides.Count == 2 && sides[0].Source.RefId != sides[1].Source.RefId)
+                joins.Add(new JoinKeyPair(comp.Name, sides[0].Source.Name, sides[0].Column, sides[1].Source.Name, sides[1].Column));
+        }
+
+    }
+
+    private static bool IsTextColumn(PipelineComponentSpec source, string column)
+    {
+        var output = source.Outputs.FirstOrDefault(o => o.IsErrorOut != true);
+        var type = output?.Columns.FirstOrDefault(c => c.Name == column)?.DataType
+                   ?? output?.ExternalMetadataColumns.FirstOrDefault(c => c.Name == column)?.DataType;
+        return type is null || type.ToLowerInvariant() is "wstr" or "str";
     }
 
     private static SourceTouchPoint BuildSource(PipelineComponentSpec comp, TouchPointKind kind, string? target, FlatFileFormatSpec? format = null, bool? excelHasHeaderRow = null)

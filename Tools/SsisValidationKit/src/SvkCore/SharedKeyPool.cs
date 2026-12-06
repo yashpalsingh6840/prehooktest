@@ -51,3 +51,35 @@ public sealed class SharedKeyPool
         return result;
     }
 }
+
+/// <summary>
+/// Key pool for a Merge Join's two sides (Phase 7.5): most keys are drawn from a matchable set
+/// both sides share, so rows join, and each side also draws some keys the OTHER side never
+/// carries, so the join type (inner / left outer / full outer) actually changes the result.
+/// Deterministic by row index.
+/// </summary>
+public sealed class JoinKeyPool
+{
+    private readonly List<object> _matchable;
+    private readonly List<object> _leftOnly;
+    private readonly List<object> _rightOnly;
+
+    public JoinKeyPool(int matchableCount, int onlyCount, Func<Random, object> keyFactory, Random rng)
+    {
+        var all = new SharedKeyPool(matchableCount + 2 * onlyCount, 0, keyFactory, rng).ReferenceTableKeys;
+        _matchable = all.Take(matchableCount).ToList();
+        _leftOnly = all.Skip(matchableCount).Take(onlyCount).ToList();
+        _rightOnly = all.Skip(matchableCount + onlyCount).ToList();
+    }
+
+    public object LeftKey(int rowIndex) => Pick(rowIndex, _leftOnly, shift: 0);
+
+    public object RightKey(int rowIndex) => Pick(rowIndex, _rightOnly, shift: 3);
+
+    private object Pick(int rowIndex, List<object> only, int shift)
+    {
+        if (_matchable.Count > 0 && (rowIndex + shift) % 10 < 7) return _matchable[rowIndex % _matchable.Count];
+        if (only.Count > 0) return only[rowIndex % only.Count];
+        return _matchable.Count > 0 ? _matchable[rowIndex % _matchable.Count] : rowIndex;
+    }
+}

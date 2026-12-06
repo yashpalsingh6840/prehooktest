@@ -56,6 +56,11 @@ public sealed class MoreTestRecordSpec
     /// <summary>From the file's own <c>// ssisx-more-test:</c> comment, when present.</summary>
     public string? Author { get; init; }
 
+    /// <summary>Whether every <c>Targets=</c> entry was found in the package README's method table
+    /// (null when no Targets were given or the README was not available). Audit-only: a miss is
+    /// reported as a warning, never a refusal.</summary>
+    public bool? TargetsResolved { get; init; }
+
     public string? Date { get; init; }
 
     /// <summary>The generated class/method this test targets, from the comment's own

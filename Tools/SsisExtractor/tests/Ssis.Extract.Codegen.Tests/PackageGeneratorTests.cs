@@ -314,8 +314,9 @@ public class PackageGeneratorTests
         Assert.DoesNotContain("harness.NewUnitOfWork()", sourceTestFile.Content);
         Assert.DoesNotContain("NewRealUnitOfWorkAsync", sourceTestFile.Content);
 
+        // The data-flow test now calls the production step method (which builds its own source).
         var dataFlowTestFile = Assert.Single(result.SiblingFiles, f => f.RelativePath == "SyntheticCrossDatabaseSource.Tests/DFT_LoadStepDataFlowTests.cs");
-        Assert.Contains("var source = package.OLEDBSource();", dataFlowTestFile.Content);
+        Assert.Contains("await package.DFT_Load(uow, CancellationToken.None);", dataFlowTestFile.Content);
 
         // Only the two unavoidable, non-blocking advisories -- no cross-database gap at all.
         Assert.Equal(2, result.Gaps.Count);
@@ -1401,7 +1402,9 @@ public class PackageGeneratorTests
         Assert.Contains(
             "return new AggregateRowSource<AGG_ByRegionSourceSqlRow, string, SyntheticAggregateTargetAggregateRow>(",
             classFile.Content);
-        Assert.Contains("row => row.Region,", classFile.Content);
+        // The key selector and projection are internal static helpers the starter test calls.
+        Assert.Contains("AGG_ByRegion_GroupKey,", classFile.Content);
+        Assert.Contains("return row.Region;", classFile.Content);
         Assert.Contains("CustomerCount = rows.Count(r => r.CustomerID != null)", classFile.Content);
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 

@@ -199,12 +199,12 @@ so the container ends up with a login that authenticates correctly with zero cre
 overrides, exercising the real SQL-auth path rather than substituting `sa` for it.
 
 **The exact commands that produced the PASS**, both against `docker compose up -d`'s
-container (`localhost,14330`, `sa`/`Gate3-SelfTest-2026!` from `docker-compose.yml`):
+container (`localhost,14330`, `sa` with the password you export as `GATE3_SA_PASSWORD` before `docker compose up` (see `docker-compose.yml`)):
 
 ```powershell
 .\Ssis.Validate.Harness\bin\Debug\net8.0\ssis-validate.exe run `
   --config configs\LoadReferenceData.config.json --corpus-run corpus\LoadReferenceData\25 `
-  --connection "Server=localhost,14330;Database=SsisPoC;User Id=sa;Password=Gate3-SelfTest-2026!;TrustServerCertificate=True;Encrypt=False;" `
+  --connection "Server=localhost,14330;Database=SsisPoC;User Id=sa;Password=$env:GATE3_SA_PASSWORD;TrustServerCertificate=True;Encrypt=False;" `
   --job "D:\PoC\SSIS_Migration\src\LoadReferenceData\bin\Debug\net10.0\LoadReferenceData.exe" `
   --job-arg --ReferenceDataFiles:DepartmentFolder --job-arg <jobInputDir> `
   --job-arg --ReferenceDataFiles:DepartmentFileName --job-arg Departments.csv `
@@ -214,7 +214,7 @@ container (`localhost,14330`, `sa`/`Gate3-SelfTest-2026!` from `docker-compose.y
   --job-arg --TargetDatabase:Database --job-arg SsisPoC `
   --job-arg --TargetDatabase:AuthMode --job-arg SqlServer `
   --job-arg --TargetDatabase:UserId --job-arg sa `
-  --job-arg --TargetDatabase:Password --job-arg "Gate3-SelfTest-2026!" `
+  --job-arg --TargetDatabase:Password --job-arg "$env:GATE3_SA_PASSWORD" `
   --job-arg --TargetDatabase:Encrypt --job-arg false `
   --job-arg --TargetDatabase:TrustServerCertificate --job-arg true `
   --job-input-dir <jobInputDir> --report-dir reports\LoadReferenceData\real-rewrite
@@ -222,7 +222,7 @@ container (`localhost,14330`, `sa`/`Gate3-SelfTest-2026!` from `docker-compose.y
 
 .\Ssis.Validate.Harness\bin\Debug\net8.0\ssis-validate.exe run `
   --config configs\LoadEmployees.config.json --corpus-run corpus\LoadEmployees\26 `
-  --connection "Server=localhost,14330;Database=SsisPoC;User Id=sa;Password=Gate3-SelfTest-2026!;TrustServerCertificate=True;Encrypt=False;" `
+  --connection "Server=localhost,14330;Database=SsisPoC;User Id=sa;Password=$env:GATE3_SA_PASSWORD;TrustServerCertificate=True;Encrypt=False;" `
   --job "D:\PoC\SSIS_Migration\src\LoadEmployees\bin\Debug\net10.0\LoadEmployees.exe" `
   --job-arg --FileSource:SourceFolder --job-arg <jobInputDir> `
   --job-arg --FileSource:SourceFileName --job-arg Employees.csv `

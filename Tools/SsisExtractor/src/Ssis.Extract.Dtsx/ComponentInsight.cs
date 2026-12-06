@@ -95,6 +95,30 @@ public static class ComponentInsight
         if (comp.RowCount is { } rc)
             return $"Writes row count to `{rc.VariableName}`";
 
+        // Phase 7.4 of the independent-review fix plan. Derived Column has no bespoke payload of
+        // its own -- its value-add (Expression/FriendlyExpression) is promoted generically onto
+        // whichever column actually carries it, per PipelineOutputColumnSpec/
+        // PipelineInputColumnSpec's own doc comments. Two shapes, both real and both checked
+        // here: "add a new column" (an output column with FriendlyExpression) and "Replace
+        // <column>" in-place mode (a readWrite INPUT column with FriendlyExpression -- the case
+        // CLAUDE.md's own 2026-09-02 gap audit found every output-column-based mechanism in this
+        // tool was blind to). Keyed on ComponentClassId, since neither shape has its own payload
+        // type to match on the way every other branch above does.
+        if (comp.ComponentClassId is "Microsoft.DerivedColumn")
+        {
+            var added = comp.Outputs
+                .Where(o => o.IsErrorOut != true)
+                .SelectMany(o => o.Columns)
+                .Where(c => !string.IsNullOrEmpty(c.FriendlyExpression))
+                .Select(c => $"{c.Name} <- {Truncate(c.FriendlyExpression, 50)}");
+            var inPlace = comp.Inputs
+                .SelectMany(i => i.Columns)
+                .Where(c => c.UsageType == "readWrite" && !string.IsNullOrEmpty(c.FriendlyExpression))
+                .Select(c => $"{c.CachedName} (in-place) <- {Truncate(c.FriendlyExpression, 50)}");
+            var all = added.Concat(inPlace).ToList();
+            return all.Count == 0 ? "No computed columns (all pass through unchanged)" : string.Join("; ", all);
+        }
+
         if (comp.ScriptComponent is { } sc)
         {
             var detail = $"Script ({sc.Language}): {sc.SourceFiles.Count} source file(s)";

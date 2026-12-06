@@ -40,6 +40,14 @@ public sealed record MulticastTestCandidate(
 /// exactly what <see cref="ComponentTestEmitter.EmitAggregateSourceTest"/> needs to synthesize
 /// rows for the "Aggregate source" starter test, without re-resolving the source a second
 /// time.</summary>
+/// <summary>What the Merge Join mapper/join test needs, captured by GenerateMergeJoinFlow and
+/// emitted later in Generate once the package class's own source-method name is known.</summary>
+public sealed record MergeJoinMapperTestCandidate(
+    string ComponentName, string LeftRowTypeNamespace, string LeftRowTypeName,
+    string RightRowTypeNamespace, string RightRowTypeName, string MapperClassName,
+    MergeJoinEmitter.MergeJoinTestKey LeftKeyTest, MergeJoinEmitter.MergeJoinTestKey RightKeyTest,
+    IReadOnlyList<MergeJoinEmitter.MergeJoinTestColumn> TestColumns, string JoinType);
+
 public sealed record AggregateSourceTestCandidate(
     string ComponentName, string SourceRowTypeNamespace, string SourceRowTypeName,
     string AggregateRowTypeNamespace, string AggregateRowTypeName,
@@ -55,6 +63,26 @@ public sealed record AggregateSourceTestCandidate(
 /// ...))</c> -- a destination component's own free-text SSIS name is never threaded this far, so
 /// entityName is already the join key the SQL sink test uses too).</summary>
 public sealed record FlatFileSinkCandidate(FlatFileFlowSink Sink, string EntityName, PipelineComponentSpec DestinationComponent);
+
+/// <summary>Whether one Data Flow Task's own flow (in <c>PackagePlanner.PackagePlan.Flows</c>)
+/// ended up wired into <c>Program.cs</c> at all. <see cref="Reason"/> is the FIRST blocking gap
+/// whose own <c>Location</c> equals the flow's own task name -- every whole-flow rejection in
+/// <c>PackageGenerator.Generate</c>'s per-flow loop reports its gap that way, so this is a
+/// reliable (not a guessed) match. Null on a wired flow, and also null on an unwired one whose
+/// own rejection happened to report under a different Location (rare -- a column-level gap on an
+/// otherwise-wired flow never counts as "unwired" here at all, by construction: see
+/// <see cref="PackageGenerateResult.FlowDispositions"/>'s own doc comment).</summary>
+public sealed record FlowDisposition(string FlowName, bool Wired, string? Reason);
+
+/// <summary>Phase 7.3 of the independent-review fix plan -- one pipeline component's own outcome,
+/// tallied portfolio-wide by <c>GenerateCommand</c>'s own per-package report. Four buckets, in the
+/// order a reader most wants them: <c>Translated</c> (this tool generated real logic for it --
+/// most components), <c>Passthrough</c> (a recognized "no transform work" component --
+/// <c>TransformEmitter.IsRecognizedPassthroughComponent</c>, e.g. Sort/Merge/RowCount),
+/// <c>Seam</c> (a Script Task/Component -- <see cref="GapKind.ScriptTask"/>/
+/// <see cref="GapKind.ScriptComponentColumn"/>, real source ported by a human, not this tool),
+/// <c>Gapped</c> (a component this tool could not translate at all, and NOT a seam).</summary>
+public sealed record ComponentDisposition(string ComponentName, string ComponentClassId, string Bucket);
 
 public sealed record PackageGenerateResult(
     string PackageName,
@@ -73,6 +101,20 @@ public sealed record PackageGenerateResult(
     /// <c>GenerateCommand.WriteFixedFiles</c>'s own doc comment for the rest of that wiring.
     /// Defaults to empty so every existing caller/test is unaffected.</summary>
     public List<GeneratedFile> SiblingFiles { get; init; } = [];
+
+    /// <summary>Phase 7.3 (L1/L2) of the independent-review fix plan. One entry per
+    /// <c>PackagePlan.Flows</c> item (a Data Flow Task, whatever shape it resolved to --
+    /// single-destination, Conditional Split, Multicast, Lookup, Aggregate, SCD, Merge Join,
+    /// Union, OLE DB Command) saying whether it made it into <c>Program.cs</c>. Computed purely
+    /// from the SAME <c>wired*</c> dictionaries <c>Generate</c>'s own per-flow loop already
+    /// populates -- no new tracking, just reading back what already exists. Defaults to empty so
+    /// every existing caller/test is unaffected.</summary>
+    public List<FlowDisposition> FlowDispositions { get; init; } = [];
+
+    /// <summary>Phase 7.3 (L1/L2). Every pipeline component across the whole package (not just
+    /// wired flows), classified per <see cref="ComponentDisposition"/>'s own doc comment. Defaults
+    /// to empty so every existing caller/test is unaffected.</summary>
+    public List<ComponentDisposition> ComponentDispositions { get; init; } = [];
 }
 
 /// <summary>
@@ -257,10 +299,40 @@ public static partial class PackageGenerator
         // GenerateAggregateFlow itself, once the source and every Count function's own column
         // have already resolved -- see AggregateSourceTestCandidate's own doc comment.
         var aggregateSourceTestCandidates = new List<AggregateSourceTestCandidate>();
-        string? authMode = null;
-        string? userId = null;
-        string? targetServer = null;
-        string? targetDatabase = null;
+        var lookupTransformTestCandidates = new List<ComponentTestEmitter.LookupTransformTestCandidate>();
+        var mergeJoinMapperTestCandidates = new List<MergeJoinMapperTestCandidate>();
+        var ctx = new PackageGenContext
+        {
+            Package = package,
+            Namespace = ns,
+            EmitSeams = emitSeams,
+            Storage = storage,
+            Decisions = decisions,
+            PrimaryKeysByDestination = primaryKeysByDestination,
+            Files = files,
+            Gaps = gaps,
+            TestFiles = testFiles,
+            TestCoverageNotes = testCoverageNotes,
+            Tables = tables,
+            WiredFlows = wiredFlows,
+            WiredSplits = wiredSplits,
+            WiredMulticasts = wiredMulticasts,
+            WiredOleDbCommands = wiredOleDbCommands,
+            WiredScds = wiredScds,
+            FileSourceEntries = fileSourceEntries,
+            SecondaryConnections = secondaryConnections,
+            FunctionsUsed = functionsUsed,
+            ComponentHolders = componentHolders,
+            SqlSinkEntities = sqlSinkEntities,
+            RedirectSinkEntityNames = redirectSinkEntityNames,
+            CsvSampleCandidates = csvSampleCandidates,
+            FlatFileSinkCandidates = flatFileSinkCandidates,
+            OleDbCommandTestCandidates = oleDbCommandTestCandidates,
+            MulticastTestCandidates = multicastTestCandidates,
+            AggregateSourceTestCandidates = aggregateSourceTestCandidates,
+            LookupTransformTestCandidates = lookupTransformTestCandidates,
+            MergeJoinMapperTestCandidates = mergeJoinMapperTestCandidates,
+        };
 
         foreach (var flow in plan.Flows)
         {
@@ -291,360 +363,27 @@ public static partial class PackageGenerator
             // collisions" call.
             if (FindColumnIdentifierCollision(flow.DestinationComponent) is { } collision)
             {
-                gaps.Add(new GenerationGap(flow.TaskName,
+                ctx.Gaps.Add(new GenerationGap(flow.TaskName,
                     $"columns '{collision.RawA}' and '{collision.RawB}' both sanitize to '{collision.Identifier}'; generation refused to avoid mis-wiring (a reference to one could silently resolve to the other's declared property)"));
                 continue;
             }
 
-            // Checked before ConditionalSplit and before any entity-name/source resolution --
-            // SyntheticLookupSplit.dtsx has BOTH a Lookup and a Conditional Split in the same
-            // flow, and the Lookup's own unrecoverable join key makes the whole flow unsafe to
-            // wire regardless of what's downstream, so it must win. LookupCacheEmitter needs
-            // only the Lookup component itself, not entityName/DestinationComponent, so hoisting
-            // this check ahead of everything else changes nothing about its own behavior.
-            if (flow.Lookup is { } lookup)
+            // Independent-review fix plan item 8.7: this used to be a long sequence of
+            // `if (flow.X is {...}) { ...; continue; }` branches, each inlined directly in this
+            // loop. Now a flow-shape DISPATCH TABLE -- an ordered list of (predicate, handler)
+            // pairs, evaluated in the SAME order the old if/else-if chain checked them in (Lookup
+            // first -- see HandleLookupFlow's own doc comment for why it must win over
+            // ConditionalSplit; the two Aggregate "combo" fatal gaps are folded into
+            // HandleAggregateFlow itself, exactly where they were already written, since each
+            // one's own condition already starts with `flow.Aggregate is not null`, so they were
+            // always no-ops whenever Aggregate was null -- unchanged by moving them into a method
+            // only ever called when the dispatch predicate already confirmed that). The default
+            // (plain SQL/Flat-File-destination) handler is the catch-all last entry.
+            foreach (var (matches, handle) in FlowShapeHandlers)
             {
-                var cacheClassName = SanitizeIdentifier(lookup.Name) + "Cache";
-                Merge(files, gaps, LookupCacheEmitter.Emit($"{ns}.Mapping", cacheClassName, lookup));
-
-                // The join key IS persisted after all -- on the Lookup's own input column, as a
-                // JoinToReferenceColumn custom property (see TryDeriveLookupJoinKey). A confirmed
-                // decision is only the FALLBACK, for a Lookup that genuinely lacks it.
-                var lookupGapId = GapIdentity.ComputeId(package.ObjectName, GapKind.LookupJoinKey, flow.TaskName);
-                var joinKey = TryDeriveLookupJoinKey(lookup)
-                              ?? decisions.ResolveLookupJoinKey(lookupGapId, currentEvidenceSha256: null);
-                if (joinKey is { } resolvedJoinKey)
-                {
-                    var lookupFlow = GenerateLookupFlow(
-                        package, ns, flow, lookup, cacheClassName, resolvedJoinKey, fileSourceEntries, files, tables,
-                        functionsUsed, primaryKeysByDestination, gaps,
-                        ref authMode, ref userId, ref targetServer, ref targetDatabase, emitSeams,
-                        aggregateSourceTestCandidates, csvSampleCandidates, componentHolders, secondaryConnections);
-                    if (lookupFlow is not null)
-                    {
-                        wiredFlows[flow] = lookupFlow;
-                        continue;
-                    }
-                    // Fell through: GenerateLookupFlow recorded exactly which part of the shape it
-                    // could not handle. Deliberately does NOT re-report the generic
-                    // "no join key" gap below -- the key WAS supplied; something else is missing.
-                    continue;
-                }
-
-                gaps.Add(new GenerationGap(flow.TaskName,
-                    $"Lookup '{lookup.Name}' declares no join key: none of its input columns carries a JoinToReferenceColumn property, which is where SSIS records it (an SSDT-authored Lookup always has one -- a Lookup built through the object model without mapping its input columns does not). This tool will not guess a join key: a wrong one compiles, runs, and silently produces wrong joined data on every row. A reference-table cache scaffold was generated at Mapping/{cacheClassName}.cs, but this flow's transform/Program.cs wiring were NOT. To close it: answer this flow's own work packet under gaps/ and record the confirmed key in fills/{package.ObjectName}.decisions.json -- the whole flow is then generated deterministically, with no hand-written code at all.",
-                    // Tier 1: the ONE thing missing here is a datum (which reference column the
-                    // input joins against), not code -- LookupCacheEmitter already emits a cache with
-                    // a generic LoadAsync<TKey> designed to defer exactly this. Once the key is
-                    // confirmed, the deterministic emitter can generate the whole flow itself.
-                    Kind: GapKind.LookupJoinKey,
-                    EvidenceRefId: lookup.RefId));
-                continue;
-            }
-
-            // Checked right after Lookup, before ConditionalSplit/MergeJoin/etc. -- built
-            // speculatively 2026-08-30 (see AggregatePlan's own doc comment). An Aggregate's own
-            // output is a structurally different row shape from the flow's raw source (fewer
-            // rows, new column set), so it must be resolved on its own dedicated path rather
-            // than the ordinary single-destination flow below.
-            //
-            // A real, previously-SILENT correctness bug, found 2026-09-06 by an independent
-            // review, not by this project's own test suite: flow.Multicast and flow.Aggregate are
-            // resolved entirely independently by PackagePlanner (unlike ConditionalSplit/Multicast,
-            // which ARE mutually exclusive there), so a plain Multicast feeding one live branch
-            // straight to a destination and a SECOND live branch into an Aggregate -- with no
-            // Lookup at all, the only shape this generator's own GenerateLookupThenAggregateFlow
-            // was ever built to handle -- used to fall straight into GenerateAggregateFlow here,
-            // which never reads flow.Multicast at all. Every OTHER branch is silently dropped (no
-            // file, no gap), flow.DestinationComponent resolves to whichever branch's destination
-            // PackagePlanner happened to pick FIRST (not necessarily the Aggregate's own real
-            // target), and the Aggregate's own row shape gets wired against THAT destination's
-            // unrelated schema -- reported as a fully-generatable package (0 blocking gaps) while
-            // the generated project fails to even COMPILE (a real CS1061, confirmed against a
-            // disposable fixture built to reproduce this exact shape). Gapped explicitly instead,
-            // the same "don't guess, name it" response every other unsupported flow composition in
-            // this file already gets -- this shape is unevidenced anywhere in the tracked portfolio
-            // (the one real Aggregate-behind-a-Multicast case always goes through a Lookup with
-            // exactly one live branch, which GenerateLookupThenAggregateFlow already handles
-            // correctly), so this generator makes no attempt to support it, only to stop silently
-            // mis-generating it.
-            if (flow.Aggregate is not null && flow.Multicast is not null)
-            {
-                gaps.Add(new GenerationGap(flow.TaskName,
-                    $"Aggregate '{flow.Aggregate.Component.Name}' and Multicast '{flow.Multicast.Component.Name}' both appear in the same Data Flow Task with no Lookup involved -- an Aggregate downstream of a Multicast is only supported when reached through a Lookup's own live branch (see GenerateLookupThenAggregateFlow); a plain Multicast+Aggregate composition with no Lookup is not evidenced anywhere and not supported yet. Every other Multicast branch would otherwise be silently dropped."));
-                continue;
-            }
-
-            // Same bug CLASS as the Multicast+Aggregate check immediately above, closed
-            // proactively rather than discovered by a real crash -- Phase 4 of the
-            // unsupported-component-types plan. flow.PctSampling and flow.Aggregate are resolved
-            // entirely independently by PackagePlanner (PctSampling is only mutually exclusive
-            // with ConditionalSplit/Multicast there, not with Aggregate), so an Aggregate
-            // downstream of one of Percentage Sampling's two branches would otherwise fall
-            // straight into GenerateAggregateFlow below, which never reads flow.PctSampling at
-            // all -- the OTHER branch would be silently dropped (no file, no gap) and the
-            // Aggregate's own row shape would be wired against whichever destination
-            // PackagePlanner happened to resolve first. Unevidenced anywhere in the tracked
-            // portfolio, so gapped explicitly rather than guessed at.
-            if (flow.Aggregate is not null && flow.PctSampling is not null)
-            {
-                gaps.Add(new GenerationGap(flow.TaskName,
-                    $"Aggregate '{flow.Aggregate.Component.Name}' and Percentage Sampling '{flow.PctSampling.Component.Name}' both appear in the same Data Flow Task -- an Aggregate downstream of one of Percentage Sampling's two branches is not evidenced anywhere and not supported yet. The other branch would otherwise be silently dropped."));
-                continue;
-            }
-
-            if (flow.Aggregate is { } aggregate)
-            {
-                var aggregateFlow = GenerateAggregateFlow(
-                    package, ns, flow, aggregate, fileSourceEntries, files, tables, functionsUsed,
-                    primaryKeysByDestination, gaps, ref authMode, ref userId, ref targetServer, ref targetDatabase, emitSeams,
-                    aggregateSourceTestCandidates);
-                if (aggregateFlow is not null) wiredFlows[flow] = aggregateFlow;
-                continue;
-            }
-
-            if (flow.ConditionalSplit is { } split)
-            {
-                var splitStep = GenerateConditionalSplitFlow(
-                    package, ns, flow, split, fileSourceEntries, files, testFiles, testCoverageNotes, tables, functionsUsed,
-                    primaryKeysByDestination, gaps, ref authMode, ref userId, ref targetServer, ref targetDatabase, emitSeams,
-                    csvSampleCandidates, componentHolders, storage);
-                if (splitStep is not null) wiredSplits[flow] = splitStep;
-                continue;
-            }
-
-            if (flow.MergeJoin is { } mergeJoin)
-            {
-                var mergeJoinFlow = GenerateMergeJoinFlow(
-                    package, ns, flow, mergeJoin, fileSourceEntries, files, testFiles, testCoverageNotes, tables, functionsUsed,
-                    primaryKeysByDestination, gaps, ref authMode, ref userId, ref targetServer, ref targetDatabase, emitSeams,
-                    csvSampleCandidates);
-                if (mergeJoinFlow is not null) wiredFlows[flow] = mergeJoinFlow;
-                continue;
-            }
-
-            // A genuinely multi-independent-source Microsoft.Merge/UnionAll -- gap-audit
-            // Phase 3.6 (2026-09-02). PlanUnion already guarantees flow.Union is the ONLY
-            // populated field alongside DestinationComponent, mirroring MergeJoin's own
-            // convention.
-            if (flow.Union is { } union)
-            {
-                var unionFlow = GenerateUnionFlow(
-                    package, ns, flow, union, fileSourceEntries, files, tables, functionsUsed,
-                    primaryKeysByDestination, gaps, ref authMode, ref userId, ref targetServer, ref targetDatabase, emitSeams, storage);
-                if (unionFlow is not null) wiredFlows[flow] = unionFlow;
-                continue;
-            }
-
-            if (flow.Multicast is { } multicast)
-            {
-                var multicastStep = GenerateMulticastFlow(
-                    package, ns, flow, multicast, fileSourceEntries, files, testFiles, testCoverageNotes, tables, functionsUsed,
-                    primaryKeysByDestination, gaps, ref authMode, ref userId, ref targetServer, ref targetDatabase, emitSeams,
-                    multicastTestCandidates, csvSampleCandidates, componentHolders, storage);
-                if (multicastStep is not null) wiredMulticasts[flow] = multicastStep;
-                continue;
-            }
-
-            // Phase 7 of the unsupported-component-types plan -- a fourth routing mechanism
-            // alongside Conditional Split/Multicast/Percentage Sampling, but the only one whose
-            // branches can run a per-row SQL command instead of (or as well as) inserting, so it
-            // gets its own dictionary and its own emission case rather than reusing one of theirs.
-            if (flow.Scd is { } scdPlan)
-            {
-                var scdStep = GenerateScdFlow(
-                    package, ns, flow, scdPlan, fileSourceEntries, files, testFiles, testCoverageNotes, tables, functionsUsed,
-                    primaryKeysByDestination, gaps, ref authMode, ref userId, ref targetServer, ref targetDatabase, emitSeams,
-                    csvSampleCandidates, componentHolders, secondaryConnections);
-                if (scdStep is not null) wiredScds[flow] = scdStep;
-                continue;
-            }
-
-            // Phase 4 of the unsupported-component-types plan. Structurally a routing DECISION
-            // between two mutually exclusive branches (like Conditional Split), not an
-            // unconditional fan-out (like Multicast) -- so this returns the SAME
-            // ProgramConditionalSplitStep shape GenerateConditionalSplitFlow produces, and is
-            // wired into the identical wiredSplits dictionary, needing no new dictionary or
-            // downstream emission case at all.
-            if (flow.PctSampling is { } pctSampling)
-            {
-                var pctSamplingStep = GeneratePctSamplingFlow(
-                    package, ns, flow, pctSampling, fileSourceEntries, files, testFiles, testCoverageNotes, tables, functionsUsed,
-                    primaryKeysByDestination, gaps, ref authMode, ref userId, ref targetServer, ref targetDatabase, emitSeams,
-                    csvSampleCandidates, componentHolders);
-                if (pctSamplingStep is not null) wiredSplits[flow] = pctSamplingStep;
-                continue;
-            }
-
-            // No destination table/entity/EF at all -- the command itself is the flow's sink, so
-            // this bypasses every SQL-destination-shaped step below entirely (fast-load gate,
-            // EntityEmitter, DbContextEmitter.TableSpec, TransformEmitter) the same way the
-            // Lookup path bypasses them.
-            if (flow.OleDbCommand is { } oleDbCommandPlan)
-            {
-                var oleDbCommandStep = GenerateOleDbCommandFlow(
-                    package, ns, flow, oleDbCommandPlan, fileSourceEntries, files, gaps,
-                    ref authMode, ref userId, ref targetServer, ref targetDatabase, emitSeams,
-                    oleDbCommandTestCandidates, csvSampleCandidates);
-                if (oleDbCommandStep is not null) wiredOleDbCommands[flow] = oleDbCommandStep;
-                continue;
-            }
-
-            // A Flat File Destination has no OpenRowset/table at all, so it gets a DIFFERENT
-            // entity-name source (the task's own name, always present) and skips every
-            // SQL-shaped gate/step below (fast-load, EF Core table, the "no Derived Column"
-            // direct-copy restriction) that assumes a destination TABLE exists.
-            var isFlatFileDestination = flow.DestinationComponent.ComponentClassId == "Microsoft.FlatFileDestination";
-
-            var entityName = isFlatFileDestination
-                ? SanitizeIdentifier(flow.TaskName)
-                : TryResolveEntityName(flow.TaskName, flow.DestinationComponent, gaps);
-            if (entityName is null) continue;
-
-            // Milestone 1 covers fast-load destinations only (plan §0.3's own resolution --
-            // AccessMode itself is never decoded, this is the minimal check that decision
-            // settled on). Anything else needs row-by-row insert generation this tool doesn't
-            // have yet. A Flat File Destination has no fast-load concept at all -- it's always
-            // "supported" in that sense, so this gate simply doesn't apply to it.
-            if (!isFlatFileDestination && !DestinationInfo.IsFastLoadConfigured(flow.DestinationComponent))
-            {
-                gaps.Add(new GenerationGap(flow.TaskName, $"destination '{flow.DestinationComponent.Name}' is not configured for fast load -- row-by-row insert generation is not supported yet"));
-                continue;
-            }
-
-            var nullableColumnNames = ResolveNullableColumnNames(flow);
-
-            var sourceResult = ResolveFlowSource(package, ns, entityName, flow, flow.DestinationComponent, fileSourceEntries, files, gaps, nullableColumnNames, csvSampleCandidates, secondaryConnections);
-            if (sourceResult is null) continue; // ResolveFlowSource already added the reason
-            var (rowTypeName, programSource) = sourceResult.Value;
-
-            var transformClassName = entityName + "Transform";
-            Merge(files, gaps, EntityEmitter.Emit($"{ns}.Model", entityName, flow.DestinationComponent, nullableColumnNames));
-
-            // A direct-copy pipeline (no Derived Column/Data Conversion at all) was, until
-            // 2026-08-28, ungenerated for an OLE DB/ADO NET destination -- flagged as "a separate,
-            // still-unproven generator path for a SQL destination" purely because nothing had
-            // ever built+run one. Flat File Destination got this exemption earlier (its own two
-            // real evidenced instances, RBC_Demo_ETL's own DFT_ExportDelimited/DFT_ExportFixedWidth,
-            // are BOTH pure column-copy exports), and TransformEmitter.Emit already handles an
-            // empty DerivedColumns/DataConversions list correctly for ANY destination shape --
-            // every column just becomes a plain `row.ColumnName` passthrough assignment, nothing
-            // SQL-specific about it. RBC_Demo_ETL's own DFT_ExcelImport (Excel Source straight to
-            // an OLE DB Destination, no Derived Column) is now what proves it for a SQL
-            // destination too: generated, built against a copy of Etl.Core (0 warnings/0 errors),
-            // and actually run against .\SQLFORPOC_2022, landing all 9 real rows from
-            // DripEligibility.xlsx unchanged -- see Tools/SsisExtractor/CLAUDE.md's own "Excel
-            // Source" section. So this gate is gone entirely now, not just widened.
-
-            FlowSinkSpec sink;
-            if (isFlatFileDestination)
-            {
-                var flatFileSink = ResolveFlatFileSink(package, flow.TaskName, flow.DestinationComponent, entityName, fileSourceEntries, gaps, storage);
-                if (flatFileSink is null) continue; // ResolveFlatFileSink already added the reason
-                sink = flatFileSink;
-                flatFileSinkCandidates.Add(new FlatFileSinkCandidate(flatFileSink, entityName, flow.DestinationComponent));
-            }
-            else
-            {
-                primaryKeysByDestination.TryGetValue(flow.DestinationComponent.RefId, out var primaryKey);
-                tables.Add(new DbContextEmitter.TableSpec(entityName, flow.DestinationComponent, primaryKey));
-                sqlSinkEntities.TryAdd(entityName, flow.DestinationComponent);
-
-                if (flow.ErrorRedirect is { } errorRedirect)
-                {
-                    var redirectSink = ResolveErrorRedirectSink(ns, entityName, flow.DestinationComponent, errorRedirect,
-                        files, tables, primaryKeysByDestination, flow.TaskName, gaps);
-                    if (redirectSink is null) continue; // ResolveErrorRedirectSink already added the reason
-                    sink = redirectSink;
-                    redirectSinkEntityNames.Add(entityName);
-                }
-                else
-                {
-                    sink = new SqlFlowSink(flow.DestinationComponent.Name);
-                }
-            }
-
-            var transformResult = TransformEmitter.Emit(new TransformRequest(
-                EmitSeams: emitSeams,
-                MappingNamespace: $"{ns}.Mapping",
-                TransformClassName: transformClassName,
-                RowTypeNamespace: programSource is CsvFlowSource or FixedWidthFlowSource ? $"{ns}.Csv" : programSource is ExcelFlowSource ? $"{ns}.Excel" : programSource is XmlFlowSource ? $"{ns}.Xml" : $"{ns}.Sql",
-                RowTypeName: rowTypeName,
-                EntityNamespace: $"{ns}.Model",
-                EntityName: entityName,
-                SsisFnNamespace: $"{ns}.Ssis",
-                Pipeline: flow.Pipeline,
-                DerivedColumns: flow.DerivedColumn is null ? [] : [flow.DerivedColumn],
-                DataConversions: flow.DataConversion is null ? [] : [flow.DataConversion],
-                CopyMaps: flow.CopyMap is null ? [] : [flow.CopyMap],
-                DestinationComponent: flow.DestinationComponent,
-                NullableColumnNames: nullableColumnNames,
-                Holders: componentHolders));
-            Merge(files, gaps, transformResult.Result);
-            foreach (var fn in transformResult.SsisFunctionsUsed) functionsUsed.Add(fn);
-
-            if (transformResult.Result.Files.Count == 0)
-            {
-                // TransformEmitter itself already recorded why (e.g. every column untranslatable) --
-                // don't also wire a Program.cs flow around a transform class that doesn't exist.
-                continue;
-            }
-
-            // A starter unit test for the transform that just got wired -- see
-            // TransformTestEmitter's own doc comment for exactly what's covered. Now includes a
-            // Data-Conversion-produced destination column referenced DIRECTLY (TransformTestEmitter
-            // itself detects and gaps the harder case -- a Derived Column expression that
-            // CROSS-REFERENCES a Data-Conversion column -- rather than misgenerating a row
-            // initializer for a property that doesn't exist). Now ALSO called for a Flat File
-            // Destination flow (Phase 2 of the generated-tests plan) -- TransformTestEmitter's own
-            // row/column resolution goes through PipelineResolver.ResolveDestinationInput, which
-            // already supports Microsoft.FlatFileDestination the same way (the destination's own
-            // input columns, not its physical write format), so no emitter change was needed to
-            // widen this call site; only the gate here.
-            {
-                var testResult = TransformTestEmitter.Emit(new TransformTestRequest(
-                    TestNamespace: $"{package.ObjectName}.Tests",
-                    TransformClassName: transformClassName,
-                    MappingNamespace: $"{ns}.Mapping",
-                    RowTypeNamespace: programSource is CsvFlowSource or FixedWidthFlowSource ? $"{ns}.Csv" : programSource is ExcelFlowSource ? $"{ns}.Excel" : programSource is XmlFlowSource ? $"{ns}.Xml" : $"{ns}.Sql",
-                    RowTypeName: rowTypeName,
-                    EntityNamespace: $"{ns}.Model",
-                    EntityName: entityName,
-                    Pipeline: flow.Pipeline,
-                    DerivedColumns: flow.DerivedColumn is null ? [] : [flow.DerivedColumn],
-                    DataConversions: flow.DataConversion is null ? [] : [flow.DataConversion],
-                    CopyMaps: flow.CopyMap is null ? [] : [flow.CopyMap],
-                    DestinationComponent: flow.DestinationComponent));
-                gaps.AddRange(testResult.Gaps);
-                foreach (var testFile in testResult.Files)
-                {
-                    var testFileFinal = testFile with { RelativePath = $"{package.ObjectName}.Tests/{testFile.RelativePath}" };
-                    testFiles.Add(testFileFinal);
-                    NoteTest(testCoverageNotes, testFileFinal, "Transform",
-                        "asserts each output column for one representative row; does not exercise NULL/boundary inputs beyond the chosen representative value.");
-                }
-            }
-
-            var rowCountVariableNames = flow.RowCounts is { Count: > 0 }
-                ? flow.RowCounts.Select(rc => rc.VariableName).ToList()
-                : null;
-            var sortKey = flow.SortKey is { } sk ? new ProgramSortKeySpec(sk.KeyColumnName, sk.KeyClrType.ClrTypeName) : null;
-
-            ProgramFlatFileErrorOutputRoute? errorOutputRoute = null;
-            if (flow.FlatFileErrorOutput is { } flatFileErrorOutput)
-            {
-                errorOutputRoute = ResolveFlatFileErrorOutputRoute(
-                    ns, flow.Pipeline, flatFileErrorOutput, entityName, files, tables,
-                    primaryKeysByDestination, functionsUsed, gaps, emitSeams, componentHolders);
-                if (errorOutputRoute is null) continue; // already gapped
-            }
-
-            wiredFlows[flow] = new ProgramFlowSpec(flow.TaskName, programSource, rowTypeName, entityName, transformClassName, sink,
-                RowCountVariableNames: rowCountVariableNames, SortKey: sortKey, ErrorOutputRoute: errorOutputRoute);
-
-            if (!isFlatFileDestination && authMode is null && ResolveDatabaseAuth(package, flow.DestinationComponent) is { } auth)
-            {
-                (authMode, userId, targetServer, targetDatabase) = auth;
+                if (!matches(flow)) continue;
+                handle(ctx, flow);
+                break;
             }
         }
 
@@ -655,7 +394,7 @@ public static partial class PackageGenerator
         {
             var programLoop = GenerateForEachDataFlowLoop(
                 package, ns, dataFlowLoopStep.Loop, files, tables, functionsUsed,
-                primaryKeysByDestination, fileSourceEntries, gaps, ref authMode, ref userId, ref targetServer, ref targetDatabase, emitSeams,
+                primaryKeysByDestination, fileSourceEntries, gaps, ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, emitSeams,
                 componentHolders);
             if (programLoop is not null) wiredDataFlowLoops[dataFlowLoopStep.Loop] = programLoop;
         }
@@ -666,7 +405,7 @@ public static partial class PackageGenerator
         {
             var programForLoop = GenerateForLoop(
                 package, ns, forLoopStep.Loop, files, tables, functionsUsed,
-                primaryKeysByDestination, gaps, ref authMode, ref userId, ref targetServer, ref targetDatabase, emitSeams,
+                primaryKeysByDestination, gaps, ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, emitSeams,
                 componentHolders);
             if (programForLoop is not null) wiredForLoops[forLoopStep.Loop] = programForLoop;
         }
@@ -729,7 +468,7 @@ public static partial class PackageGenerator
                     programSteps.Add(programScd);
                     break;
                 case SqlStep sqlStep:
-                    programSteps.Add(ResolveSqlStep(package, sqlStep, targetServer, targetDatabase, secondaryConnections, files, testFiles, testCoverageNotes, ns, $"{ns}.Mapping", gaps, ReserveStatementIdentifier, willWire));
+                    programSteps.Add(ResolveSqlStep(package, sqlStep, ctx.TargetServer, ctx.TargetDatabase, secondaryConnections, files, testFiles, testCoverageNotes, ns, $"{ns}.Mapping", gaps, ReserveStatementIdentifier, willWire));
                     break;
                 case ExpressionStep expressionStep:
                     // Fully-qualified rather than relying on a "using {ns}.Ssis;" in the
@@ -843,7 +582,7 @@ public static partial class PackageGenerator
                 UseS3Storage = storage == StorageMode.S3,
             };
             Merge(files, gaps, ProgramEmitter.Emit(programRequest));
-            Merge(files, gaps, PackageClassEmitter.Emit(programRequest, out methodInventory, out var supportsFakeHappyPath, out var usesLookupPreload));
+            Merge(files, gaps, PackageClassEmitter.Emit(programRequest, out methodInventory, out var supportsFakeHappyPath, out var usesLookupPreload, out var firstWaveIsConcurrent));
 
             // Foundation phase of the generated-tests plan (Docs/Generated-Tests-Plan.md):
             // FakeUnitOfWork/RecordingNotifier/PackageHarness, emitted per package (the same
@@ -998,9 +737,16 @@ public static partial class PackageGenerator
                     $"'{xmlFlow.FileSourceKey}' (row element '{xmlFlow.RowElementName}') has no Tier-A synthetic sample at all -- this tool has no .xml writer. A real XML file matching the declared schema under `TestData/{realFileName}` is the only way its own Integration-tagged read test can run (see the LOCAL-DATA work packet).",
                     IsBlocking: false, Kind: GapKind.LocalFileSourceData, EvidenceRefId: null));
             }
-            foreach (var f in TestDoublesEmitter.Emit(ns, className, dbContextTypeName, testDataFileEntries, sinkFileKeys, distinctFileSystemTaskKeys, forEachLoopKeys, secondaryConnections.Keys.ToList(), sampleDataFallbackEntries, storage).Files)
+            // Phase 6.9: every SQL/Excel source PackageClassEmitter gave its own {Method}FakeOverride
+            // seam to (ComponentMethodEntry.FakeOverrideNamespaceSuffix is only ever set for those) --
+            // fully qualified so RunAsyncFailureTestEmitter needs no extra `using` for the row type.
+            var fakeOverrideEntries = methodInventory
+                .Where(m => m.Kind == "Source" && m.FakeOverrideNamespaceSuffix is not null && m.RowTypeName is not null)
+                .Select(m => (m.MethodName, FullyQualifiedRowTypeName: $"{ns}.{m.FakeOverrideNamespaceSuffix}.{m.RowTypeName}"))
+                .ToList();
+            foreach (var f in TestDoublesEmitter.Emit(ns, className, dbContextTypeName, testDataFileEntries, sinkFileKeys, distinctFileSystemTaskKeys, forEachLoopKeys, secondaryConnections.Keys.ToList(), sampleDataFallbackEntries, storage, fakeOverrideEntries.Count > 0).Files)
                 testFiles.Add(f with { RelativePath = $"{package.ObjectName}.Tests/{f.RelativePath}" });
-            var runAsyncTest = RunAsyncFailureTestEmitter.Emit(ns, className, plan.FailureHandlers.Count > 0, supportsFakeHappyPath, usesLookupPreload, includeNotifications);
+            var runAsyncTest = RunAsyncFailureTestEmitter.Emit(ns, className, plan.FailureHandlers.Count > 0, supportsFakeHappyPath, usesLookupPreload, firstWaveIsConcurrent, includeNotifications, fakeOverrideEntries);
             var runAsyncTestFinal = runAsyncTest with { RelativePath = $"{package.ObjectName}.Tests/{runAsyncTest.RelativePath}" };
             testFiles.Add(runAsyncTestFinal);
             NoteTest(testCoverageNotes, runAsyncTestFinal, "RunAsync",
@@ -1050,7 +796,8 @@ public static partial class PackageGenerator
                 var rowTerminator = candidate.Sink.Columns.Count > 0 ? candidate.Sink.Columns[^1].Delimiter : "";
                 var sinkTest = ComponentTestEmitter.EmitFlatFileSinkTest(
                     $"{package.ObjectName}.Tests", ns, $"{ns}.Model", sinkEntry.EntityName, sinkEntry.MethodName,
-                    candidate.Sink.FileSourceKey, candidate.Sink.HeaderLine is not null, rowTerminator, candidate.DestinationComponent);
+                    candidate.Sink.FileSourceKey, candidate.Sink.HeaderLine is not null, rowTerminator, candidate.DestinationComponent,
+                    candidate.Sink.Columns, candidate.Sink.HeaderLine);
                 foreach (var f in sinkTest.Files)
                 {
                     var sinkTestFinal = f with { RelativePath = $"{package.ObjectName}.Tests/{f.RelativePath}" };
@@ -1092,7 +839,10 @@ public static partial class PackageGenerator
                     // always calls the source method with no uow argument.
                     var fileSourceTest = ComponentTestEmitter.EmitFileSourceTest(
                         $"{package.ObjectName}.Tests", ns, $"{ns}.Csv", rowTypeName,
-                        sourceEntry.MethodName, sourceNeedsUow: false, source.ComponentName, storage);
+                        sourceEntry.MethodName, sourceNeedsUow: false, source.ComponentName,
+                        (source switch { CsvFlowSource cs => cs.FileSourceKey, FixedWidthFlowSource fw => fw.FileSourceKey, _ => null }) is { } sampleKey
+                            && sampleDataByKey.TryGetValue(sampleKey, out var sampleForSource) ? sampleForSource.Columns : null,
+                        storage: storage);
                     var fileSourceTestFinal = fileSourceTest with { RelativePath = $"{package.ObjectName}.Tests/{fileSourceTest.RelativePath}" };
                     testFiles.Add(fileSourceTestFinal);
                     NoteTest(testCoverageNotes, fileSourceTestFinal, "Source-File",
@@ -1127,7 +877,7 @@ public static partial class PackageGenerator
                     // a fourth, near-identical emitter method.
                     var xmlSourceTest = ComponentTestEmitter.EmitFileSourceTest(
                         $"{package.ObjectName}.Tests", ns, $"{ns}.Xml", rowTypeName,
-                        sourceEntry.MethodName, sourceNeedsUow: false, source.ComponentName, storage);
+                        sourceEntry.MethodName, sourceNeedsUow: false, source.ComponentName, storage: storage);
                     var xmlSourceTestFinal = xmlSourceTest with { RelativePath = $"{package.ObjectName}.Tests/{xmlSourceTest.RelativePath}" };
                     testFiles.Add(xmlSourceTestFinal);
                     NoteTest(testCoverageNotes, xmlSourceTestFinal, "Source-Xml",
@@ -1222,12 +972,37 @@ public static partial class PackageGenerator
             // Aggregate source (Phase 2 of the generated-tests plan): one starter test per resolved
             // Aggregate flow, using aggregateSourceTestCandidates (populated by
             // GenerateAggregateFlow itself, above).
+            foreach (var mjCandidate in mergeJoinMapperTestCandidates)
+            {
+                var joinHelper = methodInventory.FirstOrDefault(m => m.Kind == "Source" && m.SsisName == mjCandidate.ComponentName)?.MethodName;
+                var mapperTest = ComponentTestEmitter.EmitMergeJoinMapperTest(
+                    $"{package.ObjectName}.Tests", mjCandidate.LeftRowTypeNamespace, mjCandidate.LeftRowTypeName,
+                    mjCandidate.RightRowTypeNamespace, mjCandidate.RightRowTypeName,
+                    $"{ns}.Mapping", mjCandidate.MapperClassName, mjCandidate.LeftKeyTest, mjCandidate.RightKeyTest, mjCandidate.TestColumns,
+                    ns, PackageClassEmitter.ClassName(package.ObjectName), joinHelper, mjCandidate.JoinType);
+                if (mapperTest is null) continue;
+                var mapperTestFinal = mapperTest with { RelativePath = $"{package.ObjectName}.Tests/{mapperTest.RelativePath}" };
+                testFiles.Add(mapperTestFinal);
+                NoteTest(testCoverageNotes, mapperTestFinal, "MergeJoinMapper",
+                    "asserts LeftKey/RightKey/Map over distinct per-column values, and that the production join yields the rows its join type implies for matched and unmatched inputs.");
+            }
+            foreach (var lookupCandidate in lookupTransformTestCandidates)
+            {
+                var lookupTest = ComponentTestEmitter.EmitLookupTransformTest($"{package.ObjectName}.Tests", ns, lookupCandidate);
+                if (lookupTest is null) continue;
+                var lookupTestFinal = lookupTest with { RelativePath = $"{package.ObjectName}.Tests/{lookupTest.RelativePath}" };
+                testFiles.Add(lookupTestFinal);
+                NoteTest(testCoverageNotes, lookupTestFinal, "Transform-Lookup",
+                    "fake reference cache with a distinct value per reference column; one assertion per copied column, plus the missing-key failure.");
+            }
             foreach (var candidate in aggregateSourceTestCandidates)
             {
                 var aggTest = ComponentTestEmitter.EmitAggregateSourceTest(
                     $"{package.ObjectName}.Tests", ns, candidate.SourceRowTypeNamespace, candidate.SourceRowTypeName,
                     candidate.AggregateRowTypeNamespace, candidate.AggregateRowTypeName, candidate.ComponentName,
-                    candidate.GroupByPropertyName, candidate.GroupByKeyClrType, candidate.Functions);
+                    candidate.GroupByPropertyName, candidate.GroupByKeyClrType, candidate.Functions,
+                    PackageClassEmitter.ClassName(package.ObjectName),
+                    methodInventory.FirstOrDefault(m => m.Kind == "Source" && m.SsisName == candidate.ComponentName)?.MethodName);
                 if (aggTest is not null)
                 {
                     var aggTestFinal = aggTest with { RelativePath = $"{package.ObjectName}.Tests/{aggTest.RelativePath}" };
@@ -1285,7 +1060,8 @@ public static partial class PackageGenerator
                     $"{package.ObjectName}.Tests", ns, flow.TaskName,
                     sourceMethodName, FlowSourceNeedsUow(spec.Source), RowTypeNamespaceFor(spec.Source, ns), spec.RowTypeName,
                     spec.TransformClassName, sinkMethodName, $"{ns}.Model", spec.EntityName,
-                    needsIntegration);
+                    needsIntegration,
+                    methodInventory.FirstOrDefault(m => m.Kind == "Step" && m.SsisName == flow.TaskName)?.MethodName);
                 var dataFlowTestFinal = dataFlowTest with { RelativePath = $"{package.ObjectName}.Tests/{dataFlowTest.RelativePath}" };
                 testFiles.Add(dataFlowTestFinal);
                 NoteTest(testCoverageNotes, dataFlowTestFinal, "DataFlowTask",
@@ -1310,10 +1086,10 @@ public static partial class PackageGenerator
                         : "reconstructs the flow's real source/router/branches (Tier-A sample data) and asserts at least one row was bulk-inserted across at least one branch -- proves the whole pipeline composes correctly, not just its isolated pieces.");
             }
 
-            if (authMode is null)
+            if (ctx.AuthMode is null)
             {
                 gaps.Add(new GenerationGap(package.ObjectName, "could not resolve the target connection manager's auth mode -- defaulting to Windows auth in the generated appsettings.json; verify manually"));
-                authMode = "Windows";
+                ctx.AuthMode = "Windows";
             }
 
             if (storage == StorageMode.S3)
@@ -1334,7 +1110,7 @@ public static partial class PackageGenerator
             Merge(files, gaps, ProjectEmitter.Emit(new ProjectRequest(
                 PackageName: package.ObjectName,
                 FileSourceEntries: fileSourceEntries,
-                DatabaseAuth: new DatabaseAuthRequest(authMode, userId),
+                DatabaseAuth: new DatabaseAuthRequest(ctx.AuthMode, ctx.UserId),
                 OnSuccessRecipients: [],
                 OnFailureRecipients: [],
                 SecondaryConnections: secondaryConnections.Values.ToList())
@@ -1408,7 +1184,435 @@ public static partial class PackageGenerator
         if (testFiles.Count > 0)
             testFiles.Add(TestProjectEmitter.Emit(package.ObjectName));
 
-        return new PackageGenerateResult(package.ObjectName, files, gaps, targetServer, targetDatabase) { SiblingFiles = testFiles };
+        // Phase 7.3 (L1/L2): built by reading back the SAME wired*/gaps state the loop above
+        // already produced -- one entry per plan.Flows item, wired or not, and (for an unwired
+        // one) the first blocking gap whose own Location names that flow's task exactly, which is
+        // how every whole-flow rejection above reports itself.
+        var flowDispositions = plan.Flows.Select(f =>
+        {
+            var wired = wiredFlows.ContainsKey(f) || wiredSplits.ContainsKey(f) || wiredMulticasts.ContainsKey(f)
+                || wiredOleDbCommands.ContainsKey(f) || wiredScds.ContainsKey(f);
+            var reason = wired ? null : gaps.FirstOrDefault(g => g.IsBlocking && g.Location == f.TaskName)?.Reason;
+            return new FlowDisposition(f.TaskName, wired, reason);
+        }).ToList();
+
+        // Phase 7.3: every pipeline component in the package, classified. A component is
+        // "gapped"/"seam" whenever a blocking gap names it as evidence (EvidenceRefId) or by its
+        // own Location -- checked before the passthrough allow-list, since a component can be
+        // BOTH recognized-passthrough-shaped AND still gapped for an unrelated reason (rare, but
+        // never silently miscounted as "translated" if so).
+        var componentDispositions = allExecutables
+            .Where(e => e.DataFlowTask?.Pipeline is not null)
+            .SelectMany(e => e.DataFlowTask!.Pipeline!.Components)
+            .Select(comp =>
+            {
+                var matchingGap = gaps.FirstOrDefault(g => g.IsBlocking &&
+                    (g.EvidenceRefId == comp.RefId || g.Location == comp.Name));
+                var bucket = matchingGap switch
+                {
+                    { Kind: GapKind.ScriptTask or GapKind.ScriptComponentColumn } => "Seam",
+                    not null => "Gapped",
+                    null => TransformEmitter.IsRecognizedPassthroughComponent(comp) ? "Passthrough" : "Translated",
+                };
+                return new ComponentDisposition(comp.Name, comp.ComponentClassId, bucket);
+            }).ToList();
+
+        return new PackageGenerateResult(package.ObjectName, files, gaps, ctx.TargetServer, ctx.TargetDatabase)
+        {
+            SiblingFiles = testFiles,
+            FlowDispositions = flowDispositions,
+            ComponentDispositions = componentDispositions,
+        };
+    }
+
+
+    /// <summary>
+    /// Independent-review fix plan item 8.7: the per-flow dispatch chain that used to be a
+    /// sequence of inline `if (flow.X is {...})` branches inside <see cref="Generate"/>'s own
+    /// per-flow loop. Order matters and is preserved exactly: Lookup must win over every other
+    /// shape (see <see cref="HandleLookupFlow"/>'s own doc comment), and the default (plain SQL/
+    /// Flat-File-destination) handler is the catch-all last entry, matching the pre-refactor
+    /// if/else-if chain's own final "else" fallthrough.
+    /// </summary>
+    private static readonly (Func<DataFlowPlan, bool> Matches, Action<PackageGenContext, DataFlowPlan> Handle)[] FlowShapeHandlers =
+    [
+        (flow => flow.Lookup is not null, HandleLookupFlow),
+        (flow => flow.Aggregate is not null, HandleAggregateFlow),
+        (flow => flow.ConditionalSplit is not null, HandleConditionalSplitFlow),
+        (flow => flow.MergeJoin is not null, HandleMergeJoinFlow),
+        (flow => flow.Union is not null, HandleUnionFlow),
+        (flow => flow.Multicast is not null, HandleMulticastFlow),
+        (flow => flow.Scd is not null, HandleScdFlow),
+        (flow => flow.PctSampling is not null, HandlePctSamplingFlow),
+        (flow => flow.OleDbCommand is not null, HandleOleDbCommandFlow),
+        (flow => true, HandleSqlOrFlatFileDestinationFlow),
+    ];
+
+            // Checked before ConditionalSplit and before any entity-name/source resolution --
+            // SyntheticLookupSplit.dtsx has BOTH a Lookup and a Conditional Split in the same
+            // flow, and the Lookup's own unrecoverable join key makes the whole flow unsafe to
+            // wire regardless of what's downstream, so it must win. LookupCacheEmitter needs
+            // only the Lookup component itself, not entityName/DestinationComponent, so hoisting
+            // this check ahead of everything else changes nothing about its own behavior.
+    private static void HandleLookupFlow(PackageGenContext ctx, DataFlowPlan flow)
+    {
+        var lookup = flow.Lookup!;
+                    var cacheClassName = SanitizeIdentifier(lookup.Name) + "Cache";
+                    Merge(ctx.Files, ctx.Gaps, LookupCacheEmitter.Emit($"{ctx.Namespace}.Mapping", cacheClassName, lookup));
+
+                    // The join key IS persisted after all -- on the Lookup's own input column, as a
+                    // JoinToReferenceColumn custom property (see TryDeriveLookupJoinKey). A confirmed
+                    // decision is only the FALLBACK, for a Lookup that genuinely lacks it.
+                    var lookupGapId = GapIdentity.ComputeId(ctx.Package.ObjectName, GapKind.LookupJoinKey, flow.TaskName);
+                    var joinKey = TryDeriveLookupJoinKey(lookup)
+                                  ?? ctx.Decisions.ResolveLookupJoinKey(lookupGapId, currentEvidenceSha256: null);
+                    if (joinKey is { } resolvedJoinKey)
+                    {
+                        var lookupFlow = GenerateLookupFlow(
+                            ctx.Package, ctx.Namespace, flow, lookup, cacheClassName, resolvedJoinKey, ctx.FileSourceEntries, ctx.Files, ctx.Tables,
+                            ctx.FunctionsUsed, ctx.PrimaryKeysByDestination, ctx.Gaps,
+                            ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams,
+                            ctx.AggregateSourceTestCandidates, ctx.CsvSampleCandidates, ctx.ComponentHolders, ctx.SecondaryConnections,
+                            ctx.LookupTransformTestCandidates);
+                        if (lookupFlow is not null)
+                        {
+                            ctx.WiredFlows[flow] = lookupFlow;
+                            return;
+                        }
+                        // Fell through: GenerateLookupFlow recorded exactly which part of the shape it
+                        // could not handle. Deliberately does NOT re-report the generic
+                        // "no join key" gap below -- the key WAS supplied; something else is missing.
+                        return;
+                    }
+
+                    ctx.Gaps.Add(new GenerationGap(flow.TaskName,
+                        $"Lookup '{lookup.Name}' declares no join key: none of its input columns carries a JoinToReferenceColumn property, which is where SSIS records it (an SSDT-authored Lookup always has one -- a Lookup built through the object model without mapping its input columns does not). This tool will not guess a join key: a wrong one compiles, runs, and silently produces wrong joined data on every row. A reference-table cache scaffold was generated at Mapping/{cacheClassName}.cs, but this flow's transform/Program.cs wiring were NOT. To close it: answer this flow's own work packet under gaps/ and record the confirmed key in fills/{ctx.Package.ObjectName}.decisions.json -- the whole flow is then generated deterministically, with no hand-written code at all.",
+                        // Tier 1: the ONE thing missing here is a datum (which reference column the
+                        // input joins against), not code -- LookupCacheEmitter already emits a cache with
+                        // a generic LoadAsync<TKey> designed to defer exactly this. Once the key is
+                        // confirmed, the deterministic emitter can generate the whole flow itself.
+                        Kind: GapKind.LookupJoinKey,
+                        EvidenceRefId: lookup.RefId));
+                    return;
+    }
+
+    private static void HandleConditionalSplitFlow(PackageGenContext ctx, DataFlowPlan flow)
+    {
+        var split = flow.ConditionalSplit!;
+                    var splitStep = GenerateConditionalSplitFlow(
+                        ctx.Package, ctx.Namespace, flow, split, ctx.FileSourceEntries, ctx.Files, ctx.TestFiles, ctx.TestCoverageNotes, ctx.Tables, ctx.FunctionsUsed,
+                        ctx.PrimaryKeysByDestination, ctx.Gaps, ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams,
+                        ctx.CsvSampleCandidates, ctx.ComponentHolders, ctx.Storage);
+                    if (splitStep is not null) ctx.WiredSplits[flow] = splitStep;
+                    return;
+    }
+
+    private static void HandleMergeJoinFlow(PackageGenContext ctx, DataFlowPlan flow)
+    {
+        var mergeJoin = flow.MergeJoin!;
+                    var mergeJoinFlow = GenerateMergeJoinFlow(
+                        ctx.Package, ctx.Namespace, flow, mergeJoin, ctx.FileSourceEntries, ctx.Files, ctx.TestFiles, ctx.TestCoverageNotes, ctx.Tables, ctx.FunctionsUsed,
+                        ctx.PrimaryKeysByDestination, ctx.Gaps, ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams,
+                        ctx.CsvSampleCandidates, ctx.MergeJoinMapperTestCandidates);
+                    if (mergeJoinFlow is not null) ctx.WiredFlows[flow] = mergeJoinFlow;
+                    return;
+    }
+
+            // A genuinely multi-independent-source Microsoft.Merge/UnionAll -- gap-audit
+            // Phase 3.6 (2026-09-02). PlanUnion already guarantees flow.Union is the ONLY
+            // populated field alongside DestinationComponent, mirroring MergeJoin's own
+            // convention.
+    private static void HandleUnionFlow(PackageGenContext ctx, DataFlowPlan flow)
+    {
+        var union = flow.Union!;
+                    var unionFlow = GenerateUnionFlow(
+                        ctx.Package, ctx.Namespace, flow, union, ctx.FileSourceEntries, ctx.Files, ctx.Tables, ctx.FunctionsUsed,
+                        ctx.PrimaryKeysByDestination, ctx.Gaps, ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams, ctx.Storage);
+                    if (unionFlow is not null) ctx.WiredFlows[flow] = unionFlow;
+                    return;
+    }
+
+    private static void HandleMulticastFlow(PackageGenContext ctx, DataFlowPlan flow)
+    {
+        var multicast = flow.Multicast!;
+                    var multicastStep = GenerateMulticastFlow(
+                        ctx.Package, ctx.Namespace, flow, multicast, ctx.FileSourceEntries, ctx.Files, ctx.TestFiles, ctx.TestCoverageNotes, ctx.Tables, ctx.FunctionsUsed,
+                        ctx.PrimaryKeysByDestination, ctx.Gaps, ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams,
+                        ctx.MulticastTestCandidates, ctx.CsvSampleCandidates, ctx.ComponentHolders, ctx.Storage);
+                    if (multicastStep is not null) ctx.WiredMulticasts[flow] = multicastStep;
+                    return;
+    }
+
+            // Phase 7 of the unsupported-component-types plan -- a fourth routing mechanism
+            // alongside Conditional Split/Multicast/Percentage Sampling, but the only one whose
+            // branches can run a per-row SQL command instead of (or as well as) inserting, so it
+            // gets its own dictionary and its own emission case rather than reusing one of theirs.
+    private static void HandleScdFlow(PackageGenContext ctx, DataFlowPlan flow)
+    {
+        var scdPlan = flow.Scd!;
+                    var scdStep = GenerateScdFlow(
+                        ctx.Package, ctx.Namespace, flow, scdPlan, ctx.FileSourceEntries, ctx.Files, ctx.TestFiles, ctx.TestCoverageNotes, ctx.Tables, ctx.FunctionsUsed,
+                        ctx.PrimaryKeysByDestination, ctx.Gaps, ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams,
+                        ctx.CsvSampleCandidates, ctx.ComponentHolders, ctx.SecondaryConnections);
+                    if (scdStep is not null) ctx.WiredScds[flow] = scdStep;
+                    return;
+    }
+
+            // Phase 4 of the unsupported-component-types plan. Structurally a routing DECISION
+            // between two mutually exclusive branches (like Conditional Split), not an
+            // unconditional fan-out (like Multicast) -- so this returns the SAME
+            // ProgramConditionalSplitStep shape GenerateConditionalSplitFlow produces, and is
+            // wired into the identical wiredSplits dictionary, needing no new dictionary or
+            // downstream emission case at all.
+    private static void HandlePctSamplingFlow(PackageGenContext ctx, DataFlowPlan flow)
+    {
+        var pctSampling = flow.PctSampling!;
+                    var pctSamplingStep = GeneratePctSamplingFlow(
+                        ctx.Package, ctx.Namespace, flow, pctSampling, ctx.FileSourceEntries, ctx.Files, ctx.TestFiles, ctx.TestCoverageNotes, ctx.Tables, ctx.FunctionsUsed,
+                        ctx.PrimaryKeysByDestination, ctx.Gaps, ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams,
+                        ctx.CsvSampleCandidates, ctx.ComponentHolders);
+                    if (pctSamplingStep is not null) ctx.WiredSplits[flow] = pctSamplingStep;
+                    return;
+    }
+
+            // No destination table/entity/EF at all -- the command itself is the flow's sink, so
+            // this bypasses every SQL-destination-shaped step below entirely (fast-load gate,
+            // EntityEmitter, DbContextEmitter.TableSpec, TransformEmitter) the same way the
+            // Lookup path bypasses them.
+    private static void HandleOleDbCommandFlow(PackageGenContext ctx, DataFlowPlan flow)
+    {
+        var oleDbCommandPlan = flow.OleDbCommand!;
+                    var oleDbCommandStep = GenerateOleDbCommandFlow(
+                        ctx.Package, ctx.Namespace, flow, oleDbCommandPlan, ctx.FileSourceEntries, ctx.Files, ctx.Gaps,
+                        ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams,
+                        ctx.OleDbCommandTestCandidates, ctx.CsvSampleCandidates);
+                    if (oleDbCommandStep is not null) ctx.WiredOleDbCommands[flow] = oleDbCommandStep;
+                    return;
+    }
+
+            // Checked right after Lookup, before ConditionalSplit/MergeJoin/etc. -- built
+            // speculatively 2026-08-30 (see AggregatePlan's own doc comment). An Aggregate's own
+            // output is a structurally different row shape from the flow's raw source (fewer
+            // rows, new column set), so it must be resolved on its own dedicated path rather
+            // than the ordinary single-destination flow below.
+            //
+            // A real, previously-SILENT correctness bug, found 2026-09-06 by an independent
+            // review, not by this project's own test suite: flow.Multicast and flow.Aggregate are
+            // resolved entirely independently by PackagePlanner (unlike ConditionalSplit/Multicast,
+            // which ARE mutually exclusive there), so a plain Multicast feeding one live branch
+            // straight to a destination and a SECOND live branch into an Aggregate -- with no
+            // Lookup at all, the only shape this generator's own GenerateLookupThenAggregateFlow
+            // was ever built to handle -- used to fall straight into GenerateAggregateFlow here,
+            // which never reads flow.Multicast at all. Every OTHER branch is silently dropped (no
+            // file, no gap), flow.DestinationComponent resolves to whichever branch's destination
+            // PackagePlanner happened to pick FIRST (not necessarily the Aggregate's own real
+            // target), and the Aggregate's own row shape gets wired against THAT destination's
+            // unrelated schema -- reported as a fully-generatable package (0 blocking gaps) while
+            // the generated project fails to even COMPILE (a real CS1061, confirmed against a
+            // disposable fixture built to reproduce this exact shape). Gapped explicitly instead,
+            // the same "don't guess, name it" response every other unsupported flow composition in
+            // this file already gets -- this shape is unevidenced anywhere in the tracked portfolio
+            // (the one real Aggregate-behind-a-Multicast case always goes through a Lookup with
+            // exactly one live branch, which GenerateLookupThenAggregateFlow already handles
+            // correctly), so this generator makes no attempt to support it, only to stop silently
+            // mis-generating it.
+    private static void HandleAggregateFlow(PackageGenContext ctx, DataFlowPlan flow)
+    {
+        if (flow.Aggregate is not null && flow.Multicast is not null)
+        {
+                        ctx.Gaps.Add(new GenerationGap(flow.TaskName,
+                            $"Aggregate '{flow.Aggregate.Component.Name}' and Multicast '{flow.Multicast.Component.Name}' both appear in the same Data Flow Task with no Lookup involved -- an Aggregate downstream of a Multicast is only supported when reached through a Lookup's own live branch (see GenerateLookupThenAggregateFlow); a plain Multicast+Aggregate composition with no Lookup is not evidenced anywhere and not supported yet. Every other Multicast branch would otherwise be silently dropped."));
+                        return;
+        }
+
+
+                // Same bug CLASS as the Multicast+Aggregate check immediately above, closed
+                // proactively rather than discovered by a real crash -- Phase 4 of the
+                // unsupported-component-types plan. flow.PctSampling and flow.Aggregate are resolved
+                // entirely independently by PackagePlanner (PctSampling is only mutually exclusive
+                // with ConditionalSplit/Multicast there, not with Aggregate), so an Aggregate
+                // downstream of one of Percentage Sampling's two branches would otherwise fall
+                // straight into GenerateAggregateFlow below, which never reads flow.PctSampling at
+                // all -- the OTHER branch would be silently dropped (no file, no gap) and the
+                // Aggregate's own row shape would be wired against whichever destination
+                // PackagePlanner happened to resolve first. Unevidenced anywhere in the tracked
+                // portfolio, so gapped explicitly rather than guessed at.
+        if (flow.Aggregate is not null && flow.PctSampling is not null)
+        {
+                        ctx.Gaps.Add(new GenerationGap(flow.TaskName,
+                            $"Aggregate '{flow.Aggregate.Component.Name}' and Percentage Sampling '{flow.PctSampling.Component.Name}' both appear in the same Data Flow Task -- an Aggregate downstream of one of Percentage Sampling's two branches is not evidenced anywhere and not supported yet. The other branch would otherwise be silently dropped."));
+                        return;
+        }
+
+
+        var aggregate = flow.Aggregate!;
+                    var aggregateFlow = GenerateAggregateFlow(
+                        ctx.Package, ctx.Namespace, flow, aggregate, ctx.FileSourceEntries, ctx.Files, ctx.Tables, ctx.FunctionsUsed,
+                        ctx.PrimaryKeysByDestination, ctx.Gaps, ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams,
+                        ctx.AggregateSourceTestCandidates);
+                    if (aggregateFlow is not null) ctx.WiredFlows[flow] = aggregateFlow;
+                    return;
+    }
+
+    private static void HandleSqlOrFlatFileDestinationFlow(PackageGenContext ctx, DataFlowPlan flow)
+    {
+                // A Flat File Destination has no OpenRowset/table at all, so it gets a DIFFERENT
+                // entity-name source (the task's own name, always present) and skips every
+                // SQL-shaped gate/step below (fast-load, EF Core table, the "no Derived Column"
+                // direct-copy restriction) that assumes a destination TABLE exists.
+                var isFlatFileDestination = flow.DestinationComponent.ComponentClassId == "Microsoft.FlatFileDestination";
+
+                var entityName = isFlatFileDestination
+                    ? SanitizeIdentifier(flow.TaskName)
+                    : TryResolveEntityName(flow.TaskName, flow.DestinationComponent, ctx.Gaps);
+                if (entityName is null) return;
+
+                // Milestone 1 covers fast-load destinations only (plan §0.3's own resolution --
+                // AccessMode itself is never decoded, this is the minimal check that decision
+                // settled on). Anything else needs row-by-row insert generation this tool doesn't
+                // have yet. A Flat File Destination has no fast-load concept at all -- it's always
+                // "supported" in that sense, so this gate simply doesn't apply to it.
+                if (!isFlatFileDestination && !DestinationInfo.IsFastLoadConfigured(flow.DestinationComponent))
+                {
+                    ctx.Gaps.Add(new GenerationGap(flow.TaskName, $"destination '{flow.DestinationComponent.Name}' is not configured for fast load -- row-by-row insert generation is not supported yet"));
+                    return;
+                }
+
+                var nullableColumnNames = ResolveNullableColumnNames(flow);
+
+                var sourceResult = ResolveFlowSource(ctx.Package, ctx.Namespace, entityName, flow, flow.DestinationComponent, ctx.FileSourceEntries, ctx.Files, ctx.Gaps, nullableColumnNames, ctx.CsvSampleCandidates, ctx.SecondaryConnections);
+                if (sourceResult is null) return; // ResolveFlowSource already added the reason
+                var (rowTypeName, programSource) = sourceResult.Value;
+
+                var transformClassName = entityName + "Transform";
+                Merge(ctx.Files, ctx.Gaps, EntityEmitter.Emit($"{ctx.Namespace}.Model", entityName, flow.DestinationComponent, nullableColumnNames));
+
+                // A direct-copy pipeline (no Derived Column/Data Conversion at all) was, until
+                // 2026-08-28, ungenerated for an OLE DB/ADO NET destination -- flagged as "a separate,
+                // still-unproven generator path for a SQL destination" purely because nothing had
+                // ever built+run one. Flat File Destination got this exemption earlier (its own two
+                // real evidenced instances, RBC_Demo_ETL's own DFT_ExportDelimited/DFT_ExportFixedWidth,
+                // are BOTH pure column-copy exports), and TransformEmitter.Emit already handles an
+                // empty DerivedColumns/DataConversions list correctly for ANY destination shape --
+                // every column just becomes a plain `row.ColumnName` passthrough assignment, nothing
+                // SQL-specific about it. RBC_Demo_ETL's own DFT_ExcelImport (Excel Source straight to
+                // an OLE DB Destination, no Derived Column) is now what proves it for a SQL
+                // destination too: generated, built against a copy of Etl.Core (0 warnings/0 errors),
+                // and actually run against .\SQLFORPOC_2022, landing all 9 real rows from
+                // DripEligibility.xlsx unchanged -- see Tools/SsisExtractor/CLAUDE.md's own "Excel
+                // Source" section. So this gate is gone entirely now, not just widened.
+
+                FlowSinkSpec sink;
+                if (isFlatFileDestination)
+                {
+                    var flatFileSink = ResolveFlatFileSink(ctx.Package, flow.TaskName, flow.DestinationComponent, entityName, ctx.FileSourceEntries, ctx.Gaps, ctx.Storage);
+                    if (flatFileSink is null) return; // ResolveFlatFileSink already added the reason
+                    sink = flatFileSink;
+                    ctx.FlatFileSinkCandidates.Add(new FlatFileSinkCandidate(flatFileSink, entityName, flow.DestinationComponent));
+                }
+                else
+                {
+                    ctx.PrimaryKeysByDestination.TryGetValue(flow.DestinationComponent.RefId, out var primaryKey);
+                    ctx.Tables.Add(new DbContextEmitter.TableSpec(entityName, flow.DestinationComponent, primaryKey));
+                    ctx.SqlSinkEntities.TryAdd(entityName, flow.DestinationComponent);
+
+                    if (flow.ErrorRedirect is { } errorRedirect)
+                    {
+                        var redirectSink = ResolveErrorRedirectSink(ctx.Namespace, entityName, flow.DestinationComponent, errorRedirect,
+                            ctx.Files, ctx.Tables, ctx.PrimaryKeysByDestination, flow.TaskName, ctx.Gaps);
+                        if (redirectSink is null) return; // ResolveErrorRedirectSink already added the reason
+                        sink = redirectSink;
+                        ctx.RedirectSinkEntityNames.Add(entityName);
+                    }
+                    else
+                    {
+                        sink = new SqlFlowSink(flow.DestinationComponent.Name);
+                    }
+                }
+
+                var transformResult = TransformEmitter.Emit(new TransformRequest(
+                    EmitSeams: ctx.EmitSeams,
+                    MappingNamespace: $"{ctx.Namespace}.Mapping",
+                    TransformClassName: transformClassName,
+                    RowTypeNamespace: programSource is CsvFlowSource or FixedWidthFlowSource ? $"{ctx.Namespace}.Csv" : programSource is ExcelFlowSource ? $"{ctx.Namespace}.Excel" : programSource is XmlFlowSource ? $"{ctx.Namespace}.Xml" : $"{ctx.Namespace}.Sql",
+                    RowTypeName: rowTypeName,
+                    EntityNamespace: $"{ctx.Namespace}.Model",
+                    EntityName: entityName,
+                    SsisFnNamespace: $"{ctx.Namespace}.Ssis",
+                    Pipeline: flow.Pipeline,
+                    DerivedColumns: flow.DerivedColumn is null ? [] : [flow.DerivedColumn],
+                    DataConversions: flow.DataConversion is null ? [] : [flow.DataConversion],
+                    CopyMaps: flow.CopyMap is null ? [] : [flow.CopyMap],
+                    DestinationComponent: flow.DestinationComponent,
+                    NullableColumnNames: nullableColumnNames,
+                    Holders: ctx.ComponentHolders));
+                Merge(ctx.Files, ctx.Gaps, transformResult.Result);
+                foreach (var fn in transformResult.SsisFunctionsUsed) ctx.FunctionsUsed.Add(fn);
+
+                if (transformResult.Result.Files.Count == 0)
+                {
+                    // TransformEmitter itself already recorded why (e.g. every column untranslatable) --
+                    // don't also wire a Program.cs flow around a transform class that doesn't exist.
+                    return;
+                }
+
+                // A starter unit test for the transform that just got wired -- see
+                // TransformTestEmitter's own doc comment for exactly what's covered. Now includes a
+                // Data-Conversion-produced destination column referenced DIRECTLY (TransformTestEmitter
+                // itself detects and gaps the harder case -- a Derived Column expression that
+                // CROSS-REFERENCES a Data-Conversion column -- rather than misgenerating a row
+                // initializer for a property that doesn't exist). Now ALSO called for a Flat File
+                // Destination flow (Phase 2 of the generated-tests plan) -- TransformTestEmitter's own
+                // row/column resolution goes through PipelineResolver.ResolveDestinationInput, which
+                // already supports Microsoft.FlatFileDestination the same way (the destination's own
+                // input columns, not its physical write format), so no emitter change was needed to
+                // widen this call site; only the gate here.
+                {
+                    var testResult = TransformTestEmitter.Emit(new TransformTestRequest(
+                        TestNamespace: $"{ctx.Package.ObjectName}.Tests",
+                        TransformClassName: transformClassName,
+                        MappingNamespace: $"{ctx.Namespace}.Mapping",
+                        RowTypeNamespace: programSource is CsvFlowSource or FixedWidthFlowSource ? $"{ctx.Namespace}.Csv" : programSource is ExcelFlowSource ? $"{ctx.Namespace}.Excel" : programSource is XmlFlowSource ? $"{ctx.Namespace}.Xml" : $"{ctx.Namespace}.Sql",
+                        RowTypeName: rowTypeName,
+                        EntityNamespace: $"{ctx.Namespace}.Model",
+                        EntityName: entityName,
+                        Pipeline: flow.Pipeline,
+                        DerivedColumns: flow.DerivedColumn is null ? [] : [flow.DerivedColumn],
+                        DataConversions: flow.DataConversion is null ? [] : [flow.DataConversion],
+                        CopyMaps: flow.CopyMap is null ? [] : [flow.CopyMap],
+                        DestinationComponent: flow.DestinationComponent,
+                        NullableColumnNames: nullableColumnNames));
+                    ctx.Gaps.AddRange(testResult.Gaps);
+                    foreach (var testFile in testResult.Files)
+                    {
+                        var testFileFinal = testFile with { RelativePath = $"{ctx.Package.ObjectName}.Tests/{testFile.RelativePath}" };
+                        ctx.TestFiles.Add(testFileFinal);
+                        NoteTest(ctx.TestCoverageNotes, testFileFinal, "Transform",
+                            "asserts each output column for one representative row; does not exercise NULL/boundary inputs beyond the chosen representative value.");
+                    }
+                }
+
+                var rowCountVariableNames = flow.RowCounts is { Count: > 0 }
+                    ? flow.RowCounts.Select(rc => rc.VariableName).ToList()
+                    : null;
+                var sortKey = flow.SortKey is { } sk ? new ProgramSortKeySpec(sk.KeyColumnName, sk.KeyClrType.ClrTypeName) : null;
+
+                ProgramFlatFileErrorOutputRoute? errorOutputRoute = null;
+                if (flow.FlatFileErrorOutput is { } flatFileErrorOutput)
+                {
+                    errorOutputRoute = ResolveFlatFileErrorOutputRoute(
+                        ctx.Namespace, flow.Pipeline, flatFileErrorOutput, entityName, ctx.Files, ctx.Tables,
+                        ctx.PrimaryKeysByDestination, ctx.FunctionsUsed, ctx.Gaps, ctx.EmitSeams, ctx.ComponentHolders);
+                    if (errorOutputRoute is null) return; // already gapped
+                }
+
+                ctx.WiredFlows[flow] = new ProgramFlowSpec(flow.TaskName, programSource, rowTypeName, entityName, transformClassName, sink,
+                    RowCountVariableNames: rowCountVariableNames, SortKey: sortKey, ErrorOutputRoute: errorOutputRoute);
+
+                if (!isFlatFileDestination && ctx.AuthMode is null && ResolveDatabaseAuth(ctx.Package, flow.DestinationComponent) is { } auth)
+                {
+                    (ctx.AuthMode, ctx.UserId, ctx.TargetServer, ctx.TargetDatabase) = auth;
+                }
     }
 
     private static void Merge(List<GeneratedFile> files, List<GenerationGap> gaps, EmitResult result)
@@ -1471,21 +1675,7 @@ public static partial class PackageGenerator
     /// <c>PackageClassEmitter.Emit</c>. Used by the "Data Flow Task -- direct invocation" starter
     /// test to decide whether its own reconstructed <c>package.{sourceMethodName}(...)</c> call
     /// needs a <c>uow</c> argument, exactly like the real generated call site does.</summary>
-    private static bool FlowSourceNeedsUow(FlowSourceSpec source) => source switch
-    {
-        // A secondary-connection source never receives uow (see SqlFlowSource's own doc
-        // comment and PackageClassEmitter.SourceNeedsUow's identical exclusion, added the same
-        // round, 2026-09-17) -- omitted here first, this mirror silently drifted out of sync
-        // with the real generated call site the instant a secondary-connection source became
-        // possible, producing a starter test that called package.{sourceMethodName}(uow) against
-        // a method that takes no arguments at all (CS1501), caught only by actually building the
-        // generated project, not by the gap-count report.
-        SqlFlowSource sql => sql.SecondaryConnectionManagerName is null,
-        MergeJoinFlowSource mj => FlowSourceNeedsUow(mj.LeftSource) || FlowSourceNeedsUow(mj.RightSource),
-        UnionFlowSource union => union.Sides.Any(FlowSourceNeedsUow),
-        AggregateFlowSource agg => FlowSourceNeedsUow(agg.InnerSource),
-        _ => false,
-    };
+    private static bool FlowSourceNeedsUow(FlowSourceSpec source) => PackageClassEmitter.SourceNeedsUow(source);
 
     /// <summary>The namespace a flow's own combined ROW type lives in -- mirrors the identical
     /// ternary already used at the single-destination call site in this method
@@ -1857,7 +2047,8 @@ public static partial class PackageGenerator
         List<TestCoverageNote> testCoverageNotes,
         List<DbContextEmitter.TableSpec> tables, HashSet<string> functionsUsed, Dictionary<string, PrimaryKeyCandidateSpec> primaryKeysByDestination,
         List<GenerationGap> gaps, ref string? authMode, ref string? userId, ref string? targetServer, ref string? targetDatabase,
-        bool emitSeams, List<CsvSampleCandidate>? csvSampleCandidates = null)
+        bool emitSeams, List<CsvSampleCandidate>? csvSampleCandidates = null,
+        List<MergeJoinMapperTestCandidate>? mergeJoinMapperTestCandidates = null)
     {
         var entityName = TryResolveEntityName(flow.TaskName, flow.DestinationComponent, gaps);
         if (entityName is null) return null;
@@ -1894,16 +2085,11 @@ public static partial class PackageGenerator
         // established for its own emission site).
         if (mergeJoinResult.LeftKeyTest is { } leftKeyTest && mergeJoinResult.RightKeyTest is { } rightKeyTest)
         {
-            var mapperTest = ComponentTestEmitter.EmitMergeJoinMapperTest(
-                $"{package.ObjectName}.Tests", leftRowTypeNamespace, leftRowTypeName, rightRowTypeNamespace, rightRowTypeName,
-                $"{ns}.Mapping", mapperClassName, leftKeyTest, rightKeyTest, mergeJoinResult.TestColumns ?? []);
-            if (mapperTest is not null)
-            {
-                var mapperTestFinal = mapperTest with { RelativePath = $"{package.ObjectName}.Tests/{mapperTest.RelativePath}" };
-                testFiles.Add(mapperTestFinal);
-                NoteTest(testCoverageNotes, mapperTestFinal, "MergeJoinMapper",
-                    "asserts LeftKey/RightKey/Map over synthesized rows -- a pure static-function test, no PackageHarness needed.");
-            }
+            // Emitted later in Generate, once the package class's own source-method name is known
+            // (the join-algorithm fact calls its {name}_Join helper).
+            mergeJoinMapperTestCandidates?.Add(new MergeJoinMapperTestCandidate(
+                mergeJoin.Component.Name, leftRowTypeNamespace, leftRowTypeName, rightRowTypeNamespace, rightRowTypeName,
+                mapperClassName, leftKeyTest, rightKeyTest, mergeJoinResult.TestColumns ?? [], mergeJoin.JoinType));
         }
 
         Merge(files, gaps, EntityEmitter.Emit($"{ns}.Model", entityName, flow.DestinationComponent, mergeJoinResult.NullableColumnNames));
@@ -1932,21 +2118,6 @@ public static partial class PackageGenerator
         foreach (var fn in mergeJoinResult.SsisFunctionsUsed) functionsUsed.Add(fn);
 
         if (transformResult.Result.Files.Count == 0) return null; // TransformEmitter already recorded why
-
-        // TransformTestEmitter cannot be called for this flow at all (see the
-        // TrustAllPassthroughColumns comment above -- it has no visibility into MergeJoinEmitter's
-        // own column resolution), distinct from the Merge Join MAPPER test just above, which
-        // already covers LeftKey/RightKey/Map. Report it only when there's actually something
-        // this flow's own downstream Derived Column/Data Conversion would otherwise have gotten
-        // tested -- an unconditional gap here would fire on every Merge Join flow regardless,
-        // exactly the miscounting shape PortfolioDigest.IsBlockingGap's own design already exists
-        // to prevent.
-        if (flow.DerivedColumn is not null || flow.DataConversion is not null)
-        {
-            gaps.Add(new GenerationGap(entityName,
-                $"'{transformClassName}' has a Derived Column/Data Conversion downstream of this Merge Join, but no starter test was generated for it -- TransformTestEmitter does not yet cover a Merge Join's own downstream transform (a materially different row-construction shape from the single-destination case). Add an assertion by hand.",
-                IsBlocking: false, Kind: GapKind.TestOracle, EvidenceRefId: mergeJoin.Component.RefId));
-        }
 
         primaryKeysByDestination.TryGetValue(flow.DestinationComponent.RefId, out var primaryKey);
         tables.Add(new DbContextEmitter.TableSpec(entityName, flow.DestinationComponent, primaryKey));
@@ -2247,7 +2418,8 @@ public static partial class PackageGenerator
                 Pipeline: flow.Pipeline,
                 DerivedColumns: derivedColumns,
                 DataConversions: flow.DataConversion is null ? [] : [flow.DataConversion],
-                DestinationComponent: branchDestination));
+                DestinationComponent: branchDestination,
+                NullableColumnNames: nullableColumnNames));
             gaps.AddRange(branchTestResult.Gaps);
             branchTestFiles.AddRange(branchTestResult.Files);
 
@@ -2454,7 +2626,8 @@ public static partial class PackageGenerator
                 Pipeline: flow.Pipeline,
                 DerivedColumns: derivedColumns,
                 DataConversions: flow.DataConversion is null ? [] : [flow.DataConversion],
-                DestinationComponent: branchDestination));
+                DestinationComponent: branchDestination,
+                NullableColumnNames: nullableColumnNames));
             gaps.AddRange(branchTestResult.Gaps);
             branchTestFiles.AddRange(branchTestResult.Files);
 
@@ -2648,7 +2821,8 @@ public static partial class PackageGenerator
                 Pipeline: flow.Pipeline,
                 DerivedColumns: derivedColumns,
                 DataConversions: flow.DataConversion is null ? [] : [flow.DataConversion],
-                DestinationComponent: branchDestination));
+                DestinationComponent: branchDestination,
+                NullableColumnNames: nullableColumnNames));
             gaps.AddRange(branchTestResult.Gaps);
             branchTestFiles.AddRange(branchTestResult.Files);
 
@@ -2982,7 +3156,8 @@ public static partial class PackageGenerator
                     Pipeline: flow.Pipeline,
                     DerivedColumns: derivedColumns,
                     DataConversions: flow.DataConversion is null ? [] : [flow.DataConversion],
-                    DestinationComponent: destination));
+                    DestinationComponent: destination,
+                    NullableColumnNames: nullableColumnNames));
                 gaps.AddRange(branchTestResult.Gaps);
                 branchTestFiles.AddRange(branchTestResult.Files);
 
@@ -3180,7 +3355,8 @@ public static partial class PackageGenerator
         ref string? authMode, ref string? userId, ref string? targetServer, ref string? targetDatabase,
         bool emitSeams, List<AggregateSourceTestCandidate>? testCandidates = null, List<CsvSampleCandidate>? csvSampleCandidates = null,
         ComponentHolderRegistry? componentHolders = null,
-        Dictionary<string, SecondaryConnectionRequest>? secondaryConnections = null)
+        Dictionary<string, SecondaryConnectionRequest>? secondaryConnections = null,
+        List<ComponentTestEmitter.LookupTransformTestCandidate>? lookupTransformTestCandidates = null)
     {
         if (flow.DestinationComponent.ComponentClassId == "Microsoft.FlatFileDestination")
         {
@@ -3419,6 +3595,26 @@ public static partial class PackageGenerator
         foreach (var fn in transformResult.SsisFunctionsUsed) functionsUsed.Add(fn);
 
         if (transformResult.Result.Files.Count == 0) return null; // TransformEmitter already recorded why
+
+        if (!liveOutputIsNoMatch && lookupTransformTestCandidates is not null && lookup.Lookup is { } lookupPayloadForTest)
+        {
+            var destColumns = PipelineResolver.ResolveDestinationInput(flow.DestinationComponent).Columns;
+            var copies = new List<(string EntityColumn, string ReferenceColumn)>();
+            foreach (var dc in destColumns)
+                if (outputToReference.TryGetValue(dc.PipelineColumnName, out var refCol))
+                    copies.Add((dc.ExternalColumnName, refCol));
+            var refColumnTypes = new List<(string Name, string ClrType)>();
+            foreach (var rc in lookupPayloadForTest.ReferenceColumns)
+            {
+                var rt = SsisPipelineTypeMap.Resolve(CsvRowEmitter.ToPipelineTypeKey(rc.DataType ?? ""));
+                if (rt is not null) refColumnTypes.Add((rc.Name, rt.ClrTypeName));
+            }
+            lookupTransformTestCandidates.Add(new ComponentTestEmitter.LookupTransformTestCandidate(
+                transformClassName,
+                rowTypeName.EndsWith("CsvRow", StringComparison.Ordinal) ? $"{ns}.Csv" : $"{ns}.Sql",
+                rowTypeName, $"{ns}.Model", entityName, cacheClassName,
+                joinKey.InputColumn, keyType.ClrTypeName, copies, refColumnTypes));
+        }
 
         // TransformTestEmitter has no knowledge of a Lookup-added reference column at all --
         // naively calling it here risks emitting an assertion assigning a row property that

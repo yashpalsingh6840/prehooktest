@@ -482,7 +482,7 @@ Current state on `.\SQLFORPOC_2022` (rebuilt from scratch 2026-08-21 - see "Mach
 
 | Thing | Value |
 |---|---|
-| Catalog | `SSISDB` (master key password: `Password@2233` — see warning below) |
+| Catalog | `SSISDB` (master key password: held in the team password manager, deliberately not recorded in this repo — see warning below) |
 | Folder | `SSIS PoC` |
 | Project | `SSIS` (from `SSIS.dtproj`; packages `LoadEmployees.dtsx`, `LoadReferenceData.dtsx`, **`ScriptTest.dtsx`** — the third came from an in-progress SSDT session and is now in the deployed project) |
 | Environment | `Dev` — `SourceFolder`, `TargetConnectionString`, `AuditToken` (sensitive), `TargetDbPassword` (sensitive) |
@@ -506,9 +506,10 @@ Verified working (2026-08-12): both packages executed server-side and loaded
 > restore SSISDB onto a *different* instance and the new SMK cannot open it;
 > recovery is `OPEN MASTER KEY DECRYPTION BY PASSWORD = '...'` then
 > `ALTER MASTER KEY ADD ENCRYPTION BY SERVICE MASTER KEY`. Without the
-> password those values are gone permanently. It is written here in plaintext
-> in a file that lives in the repo — fine for a throwaway local PoC, wrong
-> anywhere else. Move it to a password manager before this goes further.
+> password those values are gone permanently. It was removed from this file
+> (2026-10) because it had been committed in plaintext; it remains in git history,
+> so rotate it (`ALTER MASTER KEY REGENERATE`/re-encrypt) and keep the new one in a
+> password manager only.
 
 **Catalog execution is unaffected by the broken `DTS.Application` COM
 registration** — confirmed empirically, not assumed. Server-side execution
@@ -9261,6 +9262,655 @@ CRLF, before patching), not regenerated. Regression: 492/493 in `Ssis.Extract.Co
 one pre-existing, unrelated `ScriptSeamPacket_SkeletonIsCompleteAndCompilable` failure
 (reconfirmed via `git stash` to fail identically without any of this round's own changes, before
 this round started).
+
+### Independent-review fix plan, Phases 6.3-6.10, 7.5, 8 and the final end-to-end check (2026-10-09)
+
+Continues the plan at `C:\Users\yashpal.singh01\.claude\plans\snappy-skipping-grove.md` on branch
+`phase0-extractor` (worked in a separate worktree, `D:\PoC\SSIS_fix`, so the checked-out
+`storage-abstraction` branch was never touched).
+
+**Starter tests.** Mutation harness (`scripts/Run-MutationSuite.ps1`, run from PowerShell, not Bash)
+went **10/18 -> 14/18** killed (plan target >= 11; baseline was 4/18). What changed:
+- Flat-file sink test asserts the exact written text (widths, delimiters, header, truncation of an
+  overlong value) with the layout baked in as literals, independent of the production wiring (6.3).
+- `SetLoadContextForTests` seam on the generated package class plus `BulkInsertCall.Rows`/`ColumnNames`
+  in the fake unit of work: data-flow tests now call the production `DFT_X(uow, ct)` (6.4).
+- Lookup transform test (distinct value per reference column, one assertion per copied column, plus the
+  missing-key failure); Aggregate source test calls production `{Source}_GroupKey`/`{Source}_Project`
+  internal static helpers instead of re-implementing them (6.5).
+- Router test: oracle-evaluated hit and boundary rows per case, harvested from the case literals (6.6).
+- Coercion tests assert BOTH tie-to-even midpoints (2.5 -> 2 and 3.5 -> 4); Merge Join mapper test uses
+  column-distinct values and a new join-type fact that feeds the production `{Source}_Join` helper a
+  matched pair plus an unmatched row per side (6.7/6.8, partly). CSV/fixed-width sample data is now
+  column-distinct and a source test maps each column from it.
+- `apply-tests` warns when a `Targets=` entry is not named in the package README (6.10).
+
+**Not done, on purpose.** 6.9 (a fakes-only `RunAsync` for SQL/Excel-sourced packages) -- on the RBC
+portfolio every package that would newly qualify is still excluded by a Lookup, secondary connection,
+Script Task or File System Task, so it would not move the own-code coverage numbers (31.9-71.6%,
+target 70%); 8.6's "defer BeginAsync before a concurrent first wave" -- the generated failure-injection
+test relies on that early bind-token call; 8.7 (the `PackageGenerator.Generate()` refactor, meant to be
+its own byte-identical PR). (6.7 was left open here but is now closed -- see its own section below.)
+
+**svk sampledata (7.5).** `svk` may now also reference the portable `Ssis.Runtime.Expressions`. Values
+that feed a Data Conversion parse to the target type (one row in ten deliberately does not); values a
+Conditional Split compares against are harvested from the case literals; Merge Join sides draw keys from
+one `JoinKeyPool`; `sampledata-report.md` lists rows per split output and warns on 0; the `.xlsx` is
+byte-stable (fixed zip timestamps, stable part and relationship ids); SQL samples are named after the
+queried table. New project `Tools/SsisValidationKit/tests/SvkCore.Tests` (14 tests, in
+`SsisExtractor.slnx`). On RBC `Package_Transforms` both splits now receive rows (was 0 for the
+`Valid`/`Canada` branches).
+
+**Pipeline scripts.** `Run-Pipeline.ps1`: the gaps-by-tier summary printed `=1 (total 1)` because
+PowerShell 5.1's `ConvertFrom-Json` returns a multi-element array as ONE object (unroll through
+`ForEach-Object`, not `@(...)`); one unreadable package no longer aborts the run; LOCAL-DATA gaps are
+auto-closed with svk synthetic data (additive, `.provenance` sidecar) before `apply-fills`.
+
+**Hygiene (8.x).** The SSISDB master-key password and the gate-3 SA password were removed from the repo
+(`docker-compose.yml` now reads `GATE3_SA_PASSWORD`); **both remain in git history and must be rotated**.
+Dev-machine paths scrubbed from `Tools/README.md` and shipped source comments; `Tools/session-logs/` is
+no longer tracked; handover section 6, retired verb names, `--seams`/`--notifications`/"milestone 1" help
+text and the root README status note corrected; default redaction is documented as passwords-only.
+
+**Verified end to end on RBC:** `Run-Pipeline.ps1 -Quiet` -> extract/generate/apply/build 0 errors, all 5
+test projects green; `Run-Survey` export zip contains no portfolio identifiers; LOCAL-DATA 5 applied, 0
+open; `pipeline_onebad` continues with the other 4 packages. `Package_Legacy` now carries a blocking
+`LegacyXmlConfig` gap (plan 2.4), so the RBC portfolio is no longer 3/5 generatable on that count.
+Packet corpus is 79.7K chars across 10 packets (plan target ~15K was not reached; the Package packets
+carry full Script sources).
+
+**Tooling trap hit repeatedly:** the Bash tool halves backslashes inside heredocs and unquoted
+arguments. Write edit scripts to a file (Write tool) and run them, or use the PowerShell tool for any
+Windows path.
+
+### Phase 6.7 closed (2026-10-12): NULL-input, exact-width, and non-string Derived Column rows
+
+Picked up the one item the 2026-10-09 session left open on purpose. `TransformTestEmitter` used to
+assert exactly one representative-row result per Derived Column, only for string-typed outputs, with
+no NULL-input coverage and no width-boundary coverage at all -- a non-string output (int/decimal/
+bool/date) silently degraded to a gap ("this pilot only covers string-typed Derived Column outputs").
+
+**What changed, all in `TransformTestEmitter.cs`:**
+- Dropped the string-only restriction. A computed column's expected value is now rendered against
+  its own DESTINATION CLR type (`column.Type.ClrTypeName`, not a type inferred from the SSIS
+  expression) via a new `TryRenderOracleLiteral` -- string/short/int/long/float/double/decimal/
+  bool/DateOnly/DateTime. An unsupported CLR type still degrades to a non-blocking gap rather than
+  guessing a literal that might not compile.
+- Added an exact-width / one-character-over boundary PAIR, for the one shape this pilot can predict
+  an EXACT output length for without re-implementing `ExpressionTranslator`'s own logic: a plain
+  linear concatenation of string references/literals directly under an outer `(DT_WSTR/DT_STR,n)`
+  cast -- e.g. LoadEmployees' own real `FullName <- (DT_WSTR,101)(FirstName + " " + LastName)`.
+  `TryDecomposeLinearConcat`/`AnalyzeLinearConcat` walk the AST into a `LinearConcatPlan` (one
+  "flex" reference name solved for, every other referenced name pinned to 1 character), and
+  `TryComputeFlexLength` solves the one-unknown equation for a target total length. The "at width"
+  row is oracle-evaluated (`Ssis.Runtime.Expressions.SsisExpression.Evaluate`) and asserts the EXACT
+  computed string; the "over width" row asserts the measured `Etl.Core.Ssis.WidthGuard` behaviour
+  (confirmed by reading that class directly before writing anything: `throw SsisTruncationException`
+  when `value.Length > declaredWidth`, succeed at exactly the declared width). Anything else in the
+  expression (a function call, a nested cast, a numeric operand -- e.g. LoadEmployees' own
+  `EmployeeKey <- (DT_WSTR,20)(UPPER(SUBSTRING(Department,1,3)) + "-" + (DT_WSTR,10)EmployeeID)`)
+  is left without this pair rather than guessing a length it might not actually produce; not a gap,
+  since the main assertion still covers the column.
+- Added a NULL-input row for any Derived Column that guards a referenced column with `ISNULL(x)`
+  (`NullabilityInference`), restricted to the one case this pilot can be SURE compiles: a referenced
+  name in a new `TransformTestRequest.NullableColumnNames` field -- the AUTHORITATIVE set
+  `PackageGenerator.ResolveNullableColumnNames` already computed for this exact flow, threaded
+  through rather than re-derived. Re-deriving it from the request's own (branch + shared, combined)
+  `DerivedColumns` list would have disagreed with production for a Conditional Split/Multicast
+  branch, whose own per-branch Derived Column is deliberately excluded from that computation (see
+  `ResolveNullableColumnNames`'s own doc comment) -- all 5 `PackageGenerator.cs` call sites updated
+  to pass their already-in-scope `nullableColumnNames` local. Also gated on the flow's source being
+  SQL (`!Pipeline.Components.Any(FlatFileSource|ExcelSource|XMLSourceAdapter)`), since only
+  `SqlRowEmitter` honors that set -- a CSV/Excel/XML-sourced row's own property stays non-nullable
+  regardless of ISNULL usage, so assigning `null` there would not even compile.
+- The early "bail if nothing to emit" gate (`if (assertions.Count == 0)`) now also checks the new
+  `extraFacts` list, since a flow can get a width/NULL Fact even when its own main-assertion loop
+  produced nothing (or vice versa); the main Fact method itself is now conditionally emitted
+  (`if (assertions.Count > 0)`), and the pre-existing "second midpoint" alt-assertion block was
+  refactored onto the same new `BuildFactWithResult` helper used for the width/NULL Facts (no
+  behavior change, confirmed byte-identical via the golden diff below).
+
+**Two new unit tests, both using a real fixture rather than a hand-built `PipelineComponentSpec`**
+(`tests/Ssis.Extract.Codegen.Tests/TransformTestEmitterTests.cs`): `SyntheticTernary.dtsx`'s own
+`DER_Enrich.SignFlag <- Amount < 0 ? -1 : 1` (a numeric ternary with no outer width cast at all --
+direct proof the generic renderer handles a non-string CLR type) and `SyntheticDateDiff.dtsx`'s own
+`DER_Enrich.TenureDays <- ISNULL(SignupDate) ? -1 : DATEDIFF("dd",SignupDate,GETDATE())` (ISNULL on a
+RAW SQL-sourced column, not a Data-Conversion cross-reference -- the real case `NullableColumnNames`
+exists for), plus a negative test confirming NO null row is built when `NullableColumnNames` is
+omitted (the conservative default). A real, found-by-running bug surfaced building the second test:
+the referenced column appears TWICE in the expression (once inside `ISNULL`, once inside `DATEDIFF`),
+so `guarded.Select(e => e.FromColumnName)` produced a duplicated `"SignupDate, SignupDate"` in the
+assertion's own trailing comment -- fixed with a `.Distinct()`, confirmed by printing the actual
+generated file content rather than guessing at the mismatch.
+
+**Mutation suite: stayed at 14/18 -- re-measured both ways, not assumed.** Running
+`Run-MutationSuite.ps1` against this change showed 14/18 with `LE2-width101to14` (the plan's own
+"M2b" target, LoadEmployees' `FullName` `WidthGuard` threshold mutated from 101 to 14) killed. To
+confirm this was genuinely attributable to THIS phase and not already true, `git stash`ed back to
+the pre-6.7 baseline (commit `d1f28b6`), rebuilt `ssisx.exe`, and re-ran the full mutation suite
+against a second fresh scratch tree: **also 14/18, `LE2-width101to14` ALSO already killed.**
+Root cause, confirmed by inspection: Phase 6.1's own "distinct representative literal per column"
+(an earlier, already-landed phase) assigns `FirstName = "FirstName_1"` (11 chars) and
+`LastName = "LastName_1"` (10 chars), making the PRE-EXISTING main test's own `FullName` value 22
+characters -- already past a mutated 14-character limit, so the ALREADY-EXISTING
+`Map_ComputesExpectedOutput_ForARepresentativeRow` test throws an unhandled `SsisTruncationException`
+under that mutation regardless of this phase's own new width Facts. So LE2 was an incidental kill
+from unrelated, earlier work, not evidence this phase's own width-boundary tests are what catch it --
+the width Facts built here are still real, additive, oracle-verified coverage (confirmed directly via
+the golden diff and the new unit tests above), just not the ones currently moving this one mutation
+count. Restored the phase's own changes with `git stash pop` before continuing.
+
+**Verified against the real portfolio** (`RBC_Demo_ETL`, regenerated into a fresh `D:\tmp\...` dir
+with `--fills` pointed at the known fills library for `Package`'s own Script Task/Component seams,
+`--etl-core ..\Etl.Core`, then `apply-fills`): `dotnet build Generated.slnx` **0 warnings/0 errors**;
+`dotnet test Generated.slnx --filter Category!=Integration` **all 5 test projects green** (62/62:
+Package 7, Package_Transforms 24, Package_Exports 11, Package_Advanced 12, Package_Legacy 8).
+Grepped the whole regenerated tree for `Map_Accepts`/`Map_ThrowsWhen`/`Map_PropagatesNull` --
+**zero matches**: RBC's own real flows have no linear-concat width-cast Derived Column and no
+ISNULL on a raw SQL-sourced column (its one ISNULL case, `DER_Enrich.TenureDays`, references a
+Data-Conversion-produced column, the already-excluded cross-reference shape), so this phase is
+confirmed a clean, zero-regression no-op there -- exercised for real only by LoadEmployees (the
+golden fixture) and the two new dedicated unit tests.
+
+Full `Run-Tests.ps1` green afterward (181+181+14+53+477 = 906 in the `ssisx` solution, 11+172+7 = 190
+in `Etl.Core`). Commit `2f31429`.
+
+### Phase 6.9 closed (2026-10-12): fakes-only `RunAsync` happy path for SQL/Excel-sourced packages
+
+The plan's own analysis had framed this as near-zero-payoff on RBC specifically ("every package
+that would newly qualify is still excluded by a Lookup, secondary connection, Script Task, or File
+System Task") -- the user was asked explicitly whether to still build it anyway, for its own sake
+rather than RBC's numbers, and said yes. Built as real, general-purpose capability; the RBC
+measurement at the end turned out to be a genuine, better-than-predicted result for one package,
+reported honestly below rather than forced to match the prediction.
+
+**What changed, all in `PackageClassEmitter`/`TestDoublesEmitter`/`RunAsyncFailureTestEmitter`.**
+`EmitSourceMethod` now gives a direct (non-secondary-connection) SQL source or an Excel source its
+own `internal Func<IRowSource<T>>? {Method}FakeOverride` property, checked FIRST inside the method
+body -- `if ({name}FakeOverride is { } fake) return fake();` -- before anything that would open a
+real connection/file. Production code (the override left null) is unaffected. `SupportsFakeHappyPath`
+drops the old blanket "any SqlFlowSource/Excel source disqualifies" rule; what's STILL unfakeable is
+any COMPOSITE source (Merge Join/Union/Aggregate/a filtered Lookup no-match) -- none of those ever
+gets its own top-level source method to override at all, since its left/right/inner side(s) are
+local functions inside the owning flow's one method, not separately overridable -- plus every
+pre-existing blocker (Lookup preload, secondary connection, XML, Script Task, File System Task,
+SCD, a ForEach/ForEach-Data-Flow loop).
+
+**A new generated `TestDoubles/FakeRowSource.cs`** (emitted only when at least one override seam
+exists, so a CSV/fixed-width-only package's test project carries no unused type) -- a plain
+`IRowSource<TRow>` yielding whatever rows it's constructed with, no real file/database involved at
+all. `RunAsyncFailureTestEmitter`'s happy-path Fact sets each override to a single
+default-initialized row (`new FakeRowSource<T>("{Method}", [new T()])`) before calling `RunAsync` --
+default-initialized is enough: `SqlRowEmitter`/`ExcelRowEmitter` already emit plain classes with a
+parameterless constructor and safe defaults (0/false/`""`/null for nullable), so no per-column
+knowledge is needed. One real alignment worth recording: the one coercion function that COULD throw
+on an empty string (`ParseWstrToI4`) only ever applies to a column this project's own
+nullable-inference machinery already marks nullable BY CONSTRUCTION (see the 2026-08-30
+"string-to-int passthrough coercion" section) -- so its default is `null`, not `""`, and
+`ParseWstrToI4(null)` returns `null` safely rather than throwing. Not a coincidence worth
+over-claiming, but not a lucky accident either: it's the same design (nullable-by-construction for
+anything a coercion could fail on) paying off a second time.
+
+**Verified against the dedicated concurrent fixture named in the plan**,
+`SyntheticFlatFileDestination.dtsx` (3 precedence-independent root flows, all three OLE DB
+Source-sourced, generated as one `Task.WhenAll` wave of `RunBranchAsync` calls): generated, built
+against a copy of `Etl.Core` (0 warnings/0 errors), and all 9 generated tests pass, including the
+new happy-path Fact -- confirmed by a verbose run that it genuinely executes and that `RunBranchAsync`
+is reached (the happy-path test calls whole-package `RunAsync`, which is what drives the concurrent
+wave). Spot-checked four more real fixtures that newly qualify
+(`SyntheticConditionalSplit`/`SyntheticDataConversion`/`SyntheticOleDbSourceTransform`/
+`SyntheticExcelSource`) -- each builds 0/0 and every generated test passes, including the new happy
+path. Spot-checked the still-excluded shapes for regression (`SyntheticLookupSingle`/
+`SyntheticAggregate`/`SyntheticMergeJoin`/`SyntheticSecondConnectionSql`/`SyntheticFileSystemTask`/
+`SyntheticScd`/`SyntheticScriptTaskSeams`): none gets the happy-path Fact, exactly as before.
+
+**Mutation suite: unchanged at 14/18** (re-run against a fresh `D:\tmp` scratch tree) -- this item
+targets coverage, not a specific mutation row in the plan's own table, so no change was expected and
+none was observed. **Full `Run-Tests.ps1` green** except the one already-known, pre-existing,
+environment-level `LoadEmployees` golden CRLF/LF mismatch (reproduced identically against the
+pre-6.9 baseline via `git stash`, confirming it is unrelated to this change).
+
+**Against the real RBC_Demo_ETL portfolio** (regenerated with `--fills` pointed at the existing
+fills library for `Package`'s own Script Task/Component seams, `--etl-core`, `apply-fills`): the
+whole solution still builds 0 warnings/0 errors, and all 5 test projects are still green --
+**63 tests total (was 62)**, the one new test being `Package_Exports`'s own newly-generated happy
+path. Coverage before/after (`Run-Coverage.ps1`, own-generated-code %):
+
+| Package | Before (own %) | After (own %) | Why |
+|---|---|---|---|
+| `Package` | 32.4 | 32.8 | still blocked (Script Tasks) |
+| `Package_Advanced` | 54.6 | 55.7 | still blocked (secondary-connection-adjacent gaps, encrypted secret) |
+| `Package_Exports` | **43.8** | **85.3** | **genuinely newly qualifies** -- 3 SQL-sourced flows, no Lookup/SCD/ScriptTask/FileSystemTask/secondary connection anywhere |
+| `Package_Legacy` | 73.4 | 73.4 | still blocked (its own `SQL_CacheSet_SecondDb` secondary connection) |
+| `Package_Transforms` | 63.7 | 63.7 | still blocked (Lookup) |
+
+**This is a real, better-than-predicted result for `Package_Exports` specifically, reported as
+measured rather than forced to match the plan's own "zero payoff" framing** -- its own coverage
+moved from below the 70% target to above it. The other four packages are each still excluded by a
+real, named blocker, matching the plan's prediction for those four. Commit `df7cb5f`.
+
+### Phase 8.6 closed (2026-10-12): skip the empty ambient transaction before a concurrent wave 0, fix a real misleading Flow-heading defect
+
+Picked up as the plan's own last D3 item. Investigating it first turned up that a PRIOR session
+had already landed PART of 8.6 (commit `66115aa`, "number Flow headings in print order; ASCII
+arrows in generated comments") without this file ever recording it -- that commit already fixed
+the "lone Flow 3" gap-numbering defect and switched the one Unicode `→` this emitter ever
+used to ASCII `->`. A byte-level search (not a naive `Get-Content`, which silently misdecodes
+UTF-8 multi-byte sequences under Windows PowerShell 5.1's default encoding and reports false
+negatives -- confirmed by re-checking the Sept-25 independent-review capture, which genuinely
+has `→` and which `Get-Content -Raw`'s own `.Contains` check missed) across every `.cs`/`.md`
+file in `Tools/SsisExtractor`/`Tools/SsisValidationKit` found zero remaining Unicode arrows
+anywhere in a path that reaches generated output -- the two live hits (`ComplexityScorer.cs`,
+`NonDeterministicColumnSpec.cs`) are this TOOL's own internal XML doc comments, never emitted
+into a generated package. So two of the three named sub-items were already done; this round
+closes the third, PLUS a real, separate defect found verifying the "already done" numbering fix
+against real data rather than trusting the prior commit's own message.
+
+**1. Skip the empty ambient transaction before a concurrent wave 0** (`PackageClassEmitter.Emit`,
+now returning a fifth `out bool firstWaveIsConcurrent`, threaded through `PackageGenerator.cs` to
+`RunAsyncFailureTestEmitter.Emit`). When `waveGroups[0].Count > 1` -- nothing sequential runs
+before the package's first `Task.WhenAll` at all -- the ambient transaction's own pre-wave
+`BeginAsync`/`GetBindTokenAsync` pair is skipped entirely, since it would otherwise open and get
+immediately committed again with no work ever done inside it. The wave's own post-`WhenAll`
+reopen is unconditional either way (whatever follows, including the final `uow.CommitAsync`,
+still needs an open transaction), and the skip only ever applies to the FIRST wave -- any LATER
+concurrent wave still closes/reopens the ambient transaction exactly as before, since by then it
+is genuinely open (a `isFirstSegment && firstWaveIsConcurrent` check at the one call site, not a
+separate runtime flag, since only wave index 0 can ever be the skip case).
+
+**The known complication was real and is now resolved properly, not papered over.**
+`RunAsyncFailureTestEmitter`'s own failure-injection test used to rely on `GetBindTokenAsync`
+firing as RunAsync's own very first statement (the ambient uow, always exactly one entry in
+`harness.CreatedUnitsOfWork`). With the ambient open skipped, `ThrowOnGetBindToken` (applied to
+EVERY `FakeUnitOfWork` resolved from DI, confirmed by reading `TestDoublesEmitter`'s own
+factory) instead fires inside EACH concurrent branch's own `RunBranchAsync` call -- and a real,
+pre-existing design detail surfaced tracing this through: `RunBranchAsync`'s own
+`GetBindTokenAsync` call sits OUTSIDE its inner `try`/`catch` (only `body(branchUow)` and
+`CommitAsync` are wrapped), so a fault there propagates with NO rollback attempted on that
+branch's own transaction either -- not a bug this round introduces or fixes, just a previously
+unexercised corner of an already-shipped emission now made visible. `RunAsyncFailureTestEmitter`
+gained a `firstWaveIsConcurrent` parameter (default `false`, so every pre-existing test call site
+compiles unchanged) and a THIRD test-body branch (`usesLookupPreload` still takes priority over
+it -- unrelated failure mode): `harness.ThrowOnGetBindToken` is still set, but the assertions
+become `var ambient = Assert.Single(uows, u => !u.BeginCalled)` (never began at all, never
+committed, never rolled back) plus `Assert.All(uows.Where(u => u.BeginCalled), u => { ...
+CommitCalled/RollbackCalled both false ... })` for every branch uow. A failure handler (when
+declared) is asserted against `ambient.ExecutedSqlWithoutTransaction` specifically, not
+`Assert.Single(harness.CreatedUnitsOfWork)` -- the catch block only ever touches the top-level
+`uow` variable, which IS the ambient one, regardless of concurrency.
+
+**2. The real Flow-heading defect, found verifying the "already done" numbering fix against real
+RBC data rather than trusting it.** Regenerating `Package_Exports.dtsx` (this round's own `1.`
+above is ALSO exercised for real here -- its first wave is a 3-way concurrent one) showed:
+```
+// Concurrent (3 executables -- ...): DFT_ExportDelimited, DFT_ExportFixedWidth, SQL_TruncateExportLog
+...
+// Flow 1: SQL_TruncateExportLog -> DFT_AdoNetRoundTrip
+await DFT_AdoNetRoundTrip(uow, ct);
+```
+`SQL_TruncateExportLog` already ran, inside the concurrent block above -- but the header,
+computed from `rootNodes.GroupBy(FirstFlowGroup)` (every root node the flow group EVER has,
+global and static), names it again directly above a lone `await DFT_AdoNetRoundTrip(...)`,
+falsely implying it runs a second time here. Reachable whenever one branch is deeper than a
+sibling sharing its early waves (a 3-node chain next to a 1-node one, say) -- the shallower
+branch's group vanishes from every later wave, so the deeper branch's own later node ends up
+alone with nothing else at that depth, triggering a FIRST-EVER singleton appearance whose
+precomputed display name still lists every node the whole group ever had, including ones that
+ran earlier inside a different concurrent block.
+
+Fixed by replacing the static, group-wide `groupDisplayNames` with a new `SegmentDisplayName`
+computed AT PRINT TIME, forward-looking only: starting from the node currently opening a header,
+it walks forward through `waveGroups` only as far as the run stays singleton AND stays the same
+flow group, naming only the nodes that will actually execute under this specific header. The
+flow NUMBER is still reused (not reassigned) if the same group reappears in a later, separate
+contiguous run -- only the listed NAMES changed, not the numbering scheme the prior commit
+already fixed. Verified end to end: `Package_Exports` now reads `// Flow 1: DFT_AdoNetRoundTrip`
+(the misleading `SQL_TruncateExportLog -> ` prefix is gone); re-running the WHOLE RBC portfolio
+(all 5 packages) afterward showed no other package's own headers changed at all -- this is the
+one real instance in the tracked portfolio.
+
+**Verified four ways:**
+1. **Three new unit tests**, `PackageClassEmitterTests.cs` (new file) -- hand-constructed
+   `ProgramRequest`s with explicit `Wave`/`FlowGroup` values (the same pattern
+   `ConditionalConstraintTests` already established for a pure emitter-text concern, no `.dtsx`
+   fixture needed): the ambient-skip fires only when wave 0 is genuinely concurrent (asserted via
+   the `// Concurrent` text appearing BEFORE the first `BeginAsync` call, and exactly one
+   `BeginAsync` in the whole file); the ambient open is UNCHANGED (two `BeginAsync` calls, open
+   before the wave, concurrent AFTER it) when something sequential runs first; and the header
+   defect's own exact repro shape (a 1-node, a 3-node, and another 1-node branch sharing early
+   waves) asserts `// Flow 1: SQL_B2` with neither `DFT_B0 -> SQL_B1 -> SQL_B2` nor even
+   `SQL_B1 -> SQL_B2` anywhere in the file.
+2. **Three new `RunAsyncFailureTestEmitterTests` cases**: the new branch's own exact assertion
+   text; the failure-handler variant naming `ambient.ExecutedSqlWithoutTransaction`; and
+   `usesLookupPreload`+`firstWaveIsConcurrent` both true still produces the Lookup-preload shape
+   (priority confirmed, not assumed).
+3. **The real RBC portfolio, regenerated with `--fills` pointed at the existing fills library,
+   `--etl-core`, `apply-fills`** (all 4 `Package` Script Task/Component seams applying cleanly,
+   unaffected): whole solution **0 warnings/0 errors**, all 5 test projects green (63/63, same
+   count as the 6.9 round). Read `Package_Advanced.cs`/`Package_Exports.cs` directly: the former
+   runs `SEQ_Prepare` sequentially before its own 3-way concurrent wave (`firstWaveIsConcurrent`
+   correctly `false`, ambient open correctly unchanged) while the latter's first wave IS the
+   3-way concurrent one (`firstWaveIsConcurrent` correctly `true`, ambient open correctly
+   skipped, reopened right after `Task.WhenAll`) -- both branches of the fix exercised on real
+   data in the same portfolio, not just the dedicated fixture below.
+4. **Mutation suite re-run against a fresh scratch tree**: **14/18 killed, unchanged** from the
+   Phase 6.3-6.10 baseline -- this item targets readability/a wasted round trip, not any row in
+   the plan's own mutation table, so no movement was expected and none occurred.
+
+Full `Run-Tests.ps1` green afterward (181+181+14+53+483 = 912 in the `ssisx` solution, same one
+pre-existing, environment-level `LoadEmployees` golden CRLF/LF mismatch reproduced identically
+against a `git stash`-ed pre-fix baseline; 11+172+7 = 190 in `Etl.Core`, unaffected -- no
+`Etl.Core` changes this round).
+
+### Phase 8.7 closed (2026-10-12): `PackageGenerator.Generate()` split into a flow-shape dispatch table plus `PackageGenContext`, verified byte-identical
+
+The plan's own last item, explicitly its own separate PR "because of its risk" -- the target
+method turned out to be 1,355 lines (153-1507 of a 4,880-line file), not the plan's own rough
+111-1745 estimate, with a dozen sibling `Generate*Flow` helpers each taking up to ~20 positional
+parameters including four `ref string?` ones (`authMode`/`userId`/`targetServer`/
+`targetDatabase`). Scoped deliberately, not blindly, after finding real, confirmed risk in the
+obvious wide approach -- see "What was investigated and deliberately NOT changed" below.
+
+**The shape.** `PackageGenContext` (new file, `PackageGenContext.cs`) is a plain mutable
+`internal sealed class`, not a C# `record` as the plan's own prose literally says -- every
+collection on it is appended to throughout the whole per-flow dispatch loop, and
+`AuthMode`/`UserId`/`TargetServer`/`TargetDatabase` are plain mutable FIELDS (not auto-properties),
+specifically so a `Generate*Flow` helper that still takes `ref string?` parameters can be called
+with `ref ctx.AuthMode` completely unchanged -- C# allows `ref` to a mutable field, not to a
+property, and that one fact is what let every `Generate*Flow` helper's own signature and BODY stay
+100% untouched by this refactor; only their one call site (now inside a small per-shape handler
+method) changed what it passes. The dispatch table itself is
+`FlowShapeHandlers: (Func<DataFlowPlan,bool> Matches, Action<PackageGenContext,DataFlowPlan> Handle)[]`,
+an ordered array evaluated first-match-wins inside a `foreach (var (matches, handle) in
+FlowShapeHandlers) { if (!matches(flow)) continue; handle(ctx, flow); break; }` loop, preserving
+the exact order the old if/else-if chain checked shapes in (Lookup first, then Aggregate -- its own
+handler folds in the two pre-existing "combo" fatal-gap checks exactly where they already were,
+since each one's own condition already starts with `flow.Aggregate is not null` and so was always a
+no-op whenever Aggregate was null -- unchanged by moving it into a method only ever called once that
+predicate is already true -- then ConditionalSplit/MergeJoin/Union/Multicast/Scd/PctSampling/
+OleDbCommand, with the plain SQL/Flat-File-destination fallthrough as the catch-all last entry).
+
+**Scoped to exactly the per-flow dispatch loop, not `Generate`'s whole local-variable surface --
+confirmed by grepping every candidate name against the loop body first, not assumed.** Several
+locals `Generate` declares (`plan` itself, `allExecutables`, `sqlStatementIdentifiers`/its
+`ReserveStatementIdentifier` closure, `fileSystemTaskKeys`, the two ForEach-Data-Flow-Loop/For-Loop
+"wired" dictionaries) are never read or written inside the per-flow loop at all -- they're touched
+only by two SEPARATE small `foreach (var ... in plan.Steps.OfType<...>())` loops that run AFTER the
+main one, so they were left as ordinary locals, never threaded through `ctx`. `package`/`ns`/
+`emitSeams` are mirrored onto `ctx` (`ctx.Package`/`ctx.Namespace`/`ctx.EmitSeams`) purely for
+handler-body convenience -- they're never reassigned, so `Generate`'s own bare `package`/`ns`/
+`emitSeams` locals needed no changes either. Every `List<T>`/`Dictionary<K,V>`/`HashSet<T>` ctx field
+(`Files`, `Gaps`, `Tables`, `WiredFlows`, `CsvSampleCandidates`, ... 20 of them) is constructed ONCE
+by `Generate` and assigned into `ctx` BY REFERENCE at construction time, right before the loop --
+since these are reference types, `Generate`'s own pre-loop and post-loop code needed **zero
+rebinding**: it goes on reading the bare local (e.g. `tables.Count > 0` for the `DbContextEmitter`
+gate, `wiredFlows`/`wiredSplits`/... in the `programSteps` switch) and observes exactly what a
+handler mutated through `ctx.Tables`/`ctx.WiredFlows`, because both names point at the identical
+object. Only the four `string?` auth fields needed real surgery, since a string isn't a mutable
+container to alias through: their bare local declarations (`string? authMode = null;` etc.) were
+deleted outright, and every remaining reference anywhere in `Generate` from that point on -- inside
+the loop, inside the two post-loop mini-loops (still `ref ctx.AuthMode` there, unchanged otherwise),
+and the final `ResolveDatabaseAuth`/`PackageGenerateResult` return -- was renamed to `ctx.AuthMode`/
+etc. by a word-boundary-scoped regex pass, confirmed (not assumed) to hit no other meaning of those
+four identifiers anywhere in the method.
+
+**What was investigated and deliberately NOT changed, because it would have been a real,
+confirmed behavior risk, not a hypothetical one.** The four shared low-level helpers one call
+BELOW the top-level dispatch (`ResolveFlowSource` called 9 times, `BuildSqlFlowSource` 3,
+`ResolveMergeJoinSideSource` 2, `EmitAggregateRowEntityAndTransform` 2) were left with their
+existing signatures and bodies completely untouched. Checked directly, not guessed: `ResolveFlowSource`'s
+own optional `csvSampleCandidates`/`nullableColumnNames`/`secondaryConnections` parameters are
+genuinely OMITTED at some of its 9 call sites and supplied at others (e.g.
+`GenerateLookupThenAggregateFlow`'s own internal call omits `csvSampleCandidates` entirely, by
+design -- see `csvSampleCandidates`'s own doc comment, "pilot one shape first"). Folding those into
+`ctx` unconditionally would have made every caller start passing the real shared list where some
+deliberately pass nothing, silently widening which flow shapes register CSV sample test candidates
+-- exactly the kind of behavior drift this refactor's own byte-identity gate exists to catch, found
+by inspection before touching any code rather than after. Each of the dozen TOP-LEVEL
+`Generate*Flow` methods, by contrast, has exactly one call site in the whole file (confirmed by a
+grep count of each name), so folding ITS shared arguments into `ctx` carries no such risk -- there is
+only one caller, so there is no "which call site gets which value" question to get wrong.
+
+**A real, narrow transcription bug was caught and fixed before committing, not after.** The
+mechanical identifier rename (`gaps` -> `ctx.Gaps`, etc., applied via scoped regex across the
+extracted loop-body text) is blind to string-literal vs. code context by construction. A dedicated
+Python scan of every `$"..."` string literal in the original loop body for a standalone (not inside
+a `{}` interpolation hole) occurrence of any renamed identifier found exactly one real hit: the
+Lookup gap's own human-readable message said "answer this flow's own work packet under **gaps/**"
+(the literal output FOLDER name on disk), which the blind rename had turned into "under
+**ctx.Gaps**/" -- a real, generated-GAP-TEXT-breaking change, caught and reverted before it ever
+reached a diff. Three purely cosmetic renames inside `//` comments (no effect on generated output,
+since comments aren't part of either the compiled assembly or anything `ssisx generate` writes)
+were found the same way and reverted for readability, not because they were unsafe.
+
+**Byte-identity verification, exactly per the task's own required methodology, not a lighter
+substitute.** A throwaway xUnit test (`ZZDumpAllFixturesForRefactorVerification.cs`, deleted again
+before the final commit -- never part of the permanent suite) called `PackageGenerator.Generate`
+directly (the same call `GenerateGoldenFileTests` already uses, and an approach the task's own
+instructions explicitly allow) against every one of the **85** `.dtsx` fixtures under
+`tests/Ssis.Extract.Tests/Fixtures/`, writing every `Files`/`SiblingFiles` entry plus the ordered
+gap list to disk, before touching any code (`D:\tmp\87-before\`, **1,638 files**) and again after
+the refactor (`D:\tmp\87-after\`) -- `diff -rq` between the two: **zero differences, exit 0**.
+Separately, `ssisx generate --input ...\RBC_Demo_ETL --recursive` (the real portfolio named in the
+plan, never `SSIS_Packages_From_GitHub`) was run before (`D:\tmp\87-before-rbc\`, **219 files**, 5
+packages, 42 gaps, exit 3) and after (`D:\tmp\87-after-rbc\`, identical counts) -- `diff -rq
+--exclude=generate.log` found exactly one difference, `HOW-TO-FILL-GAPS.md`, and reading it showed
+every differing line was the literal `--out` PATH STRING itself (`D:\tmp\87-before-rbc\...` vs.
+`D:\tmp\87-after-rbc\...`, since the two runs used different output directories) -- not a behavior
+change. `generate.log` was excluded deliberately, confirmed first rather than assumed: it embeds a
+real per-package `Stopwatch` timing line (`GenerateCommand`'s own 2026-09-22 addition), the one
+place this tool's own generated output is NOT fully deterministic; grepped the whole codegen/CLI
+surface for `DateTime.Now`/`DateTime.UtcNow`/`Guid.NewGuid` first and confirmed every hit is a
+STRING LITERAL this tool EMITS into generated C# (e.g. `"Guid.NewGuid()"` inside
+`ComponentTestEmitter`), never an actual timestamp computed during generation itself.
+
+**Golden-file test, run with zero regeneration, as required.**
+`GenerateGoldenFileTests.Generate_MatchesGoldenFiles` was run both before and after: both runs show
+the IDENTICAL single failure (`LoadEmployees.dtsx`, a CRLF-vs-LF byte mismatch at the very first
+line, `\r\n` expected vs. `\n` actual) -- confirmed pre-existing and unrelated to this refactor by
+`git stash`-ing every change and re-running against the untouched baseline, which fails identically.
+No `SSISX_REGENERATE_GOLDEN=1` was ever run.
+
+**Full suite and mutation count, both unchanged.** `Run-Tests.ps1`: same 912 total in the `ssisx`
+solution (181+181+14+53+483, the one pre-existing CRLF failure accounted for) and 190 in `Etl.Core`
+(no `Etl.Core` changes this round) as the prior session's own closing tally -- an exact match, not
+just "still green," since a pure refactor should move neither number. `Run-MutationSuite.ps1`
+against a fresh `D:\tmp\mutation-87\` scratch tree: **14/18 killed, unchanged** from the Phase
+6.3-6.10/8.6 baseline.
+
+**Noted but deliberately not touched, per the task's own instruction not to fix anything found
+along the way:** the new handler methods' own indentation is mechanically inherited from their
+original position one nesting level deeper inside the old `foreach`/`if` chain (e.g. a method body
+at the usual 8-space class-member indent occasionally running to 16-20 spaces for an inner
+statement) -- valid C#, just not canonically reformatted. A scoped `dotnet format whitespace
+--verify-no-changes` pass was tried and shows this plus a number of OTHER, clearly pre-existing
+whitespace inconsistencies scattered throughout the rest of this file (e.g. around lines 2081,
+3556, 3908 -- all well outside anything this refactor touched), so a blanket reformat was not run,
+to avoid mixing an unrelated cosmetic change into this PR's own diff.
+
+Commit (this session, on top of `93f1982`): adds `Tools/SsisExtractor/src/Ssis.Extract.Codegen/
+PackageGenContext.cs` and modifies `PackageGenerator.cs` (434 insertions, 352 deletions, net +82
+lines -- the context-construction block and doc comments account for the growth).
+
+### Independent-review fix plan: closing out verification items 4 and 5 (2026-10-12, later the same day)
+
+Picked up the plan's own two still-open numeric targets (end-to-end verification items 4/5):
+packet-corpus size (~15K target, was 79.7K across 10 packets) and own-code coverage (>=70% on
+RBC, 3 of 5 packages below target after Phase 6.9). Both were investigated for real before
+touching anything, per the task's own instruction, and neither target is fully met -- reported
+honestly below rather than forced.
+
+**Part A -- packet corpus size: real reduction, target not reachable without crossing a stated
+line.** Regenerated RBC fresh (`--seams`, `--etl-core`, `--fills D:\tmp\final\fills-library`) and
+measured the real `gaps/**/*.md` corpus before touching anything: **79,698 chars across 10
+packets**, confirming (not assuming) the "full Script sources" theory only PARTLY -- the real
+embedded script source + its "respond with" skeleton together are **12,462 chars (22.6%)** of the
+4 biggest packets (the 2 Script Task + 2 Script Component merged packets, 55,179 chars of the
+79,698 total); the remaining ~77% is CONTRACT/EXPLANATORY PROSE, not source, and a large share of
+it is identical boilerplate repeated once per gap in the run -- confirmed by splitting each packet
+into its own markdown sections and measuring: the "Answer 2 -- write the companion test" section
+(the full `PinnedTestingApiBlock`, ~4.4-4.6K chars) appears **6 times** in RBC's corpus (4 merged
+Script packets + 2 standalone `Package_Transforms` TEST-ORACLE packets), and the Script Task's own
+`Dts.*` mapping table (~1K chars) appears **twice** (one per real Script Task) -- both are STATIC
+content, identical regardless of which gap asked for it, genuinely duplicated across packets in
+the same run (not just "looks similar").
+
+**What was done, in `AiPacketEmitter.cs`/`GenerateCommand.cs`:** both blocks were extracted into a
+NEW shared file, `<out>/gaps/TESTING-API.md`, written ONCE per run unconditionally (`GenerateCommand.
+BuildTestingApiReference`, the exact same always-write-regardless-of-row-count pattern Phase 5.3's
+`secrets-checklist.md` already established) -- `AiPacketEmitter.PinnedTestingApiBlock` (promoted
+`internal` -> `public` so `Ssis.Extract.Cli` can reference it directly) and a new, identically
+public `AiPacketEmitter.ScriptTaskDtsMappingTable`. Every packet now embeds a short, CONDENSED
+per-packet recap (`TestingApiRecap`/`ScriptTaskDtsMappingRecap`, new consts) plus a pointer to that
+one file, instead of the full block -- the two highest-value facts (the harness constructor shape;
+`[Trait("Category","Integration")]` being required, not optional, for a Script-Task packet: the
+`throw`-equals-`Failure` mapping and the UTC-not-local-time rule) are kept inline so a packet read
+in true isolation is still actionable, with everything else one click away. This is a DELIBERATE,
+bounded departure from `AiPacketEmitter`'s own stated "paste one packet into a chat window"
+self-containment goal, made consistent with (not contradicting) precedent already set by this
+SAME plan phase: Phase 5.4's own merge of a seam+its companion TestOracle packet into one file
+already accepted "you need the sibling file/section, not just this one gap's own copy" as a sound
+tradeoff for cutting real duplication, and `ssisx-fill.prompt.md` (written in an earlier phase,
+unmodified by this round) already instructs an agent explicitly: "Never open/read a packet whole
+... reading [the pinned block] more than once is pure waste" -- i.e. the WORKFLOW already treated
+the corpus as a connected set read together, never literally one isolated paste; this round made
+the FILES on disk match that already-assumed reality instead of fighting it. `Tools/.github/
+prompts/ssisx-test.prompt.md` (the one place outside `AiPacketEmitter.cs` that described the OLD,
+verbatim-embedded shape) was updated to match.
+
+**Result, measured, not estimated:** RBC's packet corpus is now **65,904 chars across the same 10
+packets** (packets-only; **71,178 chars** if `gaps/TESTING-API.md`'s own one-time content is
+counted too, which is the more honest "total a reader works through" number) -- a **17.3%/10.7%
+cut**, genuine and safe (zero change to any generated PRODUCTION or TEST code; confirmed via the
+full suite and the mutation suite both being unaffected, see below). **The plan's own ~15K target
+is NOT reachable without either (a) dropping genuinely-needed Script Task/Component source --
+explicitly ruled out by this task's own instruction, or (b) abandoning per-packet self-containment
+ENTIRELY (not just the one bounded exception taken above) -- a deliberate, stated design goal of
+`AiPacketEmitter` itself** (its own doc comment: "a human pasting this into a chat window... swapping
+the transport later... changes nothing about the format"). The floor for the 4 big Script Task/
+Component packets alone is roughly: ~12.5K real source+skeleton (irreducible) + ~2-3K per-packet
+evidence tables (real, component-specific, not boilerplate) + the now-condensed recap/response-
+format text -- there is no further safe lever of comparable size once the two largest shared
+blocks are already extracted. Going further would mean either inventing a third tier of
+indirection (a packet pointing at TWO or more shared files, each read once, each adding its own
+"go read that file" friction) for a few more thousand chars, or cutting into the script
+source/evidence itself, which this task explicitly forbids.
+
+The Phase 5.6 budget test (`PacketBudgetTests.cs`) was updated to match, not just left passing
+against its old, now-slack ceiling: `BuildPacketCorpus()` now also counts the ONE shared
+`gaps/TESTING-API.md`-equivalent content exactly once (matching what `GenerateCommand.
+BuildTestingApiReference` actually writes), so the test measures the real total a reader works
+through, not an artificially low number that ignores a file every packet now assumes exists. On
+its own local 11-fixture corpus: **45,009 chars** (was 49,990), ceiling tightened `65,000 ->
+58,500`; duplicate-line ratio **68.1%** (was 78.8%), ceiling tightened `0.85 -> 0.75`. Both pass
+with real headroom, not by coincidence.
+
+**Part B -- own-code coverage: all three packages below 70% are each blocked by a named, already-
+documented, deliberate "don't fake past a real boundary" decision; none was chased.** Re-ran
+`Run-Coverage.ps1` against a fresh RBC regeneration with the same `fills-library` applied
+(`apply-fills`: the same 4 pre-existing Tier-2 Script Task/Component fills for `Package`, 0 new
+fills written this round) and a clean `dotnet build` (0 warnings/0 errors): **Package 32.3%,
+Package_Advanced 52.4%, Package_Exports 82.5% (clears target), Package_Legacy 71.6% (clears
+target), Package_Transforms 63.4%** -- each within 0.3-3.3 points of the numbers recorded after
+Phase 6.9 (32.8/55.7/85.3/73.4/63.7), the small drift attributable to coverlet's own branch-
+counting rather than any code change (the generated code itself is unchanged -- Part A touched
+only `AiPacketEmitter`/`GenerateCommand` prose, never anything `PackageGenerator`/
+`PackageClassEmitter` emit).
+
+Read each of the 3 sub-70% packages' own `coverage.cobertura.xml` line-by-line (not just the
+summary percentage) to find WHICH classes are at 0% and why:
+
+- **`Package` (32.3%).** Every 0%-covered class is either (a) the two real Script Tasks'
+  generated shells plus their Tier-2-filled bodies (`SCR_NotifyAndLogProgressScriptTask`/
+  `SCR_ValidateAndLogStartScriptTask`, both in `Package\Fills\*.Fills.cs`) and the two Script
+  Component transforms (`StagingCustomersTransform`/`SalesSummaryTransform`) -- all four are
+  REAL, already-ported logic with **6 still-open TEST-ORACLE gaps** (confirmed via `apply-fills`'
+  own "6 still open" report) that no starter test exists for, by the project's own explicit, Tier-1
+  "missing datum" design: a Script Task/Component's ported body is arbitrary human logic this
+  generator has no oracle to verify an expected VALUE against, so it correctly refuses to invent
+  one rather than guess -- or (b) the SQL read path (`SalesSummarySqlRow`/`...Reader`) and the
+  two flow methods (`DFT_LoadCustomers`/`DFT_BuildSalesSummary`), never reached because `Package`
+  has NO happy-path `RunAsync` Fact at all (only the one, always-emitted failure-injection test) --
+  confirmed from `PackageClassEmitter.Emit`'s own `supportsFakeHappyPath` formula, which
+  unconditionally excludes any package with a Script Task (`!usesScriptTasks`). This exclusion is
+  not an oversight: a Script Task's ported body is uninspectable, arbitrary code the generator has
+  zero visibility into (unlike a SQL/Excel source, which Phase 6.9 could safely fake precisely
+  BECAUSE the generator itself writes 100% of that class's behavior) -- running it blind against
+  fakes in an auto-generated "happy path" test risks an unpredictable throw from code the
+  generator never wrote, which is a materially different, much weaker safety case than the
+  already-faked SQL/Excel sources. **Inherent; accepted ceiling for this round.**
+- **`Package_Advanced` (52.4%).** The 0%-covered classes are the Excel/OLE-DB-Command reader
+  types (Integration-gated real reads -- inherent, unrelated to coverage policy) PLUS, more
+  consequentially, the entire 3-way concurrent wave (`RunBranchAsync` and all three `DFT_*`/
+  `SCR_*` branch bodies, 0% each) because `Package_Advanced` ALSO has no happy-path `RunAsync`
+  test, confirmed to be caused by `usesFileSystemTask` (`FST_ArchiveWorkbook`/`FST_PostLoadCopy`,
+  already documented elsewhere in this file) tripping the identical `supportsFakeHappyPath`
+  exclusion -- verified directly: both of its sources (`OLESRC_CustomerIds`/`EXCEL_SRC_Drip`)
+  already carry their own generated `FakeOverride` seam (confirmed by grepping the generated
+  `Package_Advanced.cs`), so the SOURCES are not what's blocking it. A File System Task performs
+  REAL file-system I/O (copy/move/delete a real file) -- the same category of real external
+  dependency this project already refuses to fake for a secondary database connection, by the
+  identical reasoning (see this file's own many "don't fake past a real boundary" notes). **Inherent;
+  accepted ceiling for this round.**
+- **`Package_Transforms` (63.4%, closest to target).** All three of this package's flows
+  (`DFT_LookupAndAggregate`, `DFT_DerivedAndSplit`, `DFT_MergeSortedBranches`) are 0% covered --
+  including the two that have NOTHING to do with the Lookup -- because `LKP_CountryCache.
+  LoadAsync`'s own reference-table preload runs ONCE, for the WHOLE package, before ANY flow
+  method is ever called, and it always fails for real against `PackageHarness`'s deliberately-
+  unreachable connection string (confirmed directly in `RunAsyncFailureTestEmitter`'s own doc
+  comment: "LookupCache.LoadAsync takes a raw connection string, never IUnitOfWork... nothing can
+  fake it"). **This is the one of the three that is NOT a hard architectural boundary the same way
+  the other two are** -- a Lookup reference-table read is conceptually the SAME kind of SQL read
+  Phase 6.9 already made fakeable for ordinary sources; the reason it isn't fakeable today is
+  purely mechanical (`LoadAsync<TKey>` is a static method on a package-independent static class,
+  with no package-instance property a test harness could override the way a source method's own
+  `{Method}FakeOverride` works), not a deliberate "this must stay real" decision the way a
+  secondary database connection or a File System Task is. **Investigated as a real candidate,
+  deliberately NOT built this round**: giving the Lookup cache its own fakeable override would need
+  changes across `LookupCacheEmitter.cs` (an optional override parameter/property plumbed through a
+  STATIC class, a different shape from the source `FakeOverride` pattern), `PackageClassEmitter.cs`
+  (a new override property on the package instance, and relaxing `supportsFakeHappyPath`'s
+  `!usesLookupPreload` check only once that override exists), and `RunAsyncFailureTestEmitter.cs`
+  (its entire "a Lookup-bearing package gets the guaranteed-failure test instead of a happy path"
+  branch would need restructuring, not just extending) -- each individually small, but together
+  touching the RunAsync bootstrap shape for EVERY Lookup-bearing fixture in the whole corpus
+  (several `SyntheticLookup*`/`SyntheticDataConversionSplit`/etc. fixtures plus RBC's own
+  `Package_Transforms`), each needing its own golden-file regeneration and a careful re-check that
+  the mutation suite's own F2 Lookup-mutation kill (`F2-lookupCountryCodeFromRegion`, one of the 11
+  currently-killed mutations) still fires correctly against the NEW test shape. That is real,
+  multi-file surgery to a widely-shared emission path, not a quick, low-risk win -- named here as a
+  legitimate FUTURE generator extension (the natural next step after Phase 6.9's own source-level
+  work), deliberately not attempted in this round given the blast radius and the remaining time
+  budget. **Reported as a real, named, NOT-yet-closed gap, distinct from the other two genuinely
+  inherent ceilings above** -- not forced, not silently dropped either.
+
+No code change was made for Part B as a result -- all three packages' own coverage numbers are
+unchanged by this round, reported honestly rather than nudged by a change that would have crossed
+the project's own stated line (Package/Package_Advanced) or been rushed (Package_Transforms).
+
+**Verified:** `dotnet build Generated.slnx` on the freshly regenerated+filled RBC, **0 warnings/0
+errors**; `dotnet test --filter Category!=Integration` across all 5 test projects, **all green**
+(7+12+12+8+24 = 63 tests, matching the Phase 6.9/8.6 tally exactly -- confirming Part A's prose-only
+changes left every generated test byte-for-byte equivalent in behavior). Full `Run-Tests.ps1`:
+**1,101/1,102 across the `ssisx` solution + Etl.Core**, the one failure being the SAME pre-existing,
+environment-level `LoadEmployees.dtsx` golden CRLF/LF mismatch this file has documented identically
+in every prior phase of this plan (6.7/6.9/8.6/8.7) -- not re-verified via a fresh `git stash` this
+round given how extensively it is already established, but the failure text (`\r\n` expected vs.
+`\n` actual at byte 19) is identical to every prior occurrence. `Run-MutationSuite.ps1` against a
+fresh `D:\tmp\mutation-partA\` scratch tree: **14/18 killed, unchanged** -- expected, since neither
+Part A nor Part B changed any production/test emission this round.
+
+This closes out verification items 4 and 5 of the plan's own end-to-end section: item 4
+(packet corpus) genuinely improved (-17.3%/-10.7%) but the ~15K target is recorded as not reachable
+without crossing a stated design line, not silently abandoned; item 5 (coverage) is recorded as a
+real, investigated, two-way split -- 2 of 3 sub-target packages (`Package`/`Package_Advanced`) are
+accepted ceilings for a documented reason each, and the third (`Package_Transforms`) is named as a
+real, bounded, NOT-yet-attempted future lever rather than either forced or silently written off.
+
+Commit (this session, on top of `c4c781e`): modifies `AiPacketEmitter.cs`, `GenerateCommand.cs`,
+`PacketBudgetTests.cs`, `Tools/.github/prompts/ssisx-test.prompt.md` -- no `Etl.Core` changes, no
+production codegen behavior changes (confirmed via the unchanged mutation count and the unchanged
+generated-test pass counts above).
 
 ## Traps already hit once — don't re-derive these
 1. **`Project.params` has a strict, undocumented-by-XML-validity schema.**

@@ -140,7 +140,7 @@ internal static class ApplyFillsCommand
         var gapsPath = Path.Combine(outDir, "gaps.json");
         if (!File.Exists(gapsPath))
         {
-            Console.Error.WriteLine($"error: {gapsPath} not found -- run 'ssisx generate --out {outDir} --seams' first.");
+            Console.Error.WriteLine($"error: {gapsPath} not found -- run 'ssisx generate --out {outDir}' first.");
             return 2;
         }
 

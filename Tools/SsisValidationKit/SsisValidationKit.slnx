@@ -3,4 +3,7 @@
     <Project Path="src/SvkCli/SvkCli.csproj" />
     <Project Path="src/SvkCore/SvkCore.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SvkCore.Tests/SvkCore.Tests.csproj" />
+  </Folder>
 </Solution>

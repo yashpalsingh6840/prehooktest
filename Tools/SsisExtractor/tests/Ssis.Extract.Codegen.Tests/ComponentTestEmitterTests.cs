@@ -137,12 +137,15 @@ public class ComponentTestEmitterTests
             "MyPackage.Tests", "MyPackage", "MyPackage.Sql", "MyRow",
             "OLECMD_SetFlag", "EXEC dbo.usp_SetFlag {0}", ["CustomerID"], columns);
 
+        var customerIdLiteral = TransformTestEmitter.RepresentativeLiteral("int", "CustomerID");
+        var notesLiteral = TransformTestEmitter.RepresentativeLiteral("string", "Notes");
+
         Assert.NotNull(file);
-        Assert.Contains("new MyRow { CustomerID = 7, Notes = \"Sample\" },", file!.Content);
+        Assert.Contains($"new MyRow {{ CustomerID = {customerIdLiteral}, Notes = {notesLiteral} }},", file!.Content);
         Assert.Contains("row => new object?[] { row.CustomerID }", file.Content);
         Assert.Contains("Assert.Equal(2, uow.ExecutedParameterizedSql.Count);", file.Content);
         Assert.Contains("Assert.Equal(\"EXEC dbo.usp_SetFlag {0}\", call.Sql);", file.Content);
-        Assert.Contains("Assert.Equal(new object?[] { 7 }, call.Parameters);", file.Content);
+        Assert.Contains($"Assert.Equal(new object?[] {{ {customerIdLiteral} }}, call.Parameters);", file.Content);
     }
 
     [Fact]
@@ -190,16 +193,16 @@ public class ComponentTestEmitterTests
             "MyPackage.Mapping", "MyMapper", leftKey, rightKey, columns);
 
         Assert.NotNull(file);
-        Assert.Contains("new MyLeftRow { CustomerID = \"123\", Email = \"Sample\" };", file!.Content);
-        Assert.Contains("new MyRightRow { CustomerID = \"123\", ContactPhone = \"Sample\" };", file.Content);
+        Assert.Contains("new MyLeftRow { CustomerID = \"123\", Email = \"Email_1\" };", file!.Content);
+        Assert.Contains("new MyRightRow { CustomerID = \"123\", ContactPhone = \"ContactPhone_1\" };", file.Content);
         Assert.Contains("Assert.Equal((int?)123, MyMapper.LeftKey(left));", file.Content);
         Assert.Contains("Assert.Equal((int?)123, MyMapper.RightKey(right));", file.Content);
-        Assert.Contains("Assert.Equal(\"Sample\", matched.Email);", file.Content);
-        Assert.Contains("Assert.Equal(\"Sample\", matched.ContactPhone);", file.Content);
+        Assert.Contains("Assert.Equal(\"Email_1\", matched.Email);", file.Content);
+        Assert.Contains("Assert.Equal(\"ContactPhone_1\", matched.ContactPhone);", file.Content);
         // The unmatched-left-row scenario: left-side columns still assert their value; the
         // right-side one asserts null instead.
         Assert.Contains("MyMapper.Map(left, null);", file.Content);
-        Assert.Contains("Assert.Equal(\"Sample\", unmatched.Email);", file.Content);
+        Assert.Contains("Assert.Equal(\"Email_1\", unmatched.Email);", file.Content);
         Assert.Contains("Assert.Null(unmatched.ContactPhone);", file.Content);
     }
 
@@ -297,8 +300,11 @@ public class ComponentTestEmitterTests
         var file = ComponentTestEmitter.EmitMulticastTest(
             "MyPackage.Tests", "MyPackage", "MyPackage.Csv", "MyRow", "DFT_FixedWidthImport", columns, branches);
 
+        var customerIdLiteral = TransformTestEmitter.RepresentativeLiteral("string", "CustomerID");
+        var countryCodeLiteral = TransformTestEmitter.RepresentativeLiteral("string", "CountryCode");
+
         Assert.NotNull(file);
-        Assert.Contains("new MyRow { CustomerID = \"Sample\", CountryCode = \"Sample\" },", file!.Content);
+        Assert.Contains($"new MyRow {{ CustomerID = {customerIdLiteral}, CountryCode = {countryCodeLiteral} }},", file!.Content);
         Assert.Contains("new ConditionalSplitBranch<MyRow, CustomerFixedImport>(\"Multicast Output 1\", new CustomerFixedImportTransform(), new SqlBulkSink<CustomerFixedImport>(Options.Create(new BulkCopyOptions()), NullLogger<SqlBulkSink<CustomerFixedImport>>.Instance)),", file.Content);
         Assert.Contains("new FlatFileBulkSink<AuditTrail>(tempFile1, true, null,", file.Content);
         Assert.Contains("Assert.Single(uow.BulkInserts);", file.Content);

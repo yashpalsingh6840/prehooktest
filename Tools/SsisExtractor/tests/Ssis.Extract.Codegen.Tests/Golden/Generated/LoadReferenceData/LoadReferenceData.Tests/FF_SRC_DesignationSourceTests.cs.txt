@@ -40,4 +40,22 @@ public class FF_SRC_DesignationSourceTests
 
         Assert.NotNull(rows);
     }
+
+    [Fact]
+    public async Task FF_SRC_Designation_MapsEachColumnToItsOwnProperty_FromTheSampleData()
+    {
+        using var harness = new PackageHarness(useSampleDataForFileSources: true);
+        var package = harness.Package();
+        var source = package.FF_SRC_Designation();
+
+        var rows = new List<DesignationCsvRow>();
+        await foreach (var row in source.ReadAsync(CancellationToken.None)) rows.Add(row);
+
+        Assert.NotEmpty(rows);
+        Assert.Equal(7, rows[0].DesignationID);
+        Assert.Equal("Designatio", rows[0].DesignationCode);
+        Assert.Equal("Title_1", rows[0].Title);
+        Assert.Equal(10, rows[0].JobLevel);
+        Assert.Equal("Band_", rows[0].Band);
+    }
 }

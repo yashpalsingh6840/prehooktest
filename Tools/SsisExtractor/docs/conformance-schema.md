@@ -1,4 +1,4 @@
-# `ssisx conformance` — gate 1 output
+# `ssisx extract` — gate 1 output
 
 Gate 1 of [`Migration-Validation-Plan.md`](../../../Docs/Migration-Validation-Plan.md) §3:
 turn the extracted spec into the list of obligations a replacement must satisfy, and
@@ -11,13 +11,13 @@ can gate on.
 
 ```powershell
 # first run: generates rules + an all-Pending claims stub per package
-ssisx conformance --input ..\..\SSIS --out out
+ssisx extract --input ..\..\SSIS --out out
 
 # later runs: re-reads your edited claims, reports progress
-ssisx conformance --input ..\..\SSIS --out out
+ssisx extract --input ..\..\SSIS --out out
 
 # in CI: exit 1 unless every obligation is Implemented or explained-NotApplicable
-ssisx conformance --input ..\..\SSIS --out out --check
+ssisx extract --input ..\..\SSIS --out out --check
 ```
 
 ## What it writes

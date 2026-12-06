@@ -116,22 +116,34 @@ public static class ComponentTestEmitter
         string fileSourceKey,
         bool hasHeader,
         string rowTerminator,
-        PipelineComponentSpec destinationComponent)
+        PipelineComponentSpec destinationComponent,
+        IReadOnlyList<FlatFileColumnFormatSpec>? columns = null,
+        string? headerLine = null)
     {
         var resolved = PipelineResolver.ResolveDestinationInput(destinationComponent);
         // Independently reproduces EntityEmitter's own identifier mapping -- see
         // PackageGenerator.MakeColumnIdentifierResolver's own doc comment.
         var identifierOf = PackageGenerator.MakeColumnIdentifierResolver();
-        var propertyInits = new List<string>();
+        var row1Inits = new List<string>();
+        var row2Inits = new List<string>();
         foreach (var column in resolved.Columns)
         {
             if (column.Type is not { } clrType) continue;
-            propertyInits.Add($"{identifierOf(column.ExternalColumnName)} = {TransformTestEmitter.RepresentativeLiteral(clrType.ClrTypeName)}");
+            var id = identifierOf(column.ExternalColumnName);
+            var literal = TransformTestEmitter.RepresentativeLiteral(clrType.ClrTypeName, column.ExternalColumnName);
+            row1Inits.Add($"{id} = {literal}");
+            // Row 2 deliberately overflows a fixed-width string column, so truncation is exercised
+            // (SSIS truncates silently, never errors) rather than only padding.
+            var fixedWidth = columns?.FirstOrDefault(c => c.PropertyName == id)?.FixedWidth;
+            row2Inits.Add(clrType.ClrTypeName == "string" && fixedWidth is { } w
+                ? $"{id} = new string('Z', {w + 5})"
+                : $"{id} = {literal}");
         }
 
-        if (propertyInits.Count == 0) return new EmitResult([], []);
+        if (row1Inits.Count == 0) return new EmitResult([], []);
 
-        var initializer = string.Join(", ", propertyInits);
+        var initializer1 = string.Join(", ", row1Inits);
+        var initializer2 = string.Join(", ", row2Inits);
         var expectedLines = hasHeader ? 3 : 2; // header (if any) + 2 synthesized rows
 
         var lines = new List<string>
@@ -162,8 +174,8 @@ public static class ComponentTestEmitter
             "",
             "        var rows = new[]",
             "        {",
-            $"            new {entityName} {{ {initializer} }},",
-            $"            new {entityName} {{ {initializer} }},",
+            $"            new {entityName} {{ {initializer1} }},",
+            $"            new {entityName} {{ {initializer2} }},",
             "        };",
             "",
             "        var written = await sink.WriteAsync(uow, ToAsyncEnumerable(rows), CancellationToken.None);",
@@ -178,14 +190,44 @@ public static class ComponentTestEmitter
         // The row/line terminator is whatever the destination's own last physical column's
         // delimiter decodes to (FlatFileBulkSink/ResolveFlatFileSink both build header and data
         // rows the same way -- see that method's own doc comment) -- splitting on it directly
-        // rather than assuming "\r\n" universally, and skipping the count assertion entirely on
+        // rather than assuming CRLF universally, and skipping the count assertion entirely on
         // the one case (an empty terminator) where a line count is not a meaningful concept.
         if (!string.IsNullOrEmpty(rowTerminator))
             lines.Add($"        Assert.Equal({expectedLines}, text.Split({ProgramEmitter.CSharpStringLiteral(rowTerminator)}, StringSplitOptions.RemoveEmptyEntries).Length);");
 
+        // Exact-content assertion: the physical layout (column ORDER, fixed WIDTHS, DELIMITERS,
+        // header) is baked in here as literals taken from the connection manager, independent of
+        // the generated sink's own configuration -- so a changed width/delimiter/column order in
+        // the production wiring no longer passes. Cell values come from the rows themselves.
+        if (columns is { Count: > 0 })
+        {
+            var parts = new List<string>();
+            if (!string.IsNullOrEmpty(headerLine)) parts.Add(ProgramEmitter.CSharpStringLiteral(headerLine));
+            foreach (var rowVar in new[] { "rows[0]", "rows[1]" })
+            {
+                foreach (var c in columns)
+                {
+                    var width = c.FixedWidth is { } w ? w.ToString() : "null";
+                    parts.Add($"Cell({rowVar}.{c.PropertyName}, {width}, {ProgramEmitter.CSharpStringLiteral(c.Delimiter)})");
+                }
+            }
+            lines.Add($"        var expected = {string.Join(" + ", parts)};");
+            lines.Add("        Assert.Equal(expected, text);");
+        }
+
         lines.Add("    }");
         lines.AddRange(new List<string>
         {
+            "",
+            "    // A fixed-width column pads short values and silently truncates long ones (measured",
+            "    // against real SSIS); a delimited column writes the raw text. Either way the column's",
+            "    // delimiter follows.",
+            "    private static string Cell(object? value, int? width, string delimiter)",
+            "    {",
+            "        var raw = value?.ToString() ?? \"\";",
+            "        var text = width is { } w ? (raw.Length >= w ? raw.Substring(0, w) : raw.PadRight(w)) : raw;",
+            "        return text + delimiter;",
+            "    }",
             "",
             $"    private static async IAsyncEnumerable<{entityName}> ToAsyncEnumerable(IEnumerable<{entityName}> items)",
             "    {",
@@ -196,6 +238,107 @@ public static class ComponentTestEmitter
         });
 
         return new EmitResult([new GeneratedFile($"{entityName}SinkTests.cs", Rendering.JoinLines(lines))], []);
+    }
+
+    /// <summary>Everything <see cref="EmitLookupTransformTest"/> needs about one Lookup flow's
+    /// generated transform, captured by <c>PackageGenerator.GenerateLookupFlow</c>.
+    /// <paramref name="Copies"/> pairs each destination (entity) column the Lookup populates with
+    /// the reference column it copies from; <paramref name="ReferenceColumns"/> is every mapped
+    /// reference column in cache declaration order (identifier resolution must mirror
+    /// <c>LookupCacheEmitter</c>).</summary>
+    public sealed record LookupTransformTestCandidate(
+        string TransformClassName, string RowTypeNamespace, string RowTypeName,
+        string EntityNamespace, string EntityName, string CacheClassName,
+        string JoinInputColumn, string KeyClrType,
+        IReadOnlyList<(string EntityColumn, string ReferenceColumn)> Copies,
+        IReadOnlyList<(string Name, string ClrType)> ReferenceColumns);
+
+    /// <summary>Unit test for a Lookup flow's own transform: a fake reference cache whose columns
+    /// each hold a DISTINCT value, then one assertion per copied column naming the reference
+    /// column it must come from (so a swapped mapping, e.g. CountryCode taken from Region, fails),
+    /// plus the fail-on-no-match behaviour of an empty cache.</summary>
+    public static GeneratedFile? EmitLookupTransformTest(string testNamespace, string rootNamespace, LookupTransformTestCandidate c)
+    {
+        if (c.Copies.Count == 0) return null;
+
+        string keyLiteral;
+        try { keyLiteral = TransformTestEmitter.RepresentativeLiteral(c.KeyClrType, c.JoinInputColumn); }
+        catch (NotSupportedException) { return null; }
+
+        // Mirrors LookupCacheEmitter: one resolver over the mapped reference columns, in order.
+        var refIdentifierOf = PackageGenerator.MakeColumnIdentifierResolver();
+        var refInits = new List<string>();
+        var refPropertyByName = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (name, clrType) in c.ReferenceColumns)
+        {
+            var id = refIdentifierOf(name);
+            refPropertyByName[name] = id;
+            try { refInits.Add($"{id} = {TransformTestEmitter.RepresentativeLiteral(clrType, name)}"); }
+            catch (NotSupportedException) { return null; }
+        }
+
+        var cls = PackageGenerator.SanitizeIdentifier(c.TransformClassName);
+        var keyProp = PackageGenerator.SanitizeIdentifier(c.JoinInputColumn);
+        var asserts = new List<string>();
+        foreach (var (entityColumn, referenceColumn) in c.Copies)
+        {
+            if (!refPropertyByName.TryGetValue(referenceColumn, out var refProp)) return null;
+            asserts.Add($"        Assert.Equal(referenceRow.{refProp}, result.{PackageGenerator.SanitizeIdentifier(entityColumn)});");
+        }
+
+        var cache = $"{c.CacheClassName}.ReferenceRow";
+        var lines = new List<string>
+        {
+            "// <auto-generated>",
+            $"// Generated by `ssisx generate` -- a STARTER unit test for {c.TransformClassName}'s Lookup join: each",
+            "// copied column must come from its OWN reference column (every reference column holds a",
+            "// distinct value), and a join key with no cache entry must fail, as SSIS does when the",
+            "// Lookup has no no-match output. Regenerating this file freely discards any hand edits.",
+            "// </auto-generated>",
+            "#nullable enable",
+            "using System;",
+            "using System.Collections.Generic;",
+            "using Etl.Core.Abstractions;",
+            $"using {c.RowTypeNamespace};",
+            $"using {c.EntityNamespace};",
+            $"using {rootNamespace}.Mapping;",
+            "using Xunit;",
+            "",
+            $"namespace {testNamespace};",
+            "",
+            $"public class {cls}LookupTests",
+            "{",
+            "    [Fact]",
+            "    public void Map_CopiesEachColumn_FromItsOwnReferenceColumn()",
+            "    {",
+            $"        var key = {keyLiteral};",
+            $"        var referenceRow = new {cache} {{ {string.Join(", ", refInits)} }};",
+            $"        var lookup = new Dictionary<{c.KeyClrType}, {cache}> {{ [key] = referenceRow }};",
+            $"        var transform = new {c.TransformClassName}(lookup);",
+            $"        var row = new {c.RowTypeName} {{ {keyProp} = key }};",
+            $"        var ctx = new RowContext(RowNumber: 1, LoadedAtUtc: new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc), SourceName: \"{c.TransformClassName}\");",
+            "",
+            "        var result = transform.Map(row, in ctx);",
+            "",
+        };
+        lines.AddRange(asserts);
+        lines.AddRange(new[]
+        {
+            "    }",
+            "",
+            "    [Fact]",
+            "    public void Map_Throws_WhenTheJoinKeyHasNoCacheEntry()",
+            "    {",
+            $"        var transform = new {c.TransformClassName}(new Dictionary<{c.KeyClrType}, {cache}>());",
+            $"        var row = new {c.RowTypeName} {{ {keyProp} = {keyLiteral} }};",
+            $"        var ctx = new RowContext(RowNumber: 1, LoadedAtUtc: new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc), SourceName: \"{c.TransformClassName}\");",
+            "",
+            "        Assert.Throws<KeyNotFoundException>(() => transform.Map(row, in ctx));",
+            "    }",
+            "}",
+        });
+
+        return new GeneratedFile($"{cls}LookupTests.cs", Rendering.JoinLines(lines));
     }
 
     /// <summary>"Source -- CSV/fixed-width" (and, since Phase 5 of the unsupported-component-types
@@ -215,7 +358,8 @@ public static class ComponentTestEmitter
     /// <see cref="TestDoublesEmitter"/>, so no <c>KeyNotFoundException</c> either way).</summary>
     public static GeneratedFile EmitFileSourceTest(
         string testNamespace, string rootNamespace, string rowTypeNamespace, string rowTypeName,
-        string sourceMethodName, bool sourceNeedsUow, string componentName, StorageMode storage = StorageMode.Local)
+        string sourceMethodName, bool sourceNeedsUow, string componentName,
+        IReadOnlyList<SampleDataColumn>? sampleColumns = null, StorageMode storage = StorageMode.Local)
     {
         var nameLiteral = ProgramEmitter.CSharpStringLiteral(componentName);
         var uowArg = sourceNeedsUow ? "uow" : "";
@@ -268,6 +412,26 @@ public static class ComponentTestEmitter
         lines.Add("");
         lines.Add("        Assert.NotNull(rows);");
         lines.Add("    }");
+        if (sampleColumns is { Count: > 0 } && !sourceNeedsUow)
+        {
+            // Reads the tool-synthesized sample (every column carries a distinct value), so each
+            // header/position must map to ITS OWN property -- a source wired to the wrong column fails.
+            lines.Add("");
+            lines.Add("    [Fact]");
+            lines.Add($"    public async Task {sourceMethodName}_MapsEachColumnToItsOwnProperty_FromTheSampleData()");
+            lines.Add("    {");
+            lines.Add("        using var harness = new PackageHarness(useSampleDataForFileSources: true);");
+            lines.Add("        var package = harness.Package();");
+            lines.Add($"        var source = package.{sourceMethodName}();");
+            lines.Add("");
+            lines.Add($"        var rows = new List<{rowTypeName}>();");
+            lines.Add("        await foreach (var row in source.ReadAsync(CancellationToken.None)) rows.Add(row);");
+            lines.Add("");
+            lines.Add("        Assert.NotEmpty(rows);");
+            foreach (var column in sampleColumns)
+                lines.Add($"        Assert.Equal({column.ExpectedLiteral}, rows[0].{PackageGenerator.SanitizeIdentifier(column.PropertyName)});");
+            lines.Add("    }");
+        }
         lines.Add("}");
 
         return new GeneratedFile($"{sourceMethodName}SourceTests.cs", Rendering.JoinLines(lines));
@@ -626,7 +790,7 @@ public static class ComponentTestEmitter
         foreach (var column in sourceColumns)
         {
             if (column.Type is not { } clrType) continue;
-            literalsByName[column.PipelineColumnName] = TransformTestEmitter.RepresentativeLiteral(clrType.ClrTypeName);
+            literalsByName[column.PipelineColumnName] = TransformTestEmitter.RepresentativeLiteral(clrType.ClrTypeName, column.PipelineColumnName);
         }
 
         if (parameterColumnNames.Count == 0) return null;
@@ -861,7 +1025,7 @@ public static class ComponentTestEmitter
         foreach (var column in sourceColumns)
         {
             if (column.Type is not { } clrType) continue;
-            literalsByName[column.PipelineColumnName] = TransformTestEmitter.RepresentativeLiteral(clrType.ClrTypeName);
+            literalsByName[column.PipelineColumnName] = TransformTestEmitter.RepresentativeLiteral(clrType.ClrTypeName, column.PipelineColumnName);
         }
         if (literalsByName.Count == 0) return null;
 
@@ -1016,7 +1180,8 @@ public static class ComponentTestEmitter
         string sourceRowTypeNamespace, string sourceRowTypeName,
         string aggregateRowTypeNamespace, string aggregateRowTypeName,
         string componentName, string groupByPropertyName, string groupByKeyClrType,
-        IReadOnlyList<AggregateSourceTestFunction> functions)
+        IReadOnlyList<AggregateSourceTestFunction> functions,
+        string? packageClassName = null, string? helperBaseName = null)
     {
         if (functions.Count == 0) return null;
         if (functions.Any(f => f.AggregationTypeRaw != 1)) return null;
@@ -1062,6 +1227,7 @@ public static class ComponentTestEmitter
             "using Etl.Core.Data;",
             $"using {sourceRowTypeNamespace};",
         };
+        if (packageClassName is not null) lines.Add($"using {rootNamespace};");
         if (!string.Equals(sourceRowTypeNamespace, aggregateRowTypeNamespace, StringComparison.Ordinal))
             lines.Add($"using {aggregateRowTypeNamespace};");
         lines.Add("using Xunit;");
@@ -1080,20 +1246,32 @@ public static class ComponentTestEmitter
         lines.Add($"            {RowInit("GroupA", nullOutFirstFunction: false)},");
         lines.Add($"            {RowInit("GroupB", nullOutFirstFunction: false)},");
         lines.Add("        };");
-        lines.Add($"        var source = new AggregateRowSource<{sourceRowTypeName}, string, {aggregateRowTypeName}>(");
-        lines.Add($"            {ProgramEmitter.CSharpStringLiteral(componentName)},");
-        lines.Add("            new StubRowSource(rows),");
-        lines.Add($"            row => row.{groupByIdentifier},");
-        lines.Add($"            (key, groupedRows) => new {aggregateRowTypeName}");
-        lines.Add("            {");
-        lines.Add($"                {groupByIdentifier} = key,");
-        for (var i = 0; i < functions.Count; i++)
+        if (packageClassName is not null && helperBaseName is not null)
         {
-            var fn = functions[i];
-            var comma = i < functions.Count - 1 ? "," : "";
-            lines.Add($"                {PackageGenerator.SanitizeIdentifier(fn.OutputPropertyName)} = groupedRows.Count(r => r.{PackageGenerator.SanitizeIdentifier(fn.SourcePropertyName)} != null){comma}");
+            // Production key selector + projection, not a re-implementation of them.
+            lines.Add($"        var source = new AggregateRowSource<{sourceRowTypeName}, string, {aggregateRowTypeName}>(");
+            lines.Add($"            {ProgramEmitter.CSharpStringLiteral(componentName)},");
+            lines.Add("            new StubRowSource(rows),");
+            lines.Add($"            {packageClassName}.{helperBaseName}_GroupKey,");
+            lines.Add($"            {packageClassName}.{helperBaseName}_Project);");
         }
-        lines.Add("            });");
+        else
+        {
+            lines.Add($"        var source = new AggregateRowSource<{sourceRowTypeName}, string, {aggregateRowTypeName}>(");
+            lines.Add($"            {ProgramEmitter.CSharpStringLiteral(componentName)},");
+            lines.Add("            new StubRowSource(rows),");
+            lines.Add($"            row => row.{groupByIdentifier},");
+            lines.Add($"            (key, groupedRows) => new {aggregateRowTypeName}");
+            lines.Add("            {");
+            lines.Add($"                {groupByIdentifier} = key,");
+            for (var i = 0; i < functions.Count; i++)
+            {
+                var fn = functions[i];
+                var comma = i < functions.Count - 1 ? "," : "";
+                lines.Add($"                {PackageGenerator.SanitizeIdentifier(fn.OutputPropertyName)} = groupedRows.Count(r => r.{PackageGenerator.SanitizeIdentifier(fn.SourcePropertyName)} != null){comma}");
+            }
+            lines.Add("            });");
+        }
         lines.Add("");
         lines.Add($"        var results = new List<{aggregateRowTypeName}>();");
         lines.Add("        await foreach (var row in source.ReadAsync(CancellationToken.None)) results.Add(row);");
@@ -1133,7 +1311,7 @@ public static class ComponentTestEmitter
     /// <c>SsisFn.ToNullable*</c> body actually computes for the SAME raw string. Null means this
     /// pilot has nothing safe to assert (an unsupported Data Conversion target, or DT_WSTR with no
     /// declared width -- see that method's own doc comment).</summary>
-    private static RawAssignment? ResolveRawAssignment(string rawColumnClrType, string? conversionTargetType, int? conversionLength)
+    private static RawAssignment? ResolveRawAssignment(string rawColumnClrType, string? conversionTargetType, int? conversionLength, string? columnName = null)
     {
         if (conversionTargetType is not null)
         {
@@ -1141,7 +1319,9 @@ public static class ComponentTestEmitter
             return rep is { } r ? new RawAssignment(r.RawLiteral, r.ExpectedLiteral) : null;
         }
 
-        var literal = TransformTestEmitter.RepresentativeLiteral(rawColumnClrType);
+        // Column-specific value, so two columns of the same type are never interchangeable
+        // (a mapper wired to the wrong column would otherwise pass).
+        var literal = TransformTestEmitter.RepresentativeLiteral(rawColumnClrType, columnName);
         return new RawAssignment(literal, literal);
     }
 
@@ -1171,14 +1351,20 @@ public static class ComponentTestEmitter
         string rightRowTypeNamespace, string rightRowTypeName,
         string mappingNamespace, string mapperClassName,
         MergeJoinEmitter.MergeJoinTestKey leftKeyTest, MergeJoinEmitter.MergeJoinTestKey rightKeyTest,
-        IReadOnlyList<MergeJoinEmitter.MergeJoinTestColumn> testColumns)
+        IReadOnlyList<MergeJoinEmitter.MergeJoinTestColumn> testColumns,
+        string? rootNamespace = null, string? packageClassName = null, string? joinHelperName = null, string? joinType = null)
     {
         var leftLiterals = new Dictionary<string, RawAssignment>(StringComparer.Ordinal);
         var rightLiterals = new Dictionary<string, RawAssignment>(StringComparer.Ordinal);
+        var leftClr = new Dictionary<string, string>(StringComparer.Ordinal);
+        var rightClr = new Dictionary<string, string>(StringComparer.Ordinal);
+        var convertedColumns = new HashSet<(bool Left, string Name)>();
 
         bool TryAssign(Dictionary<string, RawAssignment> literals, string rawColumnName, string rawColumnClrType, string? conversionTargetType, int? conversionLength)
         {
-            var resolved = ResolveRawAssignment(rawColumnClrType, conversionTargetType, conversionLength);
+            if (conversionTargetType is not null) convertedColumns.Add((ReferenceEquals(literals, leftLiterals), rawColumnName));
+            (ReferenceEquals(literals, leftLiterals) ? leftClr : rightClr)[rawColumnName] = rawColumnClrType;
+            var resolved = ResolveRawAssignment(rawColumnClrType, conversionTargetType, conversionLength, rawColumnName);
             if (resolved is not { } assignment) return false;
             if (literals.TryGetValue(rawColumnName, out var existing))
                 return existing.RawLiteral == assignment.RawLiteral && existing.ExpectedLiteral == assignment.ExpectedLiteral;
@@ -1267,6 +1453,113 @@ public static class ComponentTestEmitter
             lines.Add("    }");
         }
 
+        // Join-algorithm fact: feeds the PRODUCTION join (the package class's own {name}_Join helper,
+        // which carries the real join type and mapper) a matched pair plus one unmatched row per side,
+        // so a wrong join type (Inner vs LeftOuter vs FullOuter) changes the row count. Only when no
+        // data conversion is involved, so every value is a plain, directly comparable literal.
+        if (packageClassName is not null && joinHelperName is not null && joinType is not null && rootNamespace is not null
+            && leftKeyTest.RawColumnClrType == rightKeyTest.RawColumnClrType
+            && leftKeyTest.ConversionTargetType == rightKeyTest.ConversionTargetType
+            && leftKeyTest.ConversionTargetType is null or "i2" or "i4" or "i8")
+        {
+            var keyConverted = leftKeyTest.ConversionTargetType is not null;
+            // A converted key's raw value is a numeric string ("123"); an unmatched key is the same
+            // string +1/+2 (still parses). A plain key uses a column-name-seeded variant literal.
+            string KeyVariant(string baseRawLiteral, string clr, string name, string suffix, int bump)
+            {
+                if (!keyConverted) return TransformTestEmitter.RepresentativeLiteral(clr, name + suffix);
+                var digits = baseRawLiteral.Trim('"');
+                return long.TryParse(digits, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var n)
+                    ? $"\"{n + bump}\""
+                    : baseRawLiteral;
+            }
+
+            string VariantLiteral(string clr, string name, string suffix) => TransformTestEmitter.RepresentativeLiteral(clr, name + suffix);
+            var keyLiteral = leftLiterals[leftKeyTest.RawColumnName].RawLiteral;
+            var leftKey2 = KeyVariant(keyLiteral, leftKeyTest.RawColumnClrType, leftKeyTest.RawColumnName, "_L2", 1);
+            var rightKey2 = KeyVariant(keyLiteral, rightKeyTest.RawColumnClrType, rightKeyTest.RawColumnName, "_R2", 2);
+            if (new[] { keyLiteral, leftKey2, rightKey2 }.Distinct().Count() == 3)
+            {
+                // A non-key column that is itself data-converted keeps its base raw value in the
+                // unmatched rows (no variant needed); only plain columns get a distinct variant.
+                string Inits(bool isLeft, Dictionary<string, RawAssignment> literals, Dictionary<string, string> clrs, string keyName, string keyValue, string? variantSuffix) =>
+                    string.Join(", ", literals.Select(kv =>
+                    {
+                        var value = kv.Key == keyName ? keyValue
+                            : variantSuffix is null || convertedColumns.Contains((isLeft, kv.Key)) ? kv.Value.RawLiteral
+                            : VariantLiteral(clrs[kv.Key], kv.Key, variantSuffix);
+                        return $"{PackageGenerator.SanitizeIdentifier(kv.Key)} = {value}";
+                    }));
+
+                var leftRow1 = Inits(true, leftLiterals, leftClr, leftKeyTest.RawColumnName, keyLiteral, null);
+                var leftRow2 = Inits(true, leftLiterals, leftClr, leftKeyTest.RawColumnName, leftKey2, "_L2");
+                var rightRow1 = Inits(false, rightLiterals, rightClr, rightKeyTest.RawColumnName, keyLiteral, null);
+                var rightRow2 = Inits(false, rightLiterals, rightClr, rightKeyTest.RawColumnName, rightKey2, "_R2");
+
+                var expectedCount = joinType switch { "Inner" => 1, "LeftOuter" => 2, "FullOuter" => 3, _ => -1 };
+                var leftColumn = testColumns.FirstOrDefault(cc => !cc.MayBeAbsent && !convertedColumns.Contains((true, cc.RawColumnName)));
+                var rightColumn = testColumns.FirstOrDefault(cc => cc.MayBeAbsent && !convertedColumns.Contains((false, cc.RawColumnName)));
+                if (expectedCount > 0)
+                {
+                    lines.Add("");
+                    lines.Add("    [Fact]");
+                    lines.Add("    public async Task Join_ProducesTheRowsTheJoinTypeImplies_ForMatchedAndUnmatchedInputs()");
+                    lines.Add("    {");
+                    lines.Add($"        var left = new StubRowSource<{leftRowTypeName}>([new {leftRowTypeName} {{ {leftRow1} }}, new {leftRowTypeName} {{ {leftRow2} }}]);");
+                    lines.Add($"        var right = new StubRowSource<{rightRowTypeName}>([new {rightRowTypeName} {{ {rightRow1} }}, new {rightRowTypeName} {{ {rightRow2} }}]);");
+                    lines.Add("");
+                    lines.Add($"        var rows = await Drain({packageClassName}.{joinHelperName}_Join(left, right));");
+                    lines.Add("");
+                    lines.Add($"        // {joinType}: one matched pair" + (joinType != "Inner" ? ", plus the unmatched left row" : "") + (joinType == "FullOuter" ? " and the unmatched right row" : "") + ".");
+                    lines.Add(expectedCount == 1 ? "        Assert.Single(rows);" : $"        Assert.Equal({expectedCount}, rows.Count);");
+                    if (leftColumn is not null)
+                    {
+                        var lc = combinedIdentifiers[leftColumn];
+                        var lcExpected = leftLiterals[leftColumn.RawColumnName].ExpectedLiteral;
+                        var lcExpected2 = leftColumn.RawColumnName == leftKeyTest.RawColumnName ? leftKey2 : VariantLiteral(leftClr[leftColumn.RawColumnName], leftColumn.RawColumnName, "_L2");
+                        if (rightColumn is not null)
+                        {
+                            var rc = combinedIdentifiers[rightColumn];
+                            var rcExpected = rightLiterals[rightColumn.RawColumnName].ExpectedLiteral;
+                            lines.Add($"        Assert.Contains(rows, r => r.{lc} == {lcExpected} && r.{rc} == {rcExpected});");
+                            if (joinType != "Inner")
+                                lines.Add($"        Assert.Contains(rows, r => r.{lc} == {lcExpected2} && r.{rc} == null);");
+                        }
+                        else
+                        {
+                            lines.Add($"        Assert.Contains(rows, r => r.{lc} == {lcExpected});");
+                            if (joinType != "Inner")
+                                lines.Add($"        Assert.Contains(rows, r => r.{lc} == {lcExpected2});");
+                        }
+                    }
+                    lines.Add("    }");
+                    lines.Add("");
+                    lines.Add("    private static async Task<List<T>> Drain<T>(IRowSource<T> source)");
+                    lines.Add("    {");
+                    lines.Add("        var result = new List<T>();");
+                    lines.Add("        await foreach (var row in source.ReadAsync(CancellationToken.None)) result.Add(row);");
+                    lines.Add("        return result;");
+                    lines.Add("    }");
+                    lines.Add("");
+                    lines.Add("    private sealed class StubRowSource<T>(IReadOnlyList<T> rows) : IRowSource<T>");
+                    lines.Add("    {");
+                    lines.Add("        public string Name => \"stub\";");
+                    lines.Add("");
+                    lines.Add("        public async IAsyncEnumerable<T> ReadAsync([EnumeratorCancellation] CancellationToken ct)");
+                    lines.Add("        {");
+                    lines.Add("            foreach (var row in rows) yield return row;");
+                    lines.Add("            await Task.CompletedTask;");
+                    lines.Add("        }");
+                    lines.Add("    }");
+                    // usings the new fact needs, inserted before the first "using Xunit;"
+                    var xunitIdx = lines.IndexOf("using Xunit;");
+                    lines.Insert(xunitIdx, "using System.Runtime.CompilerServices;");
+                    lines.Insert(xunitIdx, "using Etl.Core.Abstractions;");
+                    lines.Insert(xunitIdx, $"using {rootNamespace};");
+                }
+            }
+        }
+
         lines.Add("}");
 
         return new GeneratedFile($"{mapperClassName}Tests.cs", Rendering.JoinLines(lines));
@@ -1315,7 +1608,7 @@ public static class ComponentTestEmitter
         string testNamespace, string rootNamespace, string taskName,
         string sourceMethodName, bool sourceNeedsUow, string rowTypeNamespace, string rowTypeName,
         string transformClassName, string sinkMethodName, string entityNamespace, string entityName,
-        bool needsIntegrationTag)
+        bool needsIntegrationTag, string? stepMethodName = null)
     {
         // taskName is the raw SSIS task display name (free text) -- sanitized for the class/
         // method/file-name positions below; every "{taskName}" string literal further down (the
@@ -1328,11 +1621,19 @@ public static class ComponentTestEmitter
         {
             "// <auto-generated>",
             $"// Generated by `ssisx generate` -- a STARTER unit test proving '{taskName}' genuinely",
-            "// reads, transforms, and writes at least one row end to end -- reconstructs a fresh",
-            "// DataFlowStep from the same source/transform/sink pieces the real package uses (never",
-            "// calls the generated step method directly -- see this file's own doc comment for why:",
-            "// a private _load field only RunAsync() populates). Regenerating this file freely",
-            "// discards any hand edits.",
+            "// reads, transforms, and writes at least one row end to end -- " + (stepMethodName is not null
+                ? "calls the production step method itself"
+                : "reconstructs a fresh"),
+            "// " + (stepMethodName is not null
+                ? "(its own source/transform/sink wiring), with the load context supplied through the"
+                : "DataFlowStep from the same source/transform/sink pieces the real package uses (never"),
+            "// " + (stepMethodName is not null
+                ? "SetLoadContextForTests seam, and checks the recorded bulk-insert rows. Regenerating"
+                : "calls the generated step method directly -- see this file's own doc comment for why:"),
+            "// " + (stepMethodName is not null
+                ? "this file freely discards any hand edits."
+                : "a private _load field only RunAsync() populates). Regenerating this file freely"),
+            "// " + (stepMethodName is not null ? "" : "discards any hand edits."),
             "// </auto-generated>",
             "#nullable enable",
             "using System;",
@@ -1360,15 +1661,33 @@ public static class ComponentTestEmitter
         lines.Add("        var package = harness.Package();");
         lines.Add("        var uow = harness.NewUnitOfWork();");
         lines.Add("");
-        lines.Add($"        var source = package.{sourceMethodName}({sourceArgs});");
-        lines.Add($"        var transform = new {transformClassName}();");
-        lines.Add($"        var sink = package.{sinkMethodName}();");
-        lines.Add($"        var step = new DataFlowStep<{rowTypeName}, {entityName}>(\"{taskName}\", source, transform, sink, NullLogger<DataFlowStep<{rowTypeName}, {entityName}>>.Instance);");
-        lines.Add("");
-        lines.Add($"        await step.RunAsync(uow, new LoadContext(Guid.NewGuid(), DateTime.UtcNow, \"{taskName}\"), CancellationToken.None);");
-        lines.Add("");
-        lines.Add("        Assert.NotEmpty(uow.BulkInserts);");
-        lines.Add("    }");
+        if (stepMethodName is not null)
+        {
+            // Calls the PRODUCTION step method (its own source/transform/sink wiring), not a
+            // reconstruction -- so a wiring mistake in the generated package class fails here.
+            lines.Add($"        package.SetLoadContextForTests(new LoadContext(Guid.NewGuid(), DateTime.UtcNow, \"{taskName}\"));");
+            lines.Add("");
+            lines.Add($"        await package.{stepMethodName}(uow, CancellationToken.None);");
+            lines.Add("");
+            lines.Add("        var insert = Assert.Single(uow.BulkInserts);");
+            lines.Add("        Assert.True(insert.RowsWritten > 0);");
+            lines.Add("        Assert.Equal(insert.RowsWritten, insert.Rows!.Count);");
+            lines.Add("        Assert.All(insert.Rows, r => Assert.Equal(insert.ColumnNames!.Count, r.Length));");
+            lines.Add("        Assert.Contains(insert.Rows[0], v => v is not null);");
+            lines.Add("    }");
+        }
+        else
+        {
+            lines.Add($"        var source = package.{sourceMethodName}({sourceArgs});");
+            lines.Add($"        var transform = new {transformClassName}();");
+            lines.Add($"        var sink = package.{sinkMethodName}();");
+            lines.Add($"        var step = new DataFlowStep<{rowTypeName}, {entityName}>(\"{taskName}\", source, transform, sink, NullLogger<DataFlowStep<{rowTypeName}, {entityName}>>.Instance);");
+            lines.Add("");
+            lines.Add($"        await step.RunAsync(uow, new LoadContext(Guid.NewGuid(), DateTime.UtcNow, \"{taskName}\"), CancellationToken.None);");
+            lines.Add("");
+            lines.Add("        Assert.NotEmpty(uow.BulkInserts);");
+            lines.Add("    }");
+        }
         lines.Add("}");
 
         return new GeneratedFile($"{safeTaskName}StepDataFlowTests.cs", Rendering.JoinLines(lines));

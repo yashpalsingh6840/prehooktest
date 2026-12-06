@@ -149,8 +149,11 @@ internal static class ReportCommand
             // Pure, in-memory -- no files written here. This is what actually answers "how
             // much of this portfolio can ssisx generate produce today", the sizing number
             // CLAUDE.md names as still unknown; run `ssisx generate` itself for the real
-            // per-package C# output.
-            perPackageGenerationGaps[pkg.ObjectName] = PackageGenerator.Generate(pkg, namespacePrefix: null).Gaps;
+            // per-package C# output. `emitSeams: true` matches `ssisx generate`'s own default
+            // (seams are on by default there) so a package whose only remaining work is a
+            // hand-portable Script Task/Component seam reads as "ready once N secrets supplied"
+            // rather than as a raw Tier-3 blocker.
+            perPackageGenerationGaps[pkg.ObjectName] = PackageGenerator.Generate(pkg, namespacePrefix: null, emitSeams: true).Gaps;
 
             // SQL harvest (plan §5.4): write each statement to its own addressable .sql
             // file, then parse it. The file is written before the parse so a statement that
@@ -266,7 +269,7 @@ internal static class ReportCommand
         StableJsonWriter.WriteToFile(perPackageDataTouch.Values.OrderBy(d => d.PackageName, StringComparer.Ordinal).ToList(), Path.Combine(analysisDir, "datatouch.json"));
         WriteDataTouchMd(perPackageDataTouch, Path.Combine(analysisDir, "datatouch.md"));
         WritePrimaryKeysMd(allPrimaryKeyCandidates, Path.Combine(analysisDir, "primary-keys.md"));
-        WriteGenerationReadinessMd(perPackageGenerationGaps, Path.Combine(reportDir, "generation-readiness.md"));
+        WriteGenerationReadinessMd(perPackageGenerationGaps, perPackageComplexity, Path.Combine(reportDir, "generation-readiness.md"));
         StableJsonWriter.WriteToFile(
             allObservableEffects.OrderBy(e => e.PackageName, StringComparer.Ordinal).ThenBy(e => e.Kind, StringComparer.Ordinal).ThenBy(e => e.Target, StringComparer.Ordinal).ToList(),
             Path.Combine(analysisDir, "effects.json"));
@@ -616,7 +619,24 @@ internal static class ReportCommand
     /// computed without writing any code to disk (that's `ssisx generate` itself); this is
     /// the analysis-layer readout of the same gaps that command's own report would show.
     /// </summary>
-    private static void WriteGenerationReadinessMd(Dictionary<string, List<GenerationGap>> perPackageGenerationGaps, string path)
+    /// <summary>
+    /// Phase 7.1 of the independent-review fix plan. Two additions beyond the plain blocking-gap
+    /// count: a per-package READINESS STATUS (fully generatable / ready once N secret(s) supplied /
+    /// blocked), and a ranked table up top sorted by how much real work is left (Tier-3 count desc,
+    /// then Tier-2, then complexity score desc) so a reader sizing a migration doesn't have to scan
+    /// every `##` section to find the packages that need the most attention.
+    ///
+    /// "Ready once secrets supplied" means every BLOCKING gap on the package is
+    /// <see cref="GapKind.EncryptedConnectionManagerSecret"/> -- a real value that genuinely cannot
+    /// be recovered from the .dtsx (DPAPI-encrypted, tied to the original author's Windows account),
+    /// with everything else about the connection already wired. That is a materially different
+    /// promise from "fully generatable": the generated code compiles and runs the instant a human
+    /// supplies the real secret(s) via User Secrets, with no further AI/tool work needed at all.
+    /// </summary>
+    private static void WriteGenerationReadinessMd(
+        Dictionary<string, List<GenerationGap>> perPackageGenerationGaps,
+        Dictionary<string, ComplexityStats> perPackageComplexity,
+        string path)
     {
         var sb = new StringBuilder();
         sb.AppendLine("# Generation readiness (`ssisx generate`)");
@@ -625,21 +645,51 @@ internal static class ReportCommand
         sb.AppendLine();
         sb.AppendLine("A `{Package}.Notification` gap is listed per package below but never counted as blocking: `PackageGenerator` reports it unconditionally (a `.dtsx` has no notion of who to email on success/failure), the generated project still compiles and runs with empty recipient lists, and no real client package could ever satisfy it -- counting it would make \"0 gaps\" permanently unreachable. A SqlCommand-mode OLE DB Source's column-name-assumption gap is non-blocking for the same reason: the flow is fully generated, the gap is a \"verify before running\" note, not missing output.");
         sb.AppendLine();
-        var readyCount = perPackageGenerationGaps.Count(kv => !kv.Value.Any(PortfolioDigest.IsBlockingGap));
-        sb.AppendLine($"**{readyCount} of {perPackageGenerationGaps.Count} package(s) are fully generatable today (0 blocking gaps).**");
-        sb.AppendLine();
-        foreach (var (packageName, gaps) in perPackageGenerationGaps.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+
+        var rows = perPackageGenerationGaps.Select(kv =>
         {
-            var blockingCount = gaps.Count(PortfolioDigest.IsBlockingGap);
-            sb.AppendLine($"## {packageName} -- {(blockingCount == 0 ? "fully generatable" : $"{blockingCount} blocking gap(s)")}");
+            var (packageName, gaps) = (kv.Key, kv.Value);
+            var blocking = gaps.Where(PortfolioDigest.IsBlockingGap).ToList();
+            var tier3 = blocking.Count(g => GapIdentity.TierOf(g) == GapTier.MissingToolSupport);
+            var tier2 = blocking.Count(g => GapIdentity.TierOf(g) == GapTier.MissingLogic);
+            var tier1 = blocking.Count(g => GapIdentity.TierOf(g) == GapTier.MissingDatum);
+            var secretsOnly = blocking.Count > 0 && blocking.All(g => g.Kind == GapKind.EncryptedConnectionManagerSecret);
+            var status = blocking.Count == 0
+                ? "fully generatable"
+                : secretsOnly ? $"ready once {blocking.Count} secret(s) supplied" : $"{blocking.Count} blocking gap(s)";
+            var complexity = perPackageComplexity.TryGetValue(packageName, out var c) ? c.Score : 0.0;
+            return (packageName, gaps, blocking.Count, tier3, tier2, tier1, status, secretsOnly, complexity);
+        }).ToList();
+
+        var readyCount = rows.Count(r => r.Count == 0);
+        var readyOnceSecretsCount = rows.Count(r => r.secretsOnly);
+        sb.AppendLine($"**{readyCount} of {perPackageGenerationGaps.Count} package(s) are fully generatable today (0 blocking gaps).**" +
+            (readyOnceSecretsCount > 0 ? $" A further **{readyOnceSecretsCount}** are ready once secrets are supplied (every blocking gap is an encrypted connection-manager value with no other work outstanding)." : ""));
+        sb.AppendLine();
+
+        sb.AppendLine("## Ranked -- most work remaining first");
+        sb.AppendLine();
+        sb.AppendLine("Sorted by Tier-3 (missing tool support) gap count, then Tier-2 (Script seam) count, then complexity score, all descending -- the packages needing the most attention sort to the top.");
+        sb.AppendLine();
+        sb.AppendLine("| Package | Status | Blocking | Tier 3 | Tier 2 | Tier 1 | Complexity |");
+        sb.AppendLine("|---|---|---|---|---|---|---|");
+        foreach (var r in rows.OrderByDescending(r => r.tier3).ThenByDescending(r => r.tier2).ThenByDescending(r => r.complexity).ThenBy(r => r.packageName, StringComparer.Ordinal))
+        {
+            sb.AppendLine($"| {MdEscape(r.packageName)} | {r.status} | {r.Count} | {r.tier3} | {r.tier2} | {r.tier1} | {r.complexity:0.##} |");
+        }
+        sb.AppendLine();
+
+        foreach (var r in rows.OrderBy(r => r.packageName, StringComparer.Ordinal))
+        {
+            sb.AppendLine($"## {r.packageName} -- {r.status}");
             sb.AppendLine();
-            if (gaps.Count == 0)
+            if (r.gaps.Count == 0)
             {
                 sb.AppendLine("No gaps.");
             }
             else
             {
-                foreach (var g in gaps)
+                foreach (var g in r.gaps)
                 {
                     var tag = PortfolioDigest.IsBlockingGap(g) ? "" : " _(non-blocking -- informational, see reason above)_";
                     sb.AppendLine($"- **{MdEscape(g.Location)}** -- {MdEscape(g.Reason)}{tag}");
