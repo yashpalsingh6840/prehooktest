@@ -29,12 +29,12 @@ public interface ISqlBulkCopy : IAsyncDisposable
 /// itself, injected into UnitOfWork rather than having it `new SqlBulkCopy(...)` directly.</summary>
 public interface ISqlBulkCopyFactory
 {
-    ISqlBulkCopy Create(SqlConnection connection, SqlBulkCopyOptions options, SqlTransaction transaction);
+    ISqlBulkCopy Create(SqlConnection connection, SqlBulkCopyOptions options, SqlTransaction? transaction);
 }
 
 public sealed class SqlBulkCopyFactory : ISqlBulkCopyFactory
 {
-    public ISqlBulkCopy Create(SqlConnection connection, SqlBulkCopyOptions options, SqlTransaction transaction) =>
+    public ISqlBulkCopy Create(SqlConnection connection, SqlBulkCopyOptions options, SqlTransaction? transaction) =>
         new SqlBulkCopyAdapter(new SqlBulkCopy(connection, options, transaction));
 }
 

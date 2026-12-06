@@ -21,3 +21,4 @@ Open: P0.1 STOPPED (see above); Wave 1 starts without baseline perf numbers.
 | P1.4 | DONE | wave1 | Core 231/231, Codegen 520/520, fixture SyntheticOleDbCommand 4/4 live | SqlCommand.PrepareAsync failed (untyped params) -> used A.3 fallback: reused command, no Prepare. null->DBNull and ScdBranch prepared path not live-verified |
 | P1.5 | DONE | wave1 | Core 234/234 (mirror repo), Codegen 520/520, SyntheticErrorRedirect 3/3 | Mirror had stale comment diff on UnitOfWork.cs; Tools bytes won. Benchmark skipped (no harness) |
 | P1.7 | DONE | wave1 | 15 failures -> 10 warnings test passes | in same edit as P1.5 |
+| P1.8 | DONE | wave1 | Rewrite repo 237+11+7, Codegen 520/520 | goldens: only 2 FakeUnitOfWork (+1 line) |

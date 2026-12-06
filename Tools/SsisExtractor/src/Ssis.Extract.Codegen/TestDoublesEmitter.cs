@@ -217,6 +217,7 @@ public static class TestDoublesEmitter
             "    public bool BeginCalled { get; private set; }",
             "    public bool CommitCalled { get; private set; }",
             "    public bool RollbackCalled { get; private set; }",
+            "    public bool HasActiveTransaction => _transactionActive;",
             "",
             "    /// <summary>Mirrors the real UnitOfWork's own \"is a transaction currently open\" state --",
             "    /// true only between a successful BeginAsync and its own CommitAsync/RollbackAsync. Kept",

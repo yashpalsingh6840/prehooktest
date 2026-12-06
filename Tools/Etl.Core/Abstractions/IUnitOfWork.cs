@@ -22,6 +22,10 @@ public interface IUnitOfWork : IAsyncDisposable
 {
     DbContext Context { get; }
 
+    /// <summary>True only while a transaction begun by <see cref="BeginAsync"/> is still open. A PerTask-mode
+    /// step checks this to decide whether a bulk copy runs inside the package transaction or on its own.</summary>
+    bool HasActiveTransaction { get; }
+
     Task BeginAsync(IsolationLevel level, CancellationToken ct);
 
     /// <summary>Runs a pre-load statement (TRUNCATE TABLE ...) inside the active transaction.</summary>

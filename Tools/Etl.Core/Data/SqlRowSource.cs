@@ -43,8 +43,10 @@ namespace Etl.Core.Data;
 /// which can never complete, since a plain ADO.NET connection has no way to service two commands
 /// at once without MARS.
 /// </summary>
+public enum ReadIsolation { ReadUncommitted, ReadCommitted }
+
 public sealed class SqlRowSource<TRow>(
-    string name, SqlSourceOptions options, Func<DbDataReader, TRow> materialize, IUnitOfWork? uow = null) : IRowSource<TRow>
+    string name, SqlSourceOptions options, Func<DbDataReader, TRow> materialize, IUnitOfWork? uow = null, ReadIsolation isolation = ReadIsolation.ReadUncommitted) : IRowSource<TRow>
 {
     public string Name => name;
 
@@ -63,7 +65,8 @@ public sealed class SqlRowSource<TRow>(
         else
         {
             await using var isolationCommand = connection.CreateCommand();
-            isolationCommand.CommandText = "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;";
+            isolationCommand.CommandText = isolation == ReadIsolation.ReadCommitted
+                ? "SET TRANSACTION ISOLATION LEVEL READ COMMITTED;" : "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;";
             await isolationCommand.ExecuteNonQueryAsync(ct);
         }
 

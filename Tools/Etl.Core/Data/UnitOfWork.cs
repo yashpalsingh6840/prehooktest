@@ -25,6 +25,17 @@ public sealed class UnitOfWork(
 
     public DbContext Context => context;
 
+    public bool HasActiveTransaction => _tx is not null;
+
+    /// <summary>
+    /// PerTask-mode bulk-copy routing (P1.8). With an active transaction the copy enlists in it. Without one,
+    /// a positive batch size runs SqlBulkCopy's own internal transaction per batch (SSIS-like commit size),
+    /// and a zero batch size runs the whole copy as one batch.
+    /// </summary>
+    internal static (SqlBulkCopyOptions Extra, bool PassTransaction) ResolveTransactionForBulk(bool hasTx, int batchSize) =>
+        hasTx ? (SqlBulkCopyOptions.Default, true)
+              : (batchSize > 0 ? SqlBulkCopyOptions.UseInternalTransaction : SqlBulkCopyOptions.Default, false);
+
     private SqlConnection Connection =>
         context.Database.GetDbConnection() as SqlConnection
         ?? throw new InvalidOperationException(
@@ -95,8 +106,7 @@ public sealed class UnitOfWork(
         BulkCopyOptions options,
         CancellationToken ct)
     {
-        var transaction = Transaction ?? throw new InvalidOperationException(
-            "BulkInsertAsync requires an active UnitOfWork transaction -- call BeginAsync before running any load step.");
+        var (extra, passTx) = ResolveTransactionForBulk(Transaction is not null, options.BatchSize);
 
         // SqlBulkCopyOptions.Default (== None) is the faithful mapping of the source .dtsx files:
         //   FastLoadKeepNulls    = false -> do not set KeepNulls
@@ -104,9 +114,11 @@ public sealed class UnitOfWork(
         //   FastLoadOptions      = ""    -> do not set CheckConstraints / FireTriggers
         // UseInternalTransaction must NEVER be set -- SqlBulkCopy throws when combined with
         // an external transaction, which is exactly what we're passing.
-        var bulkOptions = ToSqlBulkCopyOptions(options);
+        var bulkOptions = ToSqlBulkCopyOptions(options) | extra;
 
-        await using var bulk = bulkCopyFactory.Create(Connection, bulkOptions, transaction);
+        // PerTask mode: no BeginAsync opened the connection, so open it here.
+        if (Connection.State != ConnectionState.Open) await Connection.OpenAsync(ct);
+        await using var bulk = bulkCopyFactory.Create(Connection, bulkOptions, passTx ? Transaction : null);
         bulk.DestinationTableName = destinationTable;
         bulk.BatchSize = options.BatchSize;
         bulk.BulkCopyTimeout = options.TimeoutSeconds;
