@@ -31,7 +31,7 @@ public class ProgramEmitterTests
         Assert.Contains("var builder = EtlHost.Create(args, PackageName);", file.Content);
         Assert.Contains("builder.Services.AddEtlDbContext<EmployeeDbContext>();", file.Content);
         Assert.Contains("using var host = builder.Build();", file.Content);
-        Assert.Contains("return await new LoadEmployeesPackage(host.Services).RunAsync(CancellationToken.None);", file.Content);
+        Assert.Contains("return await new LoadEmployeesPackage(host.Services).RunAsync(shutdown.Token);", file.Content);
 
         // Off by default (IncludeNotifications defaults false) -- a .dtsx carries no
         // notification-recipient info at all, so wiring this unconditionally would add a
