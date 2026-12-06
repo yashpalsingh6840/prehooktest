@@ -1,12 +1,14 @@
 # Prompt — update the existing SSIS PoV deck (Claude for PowerPoint)
 
-Open `SSIS_PoV.pptx` and paste everything below the line into the Claude add-in. It assumes the
-review fixes from the `phase0-extractor` branch are merged before you present.
+Open `SSIS_PoV.pptx` and paste everything below the line into the Claude add-in. The review
+fixes from the `phase0-extractor` branch are now merged and re-verified (see below).
 
 Before presenting:
 - Replace each `[TBD: ...]` with the real figures.
-- After merging, re-check the headline numbers: 78% of planted bugs caught, 63/63 tests passing,
-  32–83% coverage, about 1,100 toolkit tests.
+- Headline numbers re-verified on the merged code (December 2026): 14 of 18 planted bugs caught
+  (78%), 973 toolkit tests passing, a 0-warning build, and S3 and local generation both green.
+  The 63/63 generated tests and 32–83% coverage figures are from the October runs; re-run the
+  pipeline on the RBC-pattern suite if you want them fresh.
 
 ---
 
@@ -67,8 +69,8 @@ completed by 12 October 2026.**
 - **One package's own-code coverage rose from 44% to 85%.** Across the five packages, own-code
   coverage ranges from **32% to 83%**. The lower ones are explained by design: ported Script Task
   logic and real file I/O must be tested against a real environment, not faked.
-- **The toolkit's own regression suite is about 1,100 automated tests**, all green (one known
-  line-ending mismatch in a reference file).
+- **The toolkit's own regression suite is about 1,000 automated tests** (973 re-verified after the
+  merge), all green.
 
 **Still open, to be stated honestly:**
 - re-run the independent review on the merged toolkit to confirm the fixes
@@ -149,7 +151,7 @@ Use this for a new comparison slide. Qualitative only, no invented numbers.
      - the 3 bugs that run exposed were fixed
      - afterwards, the independent validator found 0 translation bugs
      - build 0/0, 63/63 tests pass
-   - **Breadth:** 9 GitHub portfolios, ~1,100 toolkit tests, about 5.5 s to extract 50 packages.
+   - **Breadth:** 9 GitHub portfolios, ~1,000 toolkit tests, about 5.5 s to extract 50 packages.
 
    Make the order explicit: bugs were found by the side-by-side run and fixed *before* validation.
    That resolves the "3 bugs" vs "0 bugs" tension.
