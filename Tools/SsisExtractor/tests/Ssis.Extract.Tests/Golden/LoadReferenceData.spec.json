@@ -636,6 +636,7 @@
                       ],
                       "RefId": "Package\\DFT_LoadDepartment\\DER_DepartmentKey.Outputs[Derived Column Output].Columns[DepartmentKey]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": null,
                       "TruncationRowDisposition": "FailComponent"
                     },
@@ -671,6 +672,7 @@
                       ],
                       "RefId": "Package\\DFT_LoadDepartment\\DER_DepartmentKey.Outputs[Derived Column Output].Columns[LoadedAtUtc]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": null,
                       "TruncationRowDisposition": "FailComponent"
                     }
@@ -681,6 +683,7 @@
                   "ExclusionGroup": "1",
                   "ExternalMetadataColumns": [],
                   "IsErrorOut": null,
+                  "IsSorted": false,
                   "Name": "Derived Column Output",
                   "Properties": [],
                   "RefId": "Package\\DFT_LoadDepartment\\DER_DepartmentKey.Outputs[Derived Column Output]",
@@ -703,6 +706,7 @@
                       "Properties": [],
                       "RefId": "Package\\DFT_LoadDepartment\\DER_DepartmentKey.Outputs[Derived Column Error Output].Columns[ErrorCode]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": 1,
                       "TruncationRowDisposition": null
                     },
@@ -721,6 +725,7 @@
                       "Properties": [],
                       "RefId": "Package\\DFT_LoadDepartment\\DER_DepartmentKey.Outputs[Derived Column Error Output].Columns[ErrorColumn]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": 2,
                       "TruncationRowDisposition": null
                     }
@@ -731,6 +736,7 @@
                   "ExclusionGroup": "1",
                   "ExternalMetadataColumns": [],
                   "IsErrorOut": true,
+                  "IsSorted": false,
                   "Name": "Derived Column Error Output",
                   "Properties": [],
                   "RefId": "Package\\DFT_LoadDepartment\\DER_DepartmentKey.Outputs[Derived Column Error Output]",
@@ -847,6 +853,7 @@
                       ],
                       "RefId": "Package\\DFT_LoadDepartment\\FF_SRC_Department.Outputs[Flat File Source Output].Columns[DepartmentID]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": null,
                       "TruncationRowDisposition": "FailComponent"
                     },
@@ -882,6 +889,7 @@
                       ],
                       "RefId": "Package\\DFT_LoadDepartment\\FF_SRC_Department.Outputs[Flat File Source Output].Columns[DepartmentCode]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": null,
                       "TruncationRowDisposition": "FailComponent"
                     },
@@ -917,6 +925,7 @@
                       ],
                       "RefId": "Package\\DFT_LoadDepartment\\FF_SRC_Department.Outputs[Flat File Source Output].Columns[DepartmentName]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": null,
                       "TruncationRowDisposition": "FailComponent"
                     },
@@ -952,6 +961,7 @@
                       ],
                       "RefId": "Package\\DFT_LoadDepartment\\FF_SRC_Department.Outputs[Flat File Source Output].Columns[CostCenter]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": null,
                       "TruncationRowDisposition": "FailComponent"
                     },
@@ -987,6 +997,7 @@
                       ],
                       "RefId": "Package\\DFT_LoadDepartment\\FF_SRC_Department.Outputs[Flat File Source Output].Columns[HeadCount]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": null,
                       "TruncationRowDisposition": "FailComponent"
                     }
@@ -1043,6 +1054,7 @@
                     }
                   ],
                   "IsErrorOut": null,
+                  "IsSorted": false,
                   "Name": "Flat File Source Output",
                   "Properties": [],
                   "RefId": "Package\\DFT_LoadDepartment\\FF_SRC_Department.Outputs[Flat File Source Output]",
@@ -1065,6 +1077,7 @@
                       "Properties": [],
                       "RefId": "Package\\DFT_LoadDepartment\\FF_SRC_Department.Outputs[Flat File Source Error Output].Columns[Flat File Source Error Output Column]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": null,
                       "TruncationRowDisposition": null
                     },
@@ -1083,6 +1096,7 @@
                       "Properties": [],
                       "RefId": "Package\\DFT_LoadDepartment\\FF_SRC_Department.Outputs[Flat File Source Error Output].Columns[ErrorCode]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": 1,
                       "TruncationRowDisposition": null
                     },
@@ -1101,6 +1115,7 @@
                       "Properties": [],
                       "RefId": "Package\\DFT_LoadDepartment\\FF_SRC_Department.Outputs[Flat File Source Error Output].Columns[ErrorColumn]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": 2,
                       "TruncationRowDisposition": null
                     }
@@ -1111,6 +1126,7 @@
                   "ExclusionGroup": null,
                   "ExternalMetadataColumns": [],
                   "IsErrorOut": true,
+                  "IsSorted": false,
                   "Name": "Flat File Source Error Output",
                   "Properties": [],
                   "RefId": "Package\\DFT_LoadDepartment\\FF_SRC_Department.Outputs[Flat File Source Error Output]",
@@ -1432,6 +1448,7 @@
                       "Properties": [],
                       "RefId": "Package\\DFT_LoadDepartment\\OLEDST_Department.Outputs[OLE DB Destination Error Output].Columns[ErrorCode]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": 1,
                       "TruncationRowDisposition": null
                     },
@@ -1450,6 +1467,7 @@
                       "Properties": [],
                       "RefId": "Package\\DFT_LoadDepartment\\OLEDST_Department.Outputs[OLE DB Destination Error Output].Columns[ErrorColumn]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": 2,
                       "TruncationRowDisposition": null
                     }
@@ -1460,6 +1478,7 @@
                   "ExclusionGroup": "1",
                   "ExternalMetadataColumns": [],
                   "IsErrorOut": true,
+                  "IsSorted": false,
                   "Name": "OLE DB Destination Error Output",
                   "Properties": [],
                   "RefId": "Package\\DFT_LoadDepartment\\OLEDST_Department.Outputs[OLE DB Destination Error Output]",
@@ -1943,6 +1962,7 @@
                       ],
                       "RefId": "Package\\DFT_LoadDesignation\\DER_DesignationKey.Outputs[Derived Column Output].Columns[DesignationKey]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": null,
                       "TruncationRowDisposition": "FailComponent"
                     },
@@ -1978,6 +1998,7 @@
                       ],
                       "RefId": "Package\\DFT_LoadDesignation\\DER_DesignationKey.Outputs[Derived Column Output].Columns[LoadedAtUtc]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": null,
                       "TruncationRowDisposition": "FailComponent"
                     }
@@ -1988,6 +2009,7 @@
                   "ExclusionGroup": "1",
                   "ExternalMetadataColumns": [],
                   "IsErrorOut": null,
+                  "IsSorted": false,
                   "Name": "Derived Column Output",
                   "Properties": [],
                   "RefId": "Package\\DFT_LoadDesignation\\DER_DesignationKey.Outputs[Derived Column Output]",
@@ -2010,6 +2032,7 @@
                       "Properties": [],
                       "RefId": "Package\\DFT_LoadDesignation\\DER_DesignationKey.Outputs[Derived Column Error Output].Columns[ErrorCode]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": 1,
                       "TruncationRowDisposition": null
                     },
@@ -2028,6 +2051,7 @@
                       "Properties": [],
                       "RefId": "Package\\DFT_LoadDesignation\\DER_DesignationKey.Outputs[Derived Column Error Output].Columns[ErrorColumn]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": 2,
                       "TruncationRowDisposition": null
                     }
@@ -2038,6 +2062,7 @@
                   "ExclusionGroup": "1",
                   "ExternalMetadataColumns": [],
                   "IsErrorOut": true,
+                  "IsSorted": false,
                   "Name": "Derived Column Error Output",
                   "Properties": [],
                   "RefId": "Package\\DFT_LoadDesignation\\DER_DesignationKey.Outputs[Derived Column Error Output]",
@@ -2154,6 +2179,7 @@
                       ],
                       "RefId": "Package\\DFT_LoadDesignation\\FF_SRC_Designation.Outputs[Flat File Source Output].Columns[DesignationID]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": null,
                       "TruncationRowDisposition": "FailComponent"
                     },
@@ -2189,6 +2215,7 @@
                       ],
                       "RefId": "Package\\DFT_LoadDesignation\\FF_SRC_Designation.Outputs[Flat File Source Output].Columns[DesignationCode]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": null,
                       "TruncationRowDisposition": "FailComponent"
                     },
@@ -2224,6 +2251,7 @@
                       ],
                       "RefId": "Package\\DFT_LoadDesignation\\FF_SRC_Designation.Outputs[Flat File Source Output].Columns[Title]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": null,
                       "TruncationRowDisposition": "FailComponent"
                     },
@@ -2259,6 +2287,7 @@
                       ],
                       "RefId": "Package\\DFT_LoadDesignation\\FF_SRC_Designation.Outputs[Flat File Source Output].Columns[JobLevel]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": null,
                       "TruncationRowDisposition": "FailComponent"
                     },
@@ -2294,6 +2323,7 @@
                       ],
                       "RefId": "Package\\DFT_LoadDesignation\\FF_SRC_Designation.Outputs[Flat File Source Output].Columns[Band]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": null,
                       "TruncationRowDisposition": "FailComponent"
                     }
@@ -2350,6 +2380,7 @@
                     }
                   ],
                   "IsErrorOut": null,
+                  "IsSorted": false,
                   "Name": "Flat File Source Output",
                   "Properties": [],
                   "RefId": "Package\\DFT_LoadDesignation\\FF_SRC_Designation.Outputs[Flat File Source Output]",
@@ -2372,6 +2403,7 @@
                       "Properties": [],
                       "RefId": "Package\\DFT_LoadDesignation\\FF_SRC_Designation.Outputs[Flat File Source Error Output].Columns[Flat File Source Error Output Column]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": null,
                       "TruncationRowDisposition": null
                     },
@@ -2390,6 +2422,7 @@
                       "Properties": [],
                       "RefId": "Package\\DFT_LoadDesignation\\FF_SRC_Designation.Outputs[Flat File Source Error Output].Columns[ErrorCode]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": 1,
                       "TruncationRowDisposition": null
                     },
@@ -2408,6 +2441,7 @@
                       "Properties": [],
                       "RefId": "Package\\DFT_LoadDesignation\\FF_SRC_Designation.Outputs[Flat File Source Error Output].Columns[ErrorColumn]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": 2,
                       "TruncationRowDisposition": null
                     }
@@ -2418,6 +2452,7 @@
                   "ExclusionGroup": null,
                   "ExternalMetadataColumns": [],
                   "IsErrorOut": true,
+                  "IsSorted": false,
                   "Name": "Flat File Source Error Output",
                   "Properties": [],
                   "RefId": "Package\\DFT_LoadDesignation\\FF_SRC_Designation.Outputs[Flat File Source Error Output]",
@@ -2739,6 +2774,7 @@
                       "Properties": [],
                       "RefId": "Package\\DFT_LoadDesignation\\OLEDST_Designation.Outputs[OLE DB Destination Error Output].Columns[ErrorCode]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": 1,
                       "TruncationRowDisposition": null
                     },
@@ -2757,6 +2793,7 @@
                       "Properties": [],
                       "RefId": "Package\\DFT_LoadDesignation\\OLEDST_Designation.Outputs[OLE DB Destination Error Output].Columns[ErrorColumn]",
                       "Scale": null,
+                      "SortKeyPosition": 0,
                       "SpecialFlags": 2,
                       "TruncationRowDisposition": null
                     }
@@ -2767,6 +2804,7 @@
                   "ExclusionGroup": "1",
                   "ExternalMetadataColumns": [],
                   "IsErrorOut": true,
+                  "IsSorted": false,
                   "Name": "OLE DB Destination Error Output",
                   "Properties": [],
                   "RefId": "Package\\DFT_LoadDesignation\\OLEDST_Designation.Outputs[OLE DB Destination Error Output]",

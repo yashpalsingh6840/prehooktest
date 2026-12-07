@@ -79,6 +79,12 @@ public sealed class PipelineOutputSpec
     public string? ExclusionGroup { get; init; }
     public bool? DeleteOutputOnPathDetached { get; init; }
 
+    /// <summary>True when the &lt;output&gt; carries <c>isSorted="true"</c>: SSIS's own statement that
+    /// this output's rows are already ordered by the columns whose <see cref="PipelineOutputColumnSpec.SortKeyPosition"/>
+    /// is non-zero. Written by a Sort component's output and by a source whose author declared an
+    /// ORDER BY. False when the attribute is absent (the schema default).</summary>
+    public bool IsSorted { get; init; }
+
     /// <summary>True when this output has no downstream path attached at all -- a genuine,
     /// real SSIS concept for a component that auto-provisions a fresh "spare" output the moment
     /// an existing one gets connected (confirmed real from Microsoft.Multicast's own saved XML:
@@ -134,6 +140,13 @@ public sealed class PipelineOutputColumnSpec
     public string? TruncationRowDisposition { get; init; }
     public string? ErrorOrTruncationOperation { get; init; }
     public int? SpecialFlags { get; init; }
+
+    /// <summary>SSIS's <c>sortKeyPosition</c> attribute: 1-based position of this column in its
+    /// output's sort key, 0 when the column is not part of the sort key. A negative value means
+    /// the key is descending (SSIS's own convention, not decoded here). Only meaningful when the
+    /// owning <see cref="PipelineOutputSpec.IsSorted"/> is true.</summary>
+    public int SortKeyPosition { get; init; }
+
     public List<PipelinePropertySpec> Properties { get; init; } = [];
 
     /// <summary>Raw form, with <c>#{lineageId}</c> references to upstream columns -- e.g. <c>(DT_WSTR,101)(#{...Columns[FirstName]} + " " + #{...Columns[LastName]})</c>. Null when this column has no Expression property (e.g. a plain source/destination column).</summary>

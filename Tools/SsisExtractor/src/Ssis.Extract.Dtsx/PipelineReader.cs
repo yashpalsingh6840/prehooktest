@@ -607,6 +607,7 @@ internal static class PipelineReader
         SynchronousInputId = outputEl.Attr("synchronousInputId"),
         ExclusionGroup = outputEl.Attr("exclusionGroup"),
         DeleteOutputOnPathDetached = outputEl.AttrBool("deleteOutputOnPathDetached"),
+        IsSorted = outputEl.AttrBool("isSorted") ?? false,
         Dangling = outputEl.AttrBool("dangling"),
         Columns = (outputEl.Element("outputColumns")?.Elements("outputColumn") ?? [])
             .Select(c =>
@@ -627,6 +628,7 @@ internal static class PipelineReader
                     TruncationRowDisposition = c.Attr("truncationRowDisposition"),
                     ErrorOrTruncationOperation = c.Attr("errorOrTruncationOperation"),
                     SpecialFlags = c.AttrInt("specialFlags"),
+                    SortKeyPosition = c.AttrInt("sortKeyPosition") ?? 0,
                     Properties = props,
                     Expression = GetProperty(props, "Expression"),
                     FriendlyExpression = GetProperty(props, "FriendlyExpression"),
