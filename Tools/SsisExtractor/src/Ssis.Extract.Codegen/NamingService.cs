@@ -83,6 +83,10 @@ public sealed class NamingService
     /// <summary>The collision-resolved stripped name (F.2 Lookup/Accumulator/Router base, F.4 #31).</summary>
     public string Name(string refId) => _stripped[refId];
 
+    /// <summary>P3.5 (Appendix F.2 config keys): the stripped name, or null when the component was never registered
+    /// (no F.2 rule for it, or not a data-flow source at all).</summary>
+    public string? TryName(string refId) => _stripped.TryGetValue(refId, out var n) ? n : null;
+
     /// <summary>The collision-resolved method name (F.2 Source Read+Noun, Destination Write+Entity, Task name).</summary>
     public string MethodName(string refId) => _method[refId];
 

@@ -1909,6 +1909,11 @@ public static partial class PackageGenerator
     private static string? DomainRowType(NamingService? naming, PipelineComponentSpec? component) =>
         component is null ? null : naming?.RowTypeName(component.RefId);
 
+    /// <summary>P3.5 (Appendix F.2, config file key = stripped source name): the appsettings.json FileSource key
+    /// for a file-backed source. Falls back to the ssis-mode key when naming is off or the component is unregistered.</summary>
+    private static string ConfigKey(NamingService? naming, PipelineComponentSpec component, string ssisKey) =>
+        naming?.TryName(component.RefId) ?? ssisKey;
+
     /// <summary>"Lookup Customer" -> "LookupCustomer" -- a component's own display name is
     /// free text a designer author can type anything into (spaces, punctuation), unlike
     /// entityName (always derived from a table's OpenRowset, already alphanumeric). Strips
@@ -2109,7 +2114,7 @@ public static partial class PackageGenerator
             && FindConnectionManager(package, csvCmName) is { } csvConnectionManager)
         {
             var rowTypeName = DomainRowType(naming, flatFileSource) ?? rowTypeBaseName + "CsvRow";
-            var fileSourceKey = rowTypeBaseName;
+            var fileSourceKey = ConfigKey(naming, flatFileSource, rowTypeBaseName);
             var format = csvConnectionManager.FlatFileFormat;
 
             Merge(files, gaps, CsvRowEmitter.Emit($"{ns}.Csv", rowTypeName, csvConnectionManager, flatFileSource));
@@ -2148,7 +2153,7 @@ public static partial class PackageGenerator
 
         if (flow.ExcelSource is { } excelSource)
         {
-            var excelFlowSource = BuildExcelFlowSource(package, flow.TaskName, excelSource, fileSourceEntries, gaps);
+            var excelFlowSource = BuildExcelFlowSource(package, flow.TaskName, excelSource, fileSourceEntries, gaps, naming);
             if (excelFlowSource is null) return null; // BuildExcelFlowSource already added the reason
 
             var rowTypeName = DomainRowType(naming, excelSource) ?? rowTypeBaseName + "ExcelRow";
@@ -2160,7 +2165,7 @@ public static partial class PackageGenerator
 
         if (flow.XmlSource is { } xmlSource)
         {
-            var xmlFlowSource = BuildXmlFlowSource(flow.TaskName, xmlSource, fileSourceEntries, gaps);
+            var xmlFlowSource = BuildXmlFlowSource(flow.TaskName, xmlSource, fileSourceEntries, gaps, naming);
             if (xmlFlowSource is null) return null; // BuildXmlFlowSource already added the reason
 
             var rowTypeName = DomainRowType(naming, xmlSource) ?? rowTypeBaseName + "XmlRow";
@@ -2187,7 +2192,7 @@ public static partial class PackageGenerator
             && FindConnectionManager(package, csvCmName) is { } csvConnectionManager)
         {
             var rowTypeName = DomainRowType(naming, sourceComponent) ?? rowTypeBaseName + "CsvRow";
-            var fileSourceKey = rowTypeBaseName;
+            var fileSourceKey = ConfigKey(naming, sourceComponent, rowTypeBaseName);
             var format = csvConnectionManager.FlatFileFormat;
 
             Merge(files, gaps, CsvRowEmitter.Emit($"{ns}.Csv", rowTypeName, csvConnectionManager, sourceComponent));
@@ -4453,7 +4458,7 @@ public static partial class PackageGenerator
     /// readable without any Excel-specific parsing.</summary>
     private static ExcelFlowSource? BuildExcelFlowSource(
         PackageSpec package, string taskName, PipelineComponentSpec source,
-        List<FileSourceEntryRequest> fileSourceEntries, List<GenerationGap> gaps)
+        List<FileSourceEntryRequest> fileSourceEntries, List<GenerationGap> gaps, NamingService? naming = null)
     {
         var payload = source.ExcelSource!;
 
@@ -4514,7 +4519,7 @@ public static partial class PackageGenerator
             return null;
         }
 
-        var fileSourceKey = source.Name;
+        var fileSourceKey = ConfigKey(naming, source, source.Name);
         fileSourceEntries.Add(BuildFileSourceEntry(fileSourceKey, connectionManager, gaps));
 
         var hasHeaderRow = true; // the one evidenced real instance is HDR=YES; absent Extended Properties entirely, this is a reasonable fallback, not a fact this tool has confirmed
@@ -4540,7 +4545,7 @@ public static partial class PackageGenerator
     /// folder/filename shape instead, the identical config-driven `File(key)` mechanism CSV/Excel
     /// already use.</summary>
     private static XmlFlowSource? BuildXmlFlowSource(
-        string taskName, PipelineComponentSpec source, List<FileSourceEntryRequest> fileSourceEntries, List<GenerationGap> gaps)
+        string taskName, PipelineComponentSpec source, List<FileSourceEntryRequest> fileSourceEntries, List<GenerationGap> gaps, NamingService? naming = null)
     {
         var payload = source.XmlSource!;
         if (string.IsNullOrEmpty(payload.XmlDataPath))
@@ -4556,7 +4561,7 @@ public static partial class PackageGenerator
             return null;
         }
 
-        var fileSourceKey = source.Name;
+        var fileSourceKey = ConfigKey(naming, source, source.Name);
         fileSourceEntries.Add(new FileSourceEntryRequest(fileSourceKey,
             Path.GetDirectoryName(payload.XmlDataPath) ?? "", Path.GetFileName(payload.XmlDataPath)));
 
