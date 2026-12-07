@@ -110,7 +110,12 @@ public static class PackageReadmeEmitter
                 .GroupBy(e => e.SsisName, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => new Queue<string>(g.Select(e => e.MethodName)), StringComparer.Ordinal);
             // U3: a folded component has no class of its own; every other unit is a backticked class name.
-            static string UnitText(string unit) => unit == "folded" ? "folded" : $"`{unit}`";
+            static string UnitText(string unit)
+            {
+                if (unit == "folded" || unit.StartsWith("no logic", StringComparison.Ordinal)) return unit;
+                var split = unit.IndexOf(" (", StringComparison.Ordinal);
+                return split < 0 ? $"`{unit}`" : $"`{unit[..split]}`{unit[split..]}";
+            }
             foreach (var flow in request.Flows)
             {
                 Line($"### {flow.TaskName}");

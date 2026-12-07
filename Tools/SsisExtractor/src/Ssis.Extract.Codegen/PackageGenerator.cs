@@ -1447,12 +1447,51 @@ public static partial class PackageGenerator
                         ctx.Package, ctx.Namespace, flow, union, ctx.FileSourceEntries, ctx.Files, ctx.Tables, ctx.FunctionsUsed,
                         ctx.PrimaryKeysByDestination, ctx.Gaps, ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams, ctx.Storage);
                     if (unionFlow is not null) ctx.WiredFlows[flow] = unionFlow;
+                    if (unionFlow is not null) EmitUnionOrderUnit(ctx, union);
                     // U1: a union into a flat-file destination registers its sink exactly as the
                     // single-destination path does, so the harness configures the sink's file entry (its
                     // happy-path RunAsync test writes through it) and its own Sink-FlatFile starter test exists.
                     if (unionFlow?.Sink is FlatFileFlowSink unionSink)
                         ctx.FlatFileSinkCandidates.Add(new FlatFileSinkCandidate(unionSink, unionFlow.EntityName, flow.DestinationComponent));
                     return;
+    }
+
+    /// <summary>U6: a standalone Sort's ordering as a callable unit (file, starter test, README entry). Emitted once
+    /// per Sort component. Production keeps Comparer&lt;TKey&gt;.Default; the unit mirrors it for direct testing.</summary>
+    private static void EmitSortOrderUnit(PackageGenContext ctx, SortKeyPlan sort)
+    {
+        var unitName = OrderUnitEmitter.SortUnitClassName(sort.Sort.Name);
+        var keyClrType = sort.KeyClrType.ClrTypeName;
+        if (ctx.ComponentHolders.ShouldEmit(sort.Sort.RefId))
+        {
+            ctx.Files.Add(OrderUnitEmitter.Emit($"{ctx.Namespace}.Mapping", unitName, keyClrType, sort.Sort.Name, "Sort"));
+            if (ctx.ComponentHolders.ShouldEmitTests(sort.Sort.RefId)
+                && OrderUnitEmitter.EmitTest($"{ctx.Package.ObjectName}.Tests", ctx.Namespace, unitName, keyClrType, sort.Sort.Name, "Sort") is { } test)
+                ctx.TestFiles.Add(test with { RelativePath = $"{ctx.Package.ObjectName}.Tests/{test.RelativePath}" });
+        }
+        ctx.ComponentHolders.RecordDirectUnit(sort.Sort.RefId, sort.Sort.Name, $"{unitName} ({OrderUnitEmitter.SortNote})");
+    }
+
+    /// <summary>U6: a multi-source Merge's key ordering as a callable unit, or a Union All's README "no logic" entry.</summary>
+    private static void EmitUnionOrderUnit(PackageGenContext ctx, UnionPlan union)
+    {
+        var component = union.Component;
+        if (!union.IsSortedInterleave)
+        {
+            var identity = union.Sides.All(side => side.ColumnAliases.All(kv => kv.Key == kv.Value));
+            ctx.ComponentHolders.RecordDirectUnit(component.RefId, component.Name, identity ? OrderUnitEmitter.NoLogicIdentity : OrderUnitEmitter.NoLogicRenamed);
+            return;
+        }
+        var keyClrType = union.Sides[0].SortKey!.KeyClrType.ClrTypeName;
+        var unitName = OrderUnitEmitter.MergeUnitClassName(component.Name);
+        if (ctx.ComponentHolders.ShouldEmit(component.RefId))
+        {
+            ctx.Files.Add(OrderUnitEmitter.Emit($"{ctx.Namespace}.Mapping", unitName, keyClrType, component.Name, "Merge"));
+            if (ctx.ComponentHolders.ShouldEmitTests(component.RefId)
+                && OrderUnitEmitter.EmitTest($"{ctx.Package.ObjectName}.Tests", ctx.Namespace, unitName, keyClrType, component.Name, "Merge") is { } test)
+                ctx.TestFiles.Add(test with { RelativePath = $"{ctx.Package.ObjectName}.Tests/{test.RelativePath}" });
+        }
+        ctx.ComponentHolders.RecordDirectUnit(component.RefId, component.Name, $"{unitName} ({OrderUnitEmitter.SortNote})");
     }
 
     private static void HandleMulticastFlow(PackageGenContext ctx, DataFlowPlan flow)
@@ -1723,6 +1762,7 @@ public static partial class PackageGenerator
                 var rowCountVariableNames = flow.RowCounts is { Count: > 0 }
                     ? flow.RowCounts.Select(rc => rc.VariableName).ToList()
                     : null;
+                if (flow.SortKey is { } unitSort) EmitSortOrderUnit(ctx, unitSort);
                 var sortKey = flow.SortKey is { } sk ? new ProgramSortKeySpec(sk.KeyColumnName, sk.KeyClrType.ClrTypeName) : null;
 
                 ProgramFlatFileErrorOutputRoute? errorOutputRoute = null;
