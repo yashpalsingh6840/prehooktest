@@ -60,7 +60,10 @@ namespace Ssis.Extract.Codegen;
 /// re-deriving which folder a given source kind lands in a second time. Null for every other source
 /// kind (CSV/fixed-width already has a real, working fallback; XML/Lookup/secondary-connection/the
 /// composite sources -- Merge Join, Union, Aggregate, a filtered Lookup no-match -- have none).</param>
-public sealed record ComponentMethodEntry(string Kind, string SsisName, string MethodName, string Signature, string? RowTypeName = null, string? EntityName = null, string? FakeOverrideNamespaceSuffix = null);
+public sealed record ComponentMethodEntry(string Kind, string SsisName, string MethodName, string Signature, string? RowTypeName = null, string? EntityName = null, string? FakeOverrideNamespaceSuffix = null,
+    // U5: only set for Kind == "Lookup" -- the cache preload this entry's {MethodName} field is
+    // assigned from, carried so RunAsyncFailureTestEmitter can seed its {MethodName}FakeOverride seam.
+    LookupPreload? Lookup = null);
 
 /// <summary>The three method-signature templates <see cref="PackageClassEmitter"/> emits,
 /// extracted so <see cref="PackageReadmeEmitter"/> renders the identical text in its own
@@ -235,7 +238,9 @@ public static class PackageClassEmitter
         // its own seam, so a composite is no longer a disqualifier either. What's still unfakeable
         // is everything the overload's own doc comment already names (Lookup preload, secondary
         // connection, XML, Script Task, File System Task, SCD, a ForEach/ForEach-Data-Flow loop).
-        supportsFakeHappyPath = !usesXml && !usesLookupPreload && scds.Count == 0 && secondaryConnectionNames.Count == 0
+        // U5: a Lookup preload is fakeable too (its {Field}FakeOverride seam, see the preload loop), so it
+        // no longer disqualifies the happy path.
+        supportsFakeHappyPath = !usesXml && scds.Count == 0 && secondaryConnectionNames.Count == 0
             && !usesScriptTasks && !usesFileSystemTask && dataFlowLoops.Count == 0 && forLoops.Count == 0;
 
         var ns = request.RootNamespace;
@@ -262,6 +267,13 @@ public static class PackageClassEmitter
         var lookups = flows.Where(f => f.Lookup is not null).Select(f => f.Lookup!)
             .DistinctBy(l => l.VariableName).ToList();
         var lookupFieldNames = lookups.ToDictionary(l => l.VariableName, l => Reserve(l.VariableName));
+        // U5: the Lookup unit (IsMatch/Match over the cache field above), one field per Lookup.
+        var lookupUnitFieldNames = lookups.ToDictionary(l => l.VariableName, l => Reserve(l.VariableName + "Unit"));
+        // U5: one inventory entry per Lookup cache, carrying its preload, so the starter RunAsync test
+        // can seed {field}FakeOverride with a single reference row without re-deriving any name here.
+        foreach (var lookup in lookups)
+            inventory.Add(new ComponentMethodEntry("Lookup", lookup.LookupName, lookupFieldNames[lookup.VariableName], lookup.CacheClassName,
+                lookup.RowTypeName, Lookup: lookup));
 
         // One "reached" field per dual-position failure handler (Completion/Expression-only/
         // Failure-OR-expression) -- set true the instant execution reaches that step's own call
@@ -411,7 +423,7 @@ public static class PackageClassEmitter
                     // The inner side is its own method (U1, see NestedCall); a Lookup-filtered Aggregate
                     // wraps that call in a FilteringRowSource inline, right here.
                     var aggregateSourceExpr = agg.LookupFilter is { } lookupFilter
-                        ? $"new FilteringRowSource<{agg.SourceRowTypeName}>({Str(agg.ComponentName)}, {NestedCall(agg.InnerSource)}, row => {lookupFieldNames[lookupFilter.LookupVariableName]}.ContainsKey(row.{PackageGenerator.SanitizeIdentifier(lookupFilter.JoinInputPropertyName)}))"
+                        ? $"new FilteringRowSource<{agg.SourceRowTypeName}>({Str(agg.ComponentName)}, {NestedCall(agg.InnerSource)}, row => {lookupUnitFieldNames[lookupFilter.LookupVariableName]}.IsMatch(row))"
                         : NestedCall(agg.InnerSource);
                     w.Blank();
                     // A single GroupBy column keeps the ORIGINAL shape byte-for-byte (a plain
@@ -468,7 +480,7 @@ public static class PackageClassEmitter
                     var cacheClass = prefetch.Lookup.CacheClassName;
                     var keyType = prefetch.Lookup.KeyClrType;
                     w.OpenBlock($"IRowSource<{rowTypeName}> BuildPrefetchInner()");
-                    EmitSource(w, rowTypeName, prefetch.InnerSource, "return ");
+                    w.Line($"return {NestedCall(prefetch.InnerSource)};");
                     w.CloseBlock();
                     w.Blank();
                     w.Line($"{assignPrefix}{cacheField} is BatchedLookupCache<{keyType}, {cacheClass}.ReferenceRow> {batchedName}");
@@ -483,7 +495,7 @@ public static class PackageClassEmitter
                 }
                 case LookupNoMatchFilteredFlowSource noMatch:
                 {
-                    w.Line($"{assignPrefix}new FilteringRowSource<{rowTypeName}>({Str(noMatch.ComponentName)}, {NestedCall(noMatch.InnerSource)}, row => !{lookupFieldNames[noMatch.LookupVariableName]}.ContainsKey(row.{PackageGenerator.SanitizeIdentifier(noMatch.JoinInputPropertyName)}));");
+                    w.Line($"{assignPrefix}new FilteringRowSource<{rowTypeName}>({Str(noMatch.ComponentName)}, {NestedCall(noMatch.InnerSource)}, row => !{lookupUnitFieldNames[noMatch.LookupVariableName]}.IsMatch(row));");
                     break;
                 }
             }
@@ -555,7 +567,9 @@ public static class PackageClassEmitter
                     EnsureNestedSourceMethod(noMatch.InnerSource, rowTypeName);
                     break;
                 case BatchedLookupPrefetchFlowSource prefetch:
-                    PreEmitNestedSources(prefetch.InnerSource, rowTypeName);
+                    // U5: the inner source is its own method (so it gets the Phase 6.9 {Method}FakeOverride seam),
+                    // called from the prefetch wrapper below rather than inlined.
+                    EnsureNestedSourceMethod(prefetch.InnerSource, rowTypeName);
                     break;
             }
         }
@@ -761,7 +775,7 @@ public static class PackageClassEmitter
                     foreach (var variableName in flow.RowCountVariableNames ?? [])
                         methods.Line($"source = new CountingRowSource<{flow.RowTypeName}>({Str(flow.StepName + ".RowCount")}, source, packageVariables, {Str(variableName)});");
                     var transformExpr = flow.Lookup is { } flowLookup && flow.TransformNeedsLookupCache
-                        ? $"new {flow.TransformClassName}({lookupFieldNames[flowLookup.VariableName]})"
+                        ? $"new {flow.TransformClassName}({lookupUnitFieldNames[flowLookup.VariableName]})"
                         : $"new {flow.TransformClassName}()";
                     methods.Line($"var transform = {transformExpr};");
                     var sinkMethodName = EmitSinkMethod(flow.EntityName, flow.Sink);
@@ -1208,6 +1222,11 @@ public static class PackageClassEmitter
             var field = lookupFieldNames[lookup.VariableName];
             var cacheRef = lookup.CacheClassName;
             var conn = "SqlConnectionStringFactory.Build(Db())";
+            // U5 (plan Wave U): the {field}FakeOverride seam is checked BEFORE LookupStrategySelector (which
+            // needs a real connection to count the reference rows). Production leaves it null, so the
+            // else branch -- the real strategy selection, unchanged -- always runs.
+            run.Line($"if ({field}FakeOverride is {{ }} {field}Fake) {field} = {field}Fake();");
+            run.OpenBlock("else");
             run.Line($"var {field}Options = Config().GetSection({Str("Lookups:" + lookup.LookupName)}).Get<LookupOptions>() ?? new LookupOptions();");
             run.Line($"var {field}Rows = await LookupStrategySelector.CountAsync({conn}, {cacheRef}.Query, ct);");
             run.Line($"var {field}Strategy = LookupStrategySelector.Choose({lookup.CacheTypeRaw}, {field}Rows * {cacheRef}.EstimatedBytesPerRow / 1048576.0, {field}Options, copiesNothing: {(lookup.CopiesNothing ? "true" : "false")}, batchedSupported: {(lookup.BatchSupported ? "true" : "false")});");
@@ -1224,6 +1243,8 @@ public static class PackageClassEmitter
             run.Line($"_ => new DictionaryLookupCache<{lookup.KeyClrType}, {cacheRef}.ReferenceRow>(await {cacheRef}.LoadAsync<{lookup.KeyClrType}>({conn}, r => r.{PackageGenerator.SanitizeIdentifier(lookup.ReferenceKeyColumn)}, ct)),");
             run.Dedent();
             run.Line("};");
+            run.CloseBlock();
+            run.Line($"{lookupUnitFieldNames[lookup.VariableName]} = new {lookup.UnitClassName}({field});");
         }
         if (lookups.Count > 0) run.Blank();
         // 8.6: when the very first thing this package runs IS a concurrent wave, opening the
@@ -1466,7 +1487,12 @@ public static class PackageClassEmitter
         w2.Line("private bool _wholePackage = true;");
         w2.Line("internal void SetTransactionModeForTests(bool wholePackage) => _wholePackage = wholePackage;");
         foreach (var lookup in lookups)
+        {
             w2.Line($"private ILookupCache<{lookup.KeyClrType}, {lookup.CacheClassName}.ReferenceRow> {lookupFieldNames[lookup.VariableName]} = null!;");
+            // U5 (plan Wave U): the cache loader's testability seam, and the Lookup unit over it.
+            w2.Line($"internal Func<ILookupCache<{lookup.KeyClrType}, {lookup.CacheClassName}.ReferenceRow>>? {lookupFieldNames[lookup.VariableName]}FakeOverride {{ get; set; }}");
+            w2.Line($"private {lookup.UnitClassName} {lookupUnitFieldNames[lookup.VariableName]} = null!;");
+        }
         foreach (var flagName in reachedFlagFieldNames.Values)
             w2.Line($"private bool {flagName};");
         w2.Blank();

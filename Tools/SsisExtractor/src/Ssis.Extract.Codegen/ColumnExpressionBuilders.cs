@@ -13,7 +13,9 @@ internal static class LookupJoinExpressionBuilder
         // join.InputColumnName (a SOURCE row property) and referenceColumn (a ReferenceRow
         // property, see LookupCacheEmitter's own identifierOf) are both raw external/pipeline
         // column names -- sanitized here, at the one place both are turned into C# identifiers.
-        $"{join.CacheParameterName}[row.{PackageGenerator.SanitizeIdentifier(join.InputColumnName)}].{PackageGenerator.SanitizeIdentifier(referenceColumn)}";
+        // U5: the join goes through the Lookup unit's own Match (which throws KeyNotFoundException on a
+        // miss, exactly as the indexer did) rather than indexing the cache directly.
+        $"{join.CacheParameterName}.Match(row).{PackageGenerator.SanitizeIdentifier(referenceColumn)}";
 }
 
 /// <summary>One evidenced numeric-passthrough-coercion pairing, each measured against a real

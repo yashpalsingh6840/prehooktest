@@ -14,11 +14,12 @@ public class ColumnExpressionBuildersTests
             CacheParameterName: "lookup",
             InputColumnName: "CountryId",
             KeyClrTypeName: "int",
-            OutputToReferenceColumn: new Dictionary<string, string> { ["Region"] = "RegionName" });
+            OutputToReferenceColumn: new Dictionary<string, string> { ["Region"] = "RegionName" },
+            UnitClassName: "LKP_Country");
 
         var result = LookupJoinExpressionBuilder.Build(join, "RegionName");
 
-        Assert.Equal("lookup[row.CountryId].RegionName", result);
+        Assert.Equal("lookup.Match(row).RegionName", result);
     }
 
     [Theory]

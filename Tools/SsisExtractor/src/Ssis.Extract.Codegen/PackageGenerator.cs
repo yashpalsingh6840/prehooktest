@@ -748,7 +748,12 @@ public static partial class PackageGenerator
                 .ToList();
             foreach (var f in TestDoublesEmitter.Emit(ns, className, dbContextTypeName, testDataFileEntries, sinkFileKeys, distinctFileSystemTaskKeys, forEachLoopKeys, secondaryConnections.Keys.ToList(), sampleDataFallbackEntries, storage, fakeOverrideEntries.Count > 0, destinations).Files)
                 testFiles.Add(f with { RelativePath = $"{package.ObjectName}.Tests/{f.RelativePath}" });
-            var runAsyncTest = RunAsyncFailureTestEmitter.Emit(ns, className, plan.FailureHandlers.Count > 0, supportsFakeHappyPath, usesLookupPreload, firstWaveIsConcurrent, includeNotifications, fakeOverrideEntries);
+            // U5: each Lookup cache's own {Field}FakeOverride seam, seeded by the happy-path tests.
+        var lookupOverrideEntries = methodInventory
+            .Where(m => m.Kind == "Lookup" && m.Lookup is not null)
+            .Select(m => (FieldName: m.MethodName, Lookup: m.Lookup!))
+            .ToList();
+        var runAsyncTest = RunAsyncFailureTestEmitter.Emit(ns, className, plan.FailureHandlers.Count > 0, supportsFakeHappyPath, usesLookupPreload, firstWaveIsConcurrent, includeNotifications, fakeOverrideEntries, lookupOverrideEntries);
             var runAsyncTestFinal = runAsyncTest with { RelativePath = $"{package.ObjectName}.Tests/{runAsyncTest.RelativePath}" };
             testFiles.Add(runAsyncTestFinal);
             NoteTest(testCoverageNotes, runAsyncTestFinal, "RunAsync",
@@ -1005,6 +1010,18 @@ public static partial class PackageGenerator
                 testFiles.Add(lookupTestFinal);
                 NoteTest(testCoverageNotes, lookupTestFinal, "Transform-Lookup",
                     "fake reference cache with a distinct value per reference column; one assertion per copied column, plus the missing-key failure.");
+            }
+            // U5: the Lookup unit's own starter test (IsMatch/Match over a fake cache), for every Lookup shape.
+            foreach (var lookupCandidate in lookupTransformTestCandidates)
+            {
+                var unitTest = ComponentTestEmitter.EmitLookupUnitTest($"{package.ObjectName}.Tests", ns,
+                    new ComponentTestEmitter.LookupUnitTestCandidate(lookupCandidate.UnitClassName, lookupCandidate.CacheClassName,
+                        lookupCandidate.RowTypeNamespace, lookupCandidate.RowTypeName, lookupCandidate.JoinInputColumn, lookupCandidate.KeyClrType));
+                if (unitTest is null) continue;
+                var unitTestFinal = unitTest with { RelativePath = $"{package.ObjectName}.Tests/{unitTest.RelativePath}" };
+                testFiles.Add(unitTestFinal);
+                NoteTest(testCoverageNotes, unitTestFinal, "Lookup-Unit",
+                    "fake reference cache: a present key matches and returns its stored row, a missing key does not match and Match throws, a string key is case-sensitive.");
             }
             foreach (var candidate in aggregateSourceTestCandidates)
             {
@@ -3665,7 +3682,7 @@ public static partial class PackageGenerator
                 return GenerateLookupThenAggregateFlow(package, ns, flow, lookup, cacheClassName, joinKey, keyType,
                     outputToReference, aggregatePlan, entityName, fileSourceEntries, files, tables, functionsUsed,
                     primaryKeysByDestination, gaps, ref authMode, ref userId, ref targetServer, ref targetDatabase, emitSeams,
-                    testCandidates, csvSampleCandidates);
+                    testCandidates, csvSampleCandidates, lookupTransformTestCandidates);
             }
 
             // Not evidenced anywhere (the one real case always goes through an Aggregate) --
@@ -3691,6 +3708,14 @@ public static partial class PackageGenerator
         var sourceResult = ResolveFlowSource(package, ns, entityName, flow, flow.DestinationComponent, fileSourceEntries, files, gaps, nullableColumnNames, csvSampleCandidates, secondaryConnections);
         if (sourceResult is null) return null; // ResolveFlowSource already added the reason
         var (rowTypeName, rawProgramSource) = sourceResult.Value;
+
+        // U5 (plan Wave U): the Lookup as a unit over its injected cache, built over this flow's own
+        // input row type (the same type IsMatch/Match take at the no-match filter and the transform).
+        var lookupUnitClassName = SanitizeIdentifier(lookup.Name);
+        var lookupInputRowNamespace = rowTypeName.EndsWith("CsvRow", StringComparison.Ordinal) ? $"{ns}.Csv" : $"{ns}.Sql";
+        var lookupJoinProperty = SanitizeIdentifier(joinKey.InputColumn);
+        files.Add(LookupUnitEmitter.Emit($"{ns}.Mapping", lookupUnitClassName, cacheClassName, keyType.ClrTypeName,
+            lookupInputRowNamespace, rowTypeName, lookupJoinProperty));
 
         // Phase 3: wrap the raw source in a filter keeping only genuine misses (see
         // LookupNoMatchFilteredFlowSource's own doc comment) -- every row reaching the
@@ -3722,14 +3747,16 @@ public static partial class PackageGenerator
             // shape), so the transform needs no cache parameter at all; passing LookupJoin: null
             // here (rather than an empty-mapping LookupJoinSpec) is what lets
             // TransformNeedsLookupCache: false below actually match the generated constructor.
-            LookupJoin: liveOutputIsNoMatch ? null : new LookupJoinSpec(cacheClassName, "lookup", joinKey.InputColumn, keyType.ClrTypeName, outputToReference),
+            LookupJoin: liveOutputIsNoMatch ? null : new LookupJoinSpec(cacheClassName, "lookup", joinKey.InputColumn, keyType.ClrTypeName, outputToReference, lookupUnitClassName),
             Holders: componentHolders));
         Merge(files, gaps, transformResult.Result);
         foreach (var fn in transformResult.SsisFunctionsUsed) functionsUsed.Add(fn);
 
         if (transformResult.Result.Files.Count == 0) return null; // TransformEmitter already recorded why
 
-        if (!liveOutputIsNoMatch && lookupTransformTestCandidates is not null && lookup.Lookup is { } lookupPayloadForTest)
+        // U5: the candidate also drives the Lookup unit test, which every shape gets (a no-match shape
+        // has no copied columns, so its transform test is skipped by EmitLookupTransformTest itself).
+        if (lookupTransformTestCandidates is not null && lookup.Lookup is { } lookupPayloadForTest)
         {
             var destColumns = PipelineResolver.ResolveDestinationInput(flow.DestinationComponent).Columns;
             var copies = new List<(string EntityColumn, string ReferenceColumn)>();
@@ -3748,7 +3775,7 @@ public static partial class PackageGenerator
                 transformClassName,
                 rowTypeName.EndsWith("CsvRow", StringComparison.Ordinal) ? $"{ns}.Csv" : $"{ns}.Sql",
                 rowTypeName, $"{ns}.Model", entityName, cacheClassName,
-                joinKey.InputColumn, keyType.ClrTypeName, copies, refColumnTypes));
+                joinKey.InputColumn, keyType.ClrTypeName, copies, refColumnTypes, lookupUnitClassName));
         }
 
         // TransformTestEmitter has no knowledge of a Lookup-added reference column at all --
@@ -3781,7 +3808,8 @@ public static partial class PackageGenerator
             JoinInputColumn: joinKey.InputColumn,
             CacheTypeRaw: lookup.Lookup?.CacheTypeRaw ?? 0,
             BatchSupported: LookupCacheEmitter.BatchSqlTypeFor(keyType.ClrTypeName) is not null,
-            CopiesNothing: ResolveCopiedReferenceColumns(lookup).Count == 0);
+            CopiesNothing: ResolveCopiedReferenceColumns(lookup).Count == 0,
+            UnitClassName: lookupUnitClassName, RowTypeNamespace: lookupInputRowNamespace, RowTypeName: rowTypeName);
 
         // Phase 3: the no-match-is-live shape's transform takes no cache parameter at all (see
         // the LookupJoin: null comment above) -- the cache is still preloaded (needed by the
@@ -3912,7 +3940,8 @@ public static partial class PackageGenerator
         List<FileSourceEntryRequest> fileSourceEntries, List<GeneratedFile> files, List<DbContextEmitter.TableSpec> tables,
         HashSet<string> functionsUsed, Dictionary<string, PrimaryKeyCandidateSpec> primaryKeysByDestination, List<GenerationGap> gaps,
         ref string? authMode, ref string? userId, ref string? targetServer, ref string? targetDatabase, bool emitSeams,
-        List<AggregateSourceTestCandidate>? testCandidates = null, List<CsvSampleCandidate>? csvSampleCandidates = null)
+        List<AggregateSourceTestCandidate>? testCandidates = null, List<CsvSampleCandidate>? csvSampleCandidates = null,
+        List<ComponentTestEmitter.LookupTransformTestCandidate>? lookupTransformTestCandidates = null)
     {
         // Deliberately scoped to exactly one GroupBy column -- widening this composed shape to
         // several is a materially bigger, separate effort: the one real evidenced multi-GroupBy
@@ -3964,6 +3993,17 @@ public static partial class PackageGenerator
         var sourceResult = ResolveFlowSource(package, ns, sourceRowBaseName, flow, flow.DestinationComponent, fileSourceEntries, files, gaps, sourceNullableColumnNames, csvSampleCandidates);
         if (sourceResult is null) return null; // ResolveFlowSource already added the reason
         var (sourceRowTypeName, innerSource) = sourceResult.Value;
+        // U5 (plan Wave U): the composite's own Lookup unit, over its input row type (sourceRowTypeName),
+        // the same type the Aggregate's LookupFilter IsMatch takes.
+        var compositeUnitClassName = SanitizeIdentifier(lookup.Name);
+        var compositeInputRowNamespace = sourceRowTypeName.EndsWith("CsvRow", StringComparison.Ordinal) ? $"{ns}.Csv" : $"{ns}.Sql";
+        files.Add(LookupUnitEmitter.Emit($"{ns}.Mapping", compositeUnitClassName, cacheClassName, keyType.ClrTypeName,
+            compositeInputRowNamespace, sourceRowTypeName, SanitizeIdentifier(joinKey.InputColumn)));
+        // The unit test runs for this composite too; it has no copied reference columns of its own,
+        // so EmitLookupTransformTest skips the transform test for it.
+        lookupTransformTestCandidates?.Add(new ComponentTestEmitter.LookupTransformTestCandidate(
+            SanitizeIdentifier(entityName + "Transform"), compositeInputRowNamespace, sourceRowTypeName, $"{ns}.Model", entityName,
+            cacheClassName, joinKey.InputColumn, keyType.ClrTypeName, [], [], compositeUnitClassName));
 
         // A discarded no-match branch means SOME rows genuinely miss the Lookup -- exclude them
         // from the aggregate entirely, regardless of whether lookupKey above is set (see
@@ -4028,7 +4068,8 @@ public static partial class PackageGenerator
             JoinInputColumn: joinKey.InputColumn,
             CacheTypeRaw: lookup.Lookup?.CacheTypeRaw ?? 0,
             BatchSupported: LookupCacheEmitter.BatchSqlTypeFor(keyType.ClrTypeName) is not null,
-            CopiesNothing: ResolveCopiedReferenceColumns(lookup).Count == 0);
+            CopiesNothing: ResolveCopiedReferenceColumns(lookup).Count == 0,
+            UnitClassName: compositeUnitClassName, RowTypeNamespace: compositeInputRowNamespace, RowTypeName: sourceRowTypeName);
 
         // The transform is a plain TrustAllPassthroughColumns mapping (EmitAggregateRowEntityAndTransform
         // never passes a LookupJoin) -- the cache is already fully consumed upstream, by

@@ -154,7 +154,10 @@ public sealed record LookupJoinSpec(
     string CacheParameterName,
     string InputColumnName,
     string KeyClrTypeName,
-    IReadOnlyDictionary<string, string> OutputToReferenceColumn);
+    IReadOnlyDictionary<string, string> OutputToReferenceColumn,
+    // U5 (plan Wave U): the Lookup unit class (Mapping/{UnitClassName}.cs, see LookupUnitEmitter) the
+    // transform receives in its constructor. Its Match(row) is the only join access a transform uses.
+    string UnitClassName);
 
 /// <summary>
 /// Emits one Data Flow Task's Derived Column transform, e.g.
@@ -924,7 +927,7 @@ public static class TransformEmitter
             lines.Add($"/// part in fills/&lt;Package&gt;/{request.TransformClassName}.Fills.cs and run `ssisx apply-fills`.</summary>");
         }
         var declaration = request.LookupJoin is { } join
-            ? $"public sealed {partial}class {request.TransformClassName}(ILookupCache<{join.KeyClrTypeName}, {join.CacheClassName}.ReferenceRow> {join.CacheParameterName}) : IRowTransform<{request.RowTypeName}, {request.EntityName}>"
+            ? $"public sealed {partial}class {request.TransformClassName}({join.UnitClassName} {join.CacheParameterName}) : IRowTransform<{request.RowTypeName}, {request.EntityName}>"
             : $"public sealed {partial}class {request.TransformClassName} : IRowTransform<{request.RowTypeName}, {request.EntityName}>";
         lines.Add(declaration);
         lines.Add("{");

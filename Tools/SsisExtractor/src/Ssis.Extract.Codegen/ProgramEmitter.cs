@@ -281,7 +281,12 @@ public sealed record LookupPreload(
     string JoinInputColumn,
     int CacheTypeRaw,
     bool BatchSupported,
-    bool CopiesNothing);
+    bool CopiesNothing,
+    // U5 (plan Wave U): the Lookup unit (Mapping/{UnitClassName}.cs) over this cache, and the source row
+    // type its IsMatch/Match take -- needed to declare the unit field and to seed the happy-path fake.
+    string UnitClassName,
+    string RowTypeNamespace,
+    string RowTypeName);
 
 /// <summary>One branch of a generated Conditional Split step -- its own (RowType, EntityName)
 /// transform pair, same naming convention EntityEmitter/TransformEmitter use for a
