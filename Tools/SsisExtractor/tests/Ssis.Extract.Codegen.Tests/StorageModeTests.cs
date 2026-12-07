@@ -83,7 +83,7 @@ public class StorageModeTests
             var cls = Assert.Single(result.Files, f => f.RelativePath == "SyntheticExcelSource.cs").Content;
             Assert.Contains("using Etl.Core.Storage;", cls);
             Assert.Contains("internal IFileStore Files() => services.GetRequiredService<IFileStore>();", cls);
-            Assert.Contains("Reader.Read, Files());", cls);
+            WrappedText.Contains("Reader.Read, Files());", cls);
         }
     }
 

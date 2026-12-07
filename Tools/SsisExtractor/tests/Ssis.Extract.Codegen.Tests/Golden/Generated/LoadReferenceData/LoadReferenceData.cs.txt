@@ -29,7 +29,9 @@ internal sealed partial class LoadReferenceDataPackage(IServiceProvider services
 
     internal ILogger<T> Log<T>() => services.GetRequiredService<ILogger<T>>();
     internal IOptions<T> Opt<T>() where T : class => services.GetRequiredService<IOptions<T>>();
-    internal IOptions<BulkCopyOptions> Destination(string name) => Options.Create(services.GetService<IConfiguration>()?.GetSection($"Destinations:{name}").Get<BulkCopyOptions>() ?? Opt<BulkCopyOptions>().Value);
+    internal IOptions<BulkCopyOptions> Destination(string name) =>
+        Options.Create(services.GetService<IConfiguration>()?.GetSection($"Destinations:{name}").Get<BulkCopyOptions>()
+            ?? Opt<BulkCopyOptions>().Value);
     private PipelineOptions Pipeline() => Opt<PipelineOptions>().Value;
     private DatabaseOptions Db() => Opt<DatabaseOptions>().Value;
     private string File(string key) => Opt<FileSourceOptions>().Value[key].ResolvedPath;
@@ -53,7 +55,10 @@ internal sealed partial class LoadReferenceDataPackage(IServiceProvider services
 
         logger.LogInformation("Starting {Package}...", PackageName);
         if (Db().AuthMode == SqlAuthMode.Windows && !OperatingSystem.IsWindows())
-            logger.LogWarning("Integrated security on Linux needs a Kerberos ticket (kinit/keytab); prefer AuthMode=SqlServer with the password from an OCP Secret.");
+            logger.LogWarning(
+                "Integrated security on Linux needs a Kerberos ticket (kinit/keytab); prefer "
+                    + "AuthMode=SqlServer with the password from an OCP Secret."
+            );
         var uowActive = false;
         try
         {
@@ -95,7 +100,9 @@ internal sealed partial class LoadReferenceDataPackage(IServiceProvider services
         _results.Add(await step.RunAsync(uow, _load, ct));
     }
 
-    /// <summary>DER_DepartmentKey: DepartmentKey &lt;- (DT_WSTR,25)(UPPER(DepartmentCode) + "-" + (DT_WST...; LoadedAtUtc &lt;- GETUTCDATE(). FF_SRC_Department: Reads flat file via `CM_DepartmentCsv`. OLEDST_Department: Writes `[dbo].[Department]` via `CM_TargetDb` (fast load).</summary>
+    /// <summary>DER_DepartmentKey: DepartmentKey &lt;- (DT_WSTR,25)(UPPER(DepartmentCode) + "-" + (DT_WST...;
+    /// LoadedAtUtc &lt;- GETUTCDATE(). FF_SRC_Department: Reads flat file via `CM_DepartmentCsv`. OLEDST_Department:
+    /// Writes `[dbo].[Department]` via `CM_TargetDb` (fast load).</summary>
     internal async Task DFT_LoadDepartment(IUnitOfWork uow, CancellationToken ct)
     {
         var source = FF_SRC_Department();
@@ -113,7 +120,9 @@ internal sealed partial class LoadReferenceDataPackage(IServiceProvider services
         _results.Add(await step.RunAsync(uow, _load, ct));
     }
 
-    /// <summary>DER_DesignationKey: DesignationKey &lt;- (DT_WSTR,25)(UPPER(DesignationCode) + "-" + (DT_WS...; LoadedAtUtc &lt;- GETUTCDATE(). FF_SRC_Designation: Reads flat file via `CM_DesignationCsv`. OLEDST_Designation: Writes `[dbo].[Designation]` via `CM_TargetDb` (fast load).</summary>
+    /// <summary>DER_DesignationKey: DesignationKey &lt;- (DT_WSTR,25)(UPPER(DesignationCode) + "-" + (DT_WS...;
+    /// LoadedAtUtc &lt;- GETUTCDATE(). FF_SRC_Designation: Reads flat file via `CM_DesignationCsv`. OLEDST_Designation:
+    /// Writes `[dbo].[Designation]` via `CM_TargetDb` (fast load).</summary>
     internal async Task DFT_LoadDesignation(IUnitOfWork uow, CancellationToken ct)
     {
         var source = FF_SRC_Designation();
@@ -133,7 +142,12 @@ internal sealed partial class LoadReferenceDataPackage(IServiceProvider services
 
     internal IRowSource<DepartmentCsvRow> FF_SRC_Department()
     {
-        return new CsvRowSource<DepartmentCsvRow>("FF_SRC_Department", new CsvSourceOptions { FilePath = File("Department") }, new DepartmentCsvRowMap(), Files());
+        return new CsvRowSource<DepartmentCsvRow>(
+            "FF_SRC_Department",
+            new CsvSourceOptions { FilePath = File("Department") },
+            new DepartmentCsvRowMap(),
+            Files()
+        );
     }
 
     internal IBulkSink<Department> OLEDST_Department()
@@ -143,7 +157,12 @@ internal sealed partial class LoadReferenceDataPackage(IServiceProvider services
 
     internal IRowSource<DesignationCsvRow> FF_SRC_Designation()
     {
-        return new CsvRowSource<DesignationCsvRow>("FF_SRC_Designation", new CsvSourceOptions { FilePath = File("Designation") }, new DesignationCsvRowMap(), Files());
+        return new CsvRowSource<DesignationCsvRow>(
+            "FF_SRC_Designation",
+            new CsvSourceOptions { FilePath = File("Designation") },
+            new DesignationCsvRowMap(),
+            Files()
+        );
     }
 
     internal IBulkSink<Designation> OLEDST_Designation()

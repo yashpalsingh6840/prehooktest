@@ -212,7 +212,7 @@ public class PackageGeneratorTests
         Assert.Contains(
             "var connectionString = SqlConnectionStringFactory.Build(Config().GetSection(\"SecondaryConnections:CM_SqlSecondDb\").Get<DatabaseOptions>()",
             classFile.Content);
-        Assert.Contains(
+        WrappedText.Contains(
             "var step = new SecondaryConnectionSqlStep(\"SQL_CacheSet_SecondDb\", \"CM_SqlSecondDb\", connectionString, "
             + "SQL_CacheSet_SecondDbStatement.BuildStatement(), "
             + "Log<SecondaryConnectionSqlStep>());",
@@ -225,7 +225,7 @@ public class PackageGeneratorTests
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 
         var statementFile = Assert.Single(result.Files, f => f.RelativePath == "Mapping/SQL_CacheSet_SecondDbStatement.cs");
-        Assert.Contains(
+        WrappedText.Contains(
             "public static string BuildStatement() => \"INSERT INTO dbo.SyntheticSecondConnectionLog (LogKey, LogValue) VALUES (N'LegacyImport', N'fixed-width import completed');\";",
             statementFile.Content);
 
@@ -287,7 +287,7 @@ public class PackageGeneratorTests
         Assert.Contains(
             "var connectionString = SqlConnectionStringFactory.Build(Config().GetSection(\"SecondaryConnections:CM_SourceSecondDb\").Get<DatabaseOptions>()",
             classFile.Content);
-        Assert.Contains(
+        WrappedText.Contains(
             "return new SqlRowSource<SyntheticCrossDatabaseSourceTargetSqlRow>(\"OLE DB Source\", "
             + "new SqlSourceOptions { ConnectionString = connectionString, CommandText = \"SELECT ID, Name FROM dbo.SyntheticCrossDatabaseSourceInput\" }, "
             + "SyntheticCrossDatabaseSourceTargetSqlRowReader.Read);",
@@ -459,7 +459,7 @@ public class PackageGeneratorTests
         // string comes from the Db() helper.
         Assert.Contains("var source = OLEDBSource(uow);", classFile.Content);
         Assert.Contains("internal IRowSource<SyntheticOleDbSourceTargetSqlRow> OLEDBSource(IUnitOfWork uow)", classFile.Content);
-        Assert.Contains("return new SqlRowSource<SyntheticOleDbSourceTargetSqlRow>(\"OLE DB Source\", new SqlSourceOptions { ConnectionString = SqlConnectionStringFactory.Build(Db()), CommandText = \"SELECT ID, Amount FROM dbo.SyntheticOleDbSourceInput\" }, SyntheticOleDbSourceTargetSqlRowReader.Read, _wholePackage ? uow : null, ReadIsolation.ReadCommitted);", classFile.Content);
+        WrappedText.Contains("return new SqlRowSource<SyntheticOleDbSourceTargetSqlRow>(\"OLE DB Source\", new SqlSourceOptions { ConnectionString = SqlConnectionStringFactory.Build(Db()), CommandText = \"SELECT ID, Amount FROM dbo.SyntheticOleDbSourceInput\" }, SyntheticOleDbSourceTargetSqlRowReader.Read, _wholePackage ? uow : null, ReadIsolation.ReadCommitted);", classFile.Content);
 
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 
@@ -685,7 +685,7 @@ public class PackageGeneratorTests
         // unit tests alone.
         Assert.Contains("TenureDays = DER_InvalidTenure.TenureDays(row, ctx),", validTransformFile.Content);
         var tenureHolder = Assert.Single(result.Files, f => f.RelativePath == "Mapping/DER_InvalidTenure.cs");
-        Assert.Contains("public static int TenureDays(DFT_DataConversionSplitDemoSqlRow row, in RowContext ctx) => ((SsisFn.ToNullableDate(row.SignupDateText) is null) ? -(1) : SsisFn.DateDiffDays(SsisFn.ToNullableDate(row.SignupDateText)!.Value, ctx.LoadedAtLocal));", tenureHolder.Content);
+        WrappedText.Contains("public static int TenureDays(DFT_DataConversionSplitDemoSqlRow row, in RowContext ctx) => ((SsisFn.ToNullableDate(row.SignupDateText) is null) ? -(1) : SsisFn.DateDiffDays(SsisFn.ToNullableDate(row.SignupDateText)!.Value, ctx.LoadedAtLocal));", tenureHolder.Content);
         CodeAssertions.AssertNoSyntaxErrors(tenureHolder.Content);
 
         var invalidTransformFile = Assert.Single(result.Files, f => f.RelativePath == "Mapping/CSPLIT_Validity_Invalid.cs");
@@ -920,9 +920,9 @@ public class PackageGeneratorTests
         // Emitter rewrite: both positions are now ordinary FileSystemStep-constructing methods --
         // neither is a special hard-coded pre-transaction call any more.
         Assert.Contains("internal async Task FST_PreLoadCopy(IUnitOfWork uow, CancellationToken ct)", classFile.Content);
-        Assert.Contains("var step = new FileSystemStep(\"FST_PreLoadCopy\", new FileSystemPreLoadAction(FileSystemOperation.Copy,", classFile.Content);
+        WrappedText.Contains("var step = new FileSystemStep(\"FST_PreLoadCopy\", new FileSystemPreLoadAction(FileSystemOperation.Copy,", classFile.Content);
         Assert.Contains("internal async Task FST_PostLoadCopy(IUnitOfWork uow, CancellationToken ct)", classFile.Content);
-        Assert.Contains("var step = new FileSystemStep(\"FST_PostLoadCopy\", new FileSystemPreLoadAction(FileSystemOperation.Copy,", classFile.Content);
+        WrappedText.Contains("var step = new FileSystemStep(\"FST_PostLoadCopy\", new FileSystemPreLoadAction(FileSystemOperation.Copy,", classFile.Content);
         Assert.Contains("await FST_PreLoadCopy(uow, ct);", classFile.Content);
         Assert.Contains("await DFT_Load(uow, ct);", classFile.Content);
         Assert.Contains("await FST_PostLoadCopy(uow, ct);", classFile.Content);
@@ -1503,7 +1503,7 @@ public class PackageGeneratorTests
         // unlike a SQL one (see PackageClassEmitter.SourceNeedsUow's own doc comment).
         Assert.Contains("var source = ExcelSource();", classFile.Content);
         Assert.Contains("internal IRowSource<SyntheticExcelSourceTargetExcelRow> ExcelSource()", classFile.Content);
-        Assert.Contains(
+        WrappedText.Contains(
             "return new ExcelRowSource<SyntheticExcelSourceTargetExcelRow>(\"Excel Source\", new ExcelSourceOptions { FilePath = File(\"Excel Source\"), WorksheetName = \"DripEligibility$\", HasHeaderRow = true }, SyntheticExcelSourceTargetExcelRowReader.Read, Files());",
             classFile.Content);
         Assert.Contains("var step = new DataFlowStep<SyntheticExcelSourceTargetExcelRow, SyntheticExcelSourceTarget>(", classFile.Content);
@@ -1636,7 +1636,7 @@ public class PackageGeneratorTests
         // No `uow` parameter/argument -- an Excel source (even with a WHERE filter applied
         // client-side) never touches the package's transaction.
         Assert.Contains("var source = ExcelSource();", classFile.Content);
-        Assert.Contains(
+        WrappedText.Contains(
             "return new FilteringRowSource<SyntheticExcelSourceSqlCommandWhereTargetExcelRow>(\"Excel Source\", new ExcelRowSource<SyntheticExcelSourceSqlCommandWhereTargetExcelRow>(\"Excel Source\", new ExcelSourceOptions { FilePath = File(\"Excel Source\"), WorksheetName = \"DripEligibility$\", HasHeaderRow = true }, SyntheticExcelSourceSqlCommandWhereTargetExcelRowReader.Read, Files()), row => row.CustomerID > 5);",
             classFile.Content);
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
@@ -2188,6 +2188,6 @@ public class PackageGeneratorTests
 
         var classFile = Assert.Single(result.Files, f => f.RelativePath == "SyntheticSecondConnectionSql.cs");
         Assert.Contains("if (Db().AuthMode == SqlAuthMode.Windows && !OperatingSystem.IsWindows())", classFile.Content);
-        Assert.Contains("logger.LogWarning(\"Integrated security on Linux needs a Kerberos ticket (kinit/keytab); prefer AuthMode=SqlServer with the password from an OCP Secret.\");", classFile.Content);
+        WrappedText.Contains("logger.LogWarning(\"Integrated security on Linux needs a Kerberos ticket (kinit/keytab); prefer AuthMode=SqlServer with the password from an OCP Secret.\");", classFile.Content);
     }
 }

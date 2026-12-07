@@ -757,8 +757,11 @@ public static class TransformEmitter
                 // columns THIS Script Component produces sanitizing to the same identifier
                 // (unevidenced, but a duplicate record-struct property would fail to compile).
                 var recordIdentifierOf = PackageGenerator.MakeColumnIdentifierResolver();
-                var recordProps = string.Join(", ", group.Columns.Select(c => $"{c.SeamType} {recordIdentifierOf(c.ExternalColumnName)}"));
-                scriptComponentRecords.Add($"internal readonly record struct {resultTypeName}({recordProps});");
+                var recordParams = group.Columns.Select(c => $"{c.SeamType} {recordIdentifierOf(c.ExternalColumnName)}").ToList();
+                var recordSingle = $"internal readonly record struct {resultTypeName}({string.Join(", ", recordParams)});";
+                scriptComponentRecords.Add(recordSingle.Length <= 160
+                    ? recordSingle
+                    : $"internal readonly record struct {resultTypeName}(\n" + string.Join(",\n", recordParams.Select(p => "    " + p)) + "\n);");
 
                 if (seams.Count > 0) seams.Add("");
                 seams.Add($"    /// <summary>Script Component '{group.Producer.Name}', producing {group.Columns.Count} column(s)");
@@ -878,7 +881,7 @@ public static class TransformEmitter
         if (computeMethods.Count > 0) computeMethods.Add("");
         if (ssisExpressionComment is not null)
             computeMethods.Add($"    // {ssisExpressionComment}");
-        computeMethods.Add($"    public static {returnType} {methodName}({rowTypeName} row, in RowContext ctx) => {expression};");
+        computeMethods.Add(CodeWriter.ExpressionMember($"    public static {returnType} {methodName}({rowTypeName} row, in RowContext ctx)", expression));
     }
 
     private static List<string> BuildFile(TransformRequest request, List<string> assignments, HashSet<string> functionsUsed,
@@ -1243,7 +1246,7 @@ public static class TransformEmitter
         foreach (var method in methods)
         {
             lines.Add($"    // {method.OutputColumnName}: Data Conversion to {method.Conversion.TargetDataType} from {method.RawSourceName}");
-            lines.Add($"    public static {method.ReturnType} {method.MethodName}({rowTypeName} row) => {method.Expression};");
+            lines.Add(CodeWriter.ExpressionMember($"    public static {method.ReturnType} {method.MethodName}({rowTypeName} row)", method.Expression));
         }
         lines.Add("}");
         return lines;

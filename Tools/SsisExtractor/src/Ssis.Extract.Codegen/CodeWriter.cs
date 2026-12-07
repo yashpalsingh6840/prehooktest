@@ -54,10 +54,10 @@ public sealed class CodeWriter
     /// several lines, it is one line. Otherwise the opening <c>prefix(</c> goes on its own line,
     /// each argument goes on its own indented line (a multi-line argument keeps its own relative
     /// indentation), and <c>)suffix</c> closes the call. The output is a pure function of its inputs.</summary>
-    public void CallWithArgs(string prefix, IReadOnlyList<string> args, string suffix)
+    public void CallWithArgs(string prefix, IReadOnlyList<string> args, string suffix, int maxLength = MaxCallLineLength)
     {
         var singleLine = prefix + "(" + string.Join(", ", args) + ")" + suffix;
-        var fits = new string(' ', _indent * 4).Length + singleLine.Length <= MaxCallLineLength;
+        var fits = _indent * 4 + singleLine.Length <= maxLength;
         if (fits && args.All(a => !a.Contains('\n')))
         {
             Line(singleLine);
@@ -79,6 +79,103 @@ public sealed class CodeWriter
         _indent--;
         Line(")" + suffix);
     }
+    /// <summary>The number of columns the current indent level occupies (4 per level).</summary>
+    public int IndentColumns => _indent * 4;
+
+    /// <summary>Writes one XML doc summary. Kept on a single line when it fits within
+    /// <paramref name="maxLength"/> (the generator's own 160-column limit); otherwise
+    /// word-wrapped across several <c>///</c> lines, each at most <paramref name="wrapWidth"/>
+    /// columns including the indent. Never breaks inside a word, so an XML entity is never split.</summary>
+    public void DocSummary(string xmlEscapedText, int maxLength = 160, int wrapWidth = 120)
+    {
+        const string open = "/// <summary>";
+        const string close = "</summary>";
+        var single = open + xmlEscapedText + close;
+        if (IndentColumns + single.Length <= maxLength)
+        {
+            Line(single);
+            return;
+        }
+
+        var lines = new List<string>();
+        var current = open;
+        var hasWord = false;
+        foreach (var word in xmlEscapedText.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var candidate = hasWord ? current + " " + word : current + word;
+            if (hasWord && IndentColumns + candidate.Length > wrapWidth)
+            {
+                lines.Add(current);
+                current = "/// " + word;
+            }
+            else
+            {
+                current = candidate;
+            }
+            hasWord = true;
+        }
+        lines.Add(current + close);
+        foreach (var line in lines) Line(line);
+    }
+
+    /// <summary>Breaks a C# expression into pieces no wider than <paramref name="maxLength"/>
+    /// characters, breaking only at a token boundary: after a comma, or before a ternary, a
+    /// concatenation or a logical operator. Never breaks inside a string literal. C# treats line
+    /// breaks as whitespace, so joining the pieces with a newline and indentation leaves the expression
+    /// unchanged. An expression with no safe boundary inside the budget is returned as one piece.</summary>
+    public static IReadOnlyList<string> BreakExpression(string expression, int maxLength)
+    {
+        var boundaries = new SortedSet<int>();
+        var inString = false;
+        for (var i = 0; i < expression.Length; i++)
+        {
+            var c = expression[i];
+            if (inString)
+            {
+                if (c == '\\') i++;
+                else if (c == '"') inString = false;
+                continue;
+            }
+            if (c == '"') { inString = true; continue; }
+            if (c == ',' && i + 2 < expression.Length && expression[i + 1] == ' ')
+                boundaries.Add(i + 2);
+            else if (c == ' ' && i + 2 < expression.Length && expression[i + 2] == ' ' && "?:+&|".Contains(expression[i + 1]))
+                boundaries.Add(i + 1);
+        }
+
+        var pieces = new List<string>();
+        var pos = 0;
+        while (pos < expression.Length)
+        {
+            var best = -1;
+            foreach (var b in boundaries)
+            {
+                if (b <= pos) continue;
+                if (b - pos > maxLength) break;
+                best = b;
+            }
+            if (best < 0) best = boundaries.FirstOrDefault(b => b > pos, expression.Length);
+            pieces.Add(expression[pos..best].TrimEnd());
+            pos = best;
+            while (pos < expression.Length && expression[pos] == ' ') pos++;
+        }
+        return pieces;
+    }
+
+    /// <summary>Renders <c>{header} =&gt; {expression};</c> on one line when it fits within
+    /// <paramref name="maxLength"/>; otherwise the expression goes on continuation lines four columns
+    /// deeper than the header. Returns the text, which may span several lines.</summary>
+    public static string ExpressionMember(string header, string expression, int maxLength = 160)
+    {
+        var single = header + " => " + expression + ";";
+        if (single.Length <= maxLength) return single;
+        var indent = header.Length - header.TrimStart().Length;
+        var pad = new string(' ', indent + 4);
+        var pieces = BreakExpression(expression, maxLength - indent - 4);
+        var body = pieces.Select((p, i) => pad + p + (i == pieces.Count - 1 ? ";" : ""));
+        return header + " =>\n" + string.Join("\n", body);
+    }
+
     public IReadOnlyList<string> Lines => _lines;
 
     public string Render() => Rendering.JoinLines(_lines);

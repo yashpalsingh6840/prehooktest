@@ -358,19 +358,63 @@ public static class PackageClassEmitter
         string BulkOptionsExpr(string? destinationName) =>
             destinationName is null ? "Opt<BulkCopyOptions>()" : $"Destination({Str(destinationName)})";
 
-        string BuildFlatFileSinkExpr(string entityName, FlatFileFlowSink sink)
+        // The argument list of a FlatFileBulkSink<T> construction, in constructor order. The column
+        // array stays on one line unless the whole call would overrun the 160-column budget, in which
+        // case it is spread one column per line (relative indent; CallWithArgs places it).
+        IReadOnlyList<string> FlatFileSinkArgs(string entityName, FlatFileFlowSink sink, int baseIndent, string prefix, string suffix)
         {
-            var columns = string.Join(", ", sink.Columns.Select(c =>
-                $"new FlatFileColumnFormat({Str(c.PropertyName)}, {(c.FixedWidth is { } w ? w.ToString() : "null")}, {Str(c.Delimiter)})"));
+            var columns = sink.Columns.Select(c =>
+                $"new FlatFileColumnFormat({Str(c.PropertyName)}, {(c.FixedWidth is { } w ? w.ToString() : "null")}, {Str(c.Delimiter)})").ToList();
             var header = sink.HeaderLine is null ? "null" : Str(sink.HeaderLine);
-            return $"new FlatFileBulkSink<{entityName}>(File({Str(sink.FileSourceKey)}), {(sink.Overwrite ? "true" : "false")}, {header}, [{columns}], Log<FlatFileBulkSink<{entityName}>>(), Files(), {sink.CodePage}, {(sink.Unicode ? "true" : "false")})";
+            var args = new List<string>
+            {
+                $"File({Str(sink.FileSourceKey)})",
+                sink.Overwrite ? "true" : "false",
+                header,
+                $"[{string.Join(", ", columns)}]",
+                $"Log<FlatFileBulkSink<{entityName}>>()",
+                "Files()",
+                $"{sink.CodePage}",
+                sink.Unicode ? "true" : "false",
+            };
+            var singleCall = prefix + "(" + string.Join(", ", args) + ")" + suffix;
+            if (baseIndent + singleCall.Length > 160)
+                args[3] = "[\n" + string.Join(",\n", columns.Select(c => "    " + c)) + "\n]";
+            return args;
+        }
+
+        // The FlatFileBulkSink<T> construction as text for a caller's own Line(): continuation lines
+        // carry ABSOLUTE indentation (baseIndent + relative), because the caller's Line() indents only
+        // the first line. Single-line whenever it fits.
+        string FlatFileSinkText(string entityName, FlatFileFlowSink sink, int baseIndent)
+        {
+            var prefix = $"new FlatFileBulkSink<{entityName}>";
+            var args = FlatFileSinkArgs(entityName, sink, baseIndent, prefix, "");
+            var tmp = new CodeWriter();
+            tmp.CallWithArgs(prefix, args, "", 160 - baseIndent);
+            return string.Join("\n" + new string(' ', baseIndent), tmp.Lines);
+        }
+
+        // An SqlSourceOptions initializer. A long command text is wrapped; a wrapped initializer spans
+        // several lines, which the caller's CallWithArgs places. A short one stays on one line.
+        static string SqlSourceOptionsText(string connectionExpr, string commandText)
+        {
+            var command = ProgramEmitter.CSharpStringLiteralWrapped(commandText, "        ");
+            var single = $"new SqlSourceOptions {{ ConnectionString = {connectionExpr}, CommandText = {command} }}";
+            if (!command.Contains('\n') && single.Length <= 100)
+                return single;
+            return "new SqlSourceOptions\n{\n    ConnectionString = " + connectionExpr + ",\n    CommandText = " + command + "\n}";
         }
 
         void EmitSinkConstruction(CodeWriter w, string entityName, FlowSinkSpec sink, string assignPrefix)
         {
-            var expr = sink is FlatFileFlowSink ffs
-                ? BuildFlatFileSinkExpr(entityName, ffs)
-                : $"new SqlBulkSink<{entityName}>({BulkOptionsExpr(sink.ComponentName)}, Log<SqlBulkSink<{entityName}>>())";
+            if (sink is FlatFileFlowSink ffs)
+            {
+                var prefix = assignPrefix + $"new FlatFileBulkSink<{entityName}>";
+                w.CallWithArgs(prefix, FlatFileSinkArgs(entityName, ffs, w.IndentColumns, prefix, ";"), ";", 160);
+                return;
+            }
+            var expr = $"new SqlBulkSink<{entityName}>({BulkOptionsExpr(sink.ComponentName)}, Log<SqlBulkSink<{entityName}>>())";
             w.Line($"{assignPrefix}{expr};");
         }
 
@@ -383,8 +427,9 @@ public static class PackageClassEmitter
                     var opts = csv.SkipRows == 0
                         ? $"new CsvSourceOptions {{ FilePath = File({Str(csv.FileSourceKey)}) }}"
                         : $"new CsvSourceOptions {{ FilePath = File({Str(csv.FileSourceKey)}), SkipRows = {csv.SkipRows} }}";
-                    var divertArg = divertErrorsToErrorRows ? ", divertErrorsToErrorRows: true" : "";
-                    w.Line($"{assignPrefix}new CsvRowSource<{rowTypeName}>({Str(csv.ComponentName)}, {opts}, new {rowTypeName}Map(), Files(){divertArg});");
+                    var csvArgs = new List<string> { Str(csv.ComponentName), opts, $"new {rowTypeName}Map()", "Files()" };
+                    if (divertErrorsToErrorRows) csvArgs.Add("divertErrorsToErrorRows: true");
+                    w.CallWithArgs($"{assignPrefix}new CsvRowSource<{rowTypeName}>", csvArgs, ";", 160);
                     break;
                 }
                 case FixedWidthFlowSource fw:
@@ -400,7 +445,7 @@ public static class PackageClassEmitter
                     w.Dedent();
                     w.Line("};");
                     var opts = $"new FixedWidthSourceOptions {{ FilePath = File({Str(fw.FileSourceKey)}), SkipRows = {fw.SkipRows} }}";
-                    w.Line($"{assignPrefix}new FixedWidthRowSource<{rowTypeName}>({Str(fw.ComponentName)}, {opts}, columns, {rowTypeName}Reader.Read, Files());");
+                    w.CallWithArgs($"{assignPrefix}new FixedWidthRowSource<{rowTypeName}>", [Str(fw.ComponentName), opts, "columns", $"{rowTypeName}Reader.Read", "Files()"], ";", 160);
                     break;
                 }
                 case SqlFlowSource sql:
@@ -414,24 +459,25 @@ public static class PackageClassEmitter
                         // preload's own unbound read).
                         w.Line($"var connectionString = SqlConnectionStringFactory.Build(Config().GetSection({Str($"SecondaryConnections:{secondaryCm}")}).Get<DatabaseOptions>()");
                         w.Line($"    ?? throw new InvalidOperationException({Str($"The SecondaryConnections:{secondaryCm} configuration section is missing.")}));");
-                        var secondaryOpts = $"new SqlSourceOptions {{ ConnectionString = connectionString, CommandText = {Str(sql.CommandText)} }}";
-                        w.Line($"{assignPrefix}new SqlRowSource<{rowTypeName}>({Str(sql.ComponentName)}, {secondaryOpts}, {rowTypeName}Reader.Read);");
+                        var secondaryOpts = SqlSourceOptionsText("connectionString", sql.CommandText);
+                        w.CallWithArgs($"{assignPrefix}new SqlRowSource<{rowTypeName}>", [Str(sql.ComponentName), secondaryOpts, $"{rowTypeName}Reader.Read"], ";", 160);
                         break;
                     }
-                    var opts = $"new SqlSourceOptions {{ ConnectionString = SqlConnectionStringFactory.Build(Db()), CommandText = {Str(sql.CommandText)} }}";
+                    var opts = SqlSourceOptionsText("SqlConnectionStringFactory.Build(Db())", sql.CommandText);
                     // uow is passed through so this source can bind its own connection to the
                     // package's active transaction (see SqlRowSource's own doc comment) --
                     // without it, a later flow reading a table an earlier flow in the same run
                     // just wrote (still uncommitted) deadlocks.
-                    w.Line($"{assignPrefix}new SqlRowSource<{rowTypeName}>({Str(sql.ComponentName)}, {opts}, {rowTypeName}Reader.Read, _wholePackage ? uow : null, ReadIsolation.ReadCommitted);");
+                    w.CallWithArgs($"{assignPrefix}new SqlRowSource<{rowTypeName}>", [Str(sql.ComponentName), opts, $"{rowTypeName}Reader.Read", "_wholePackage ? uow : null", "ReadIsolation.ReadCommitted"], ";", 160);
                     break;
                 }
                 case ExcelFlowSource excel:
                 {
                     var opts = $"new ExcelSourceOptions {{ FilePath = File({Str(excel.FileSourceKey)}), WorksheetName = {Str(excel.WorksheetName)}, HasHeaderRow = {(excel.HasHeaderRow ? "true" : "false")} }}";
-                    w.Line(excel.WhereFilter is { } filter
-                        ? $"{assignPrefix}new FilteringRowSource<{rowTypeName}>({Str(excel.ComponentName)}, new ExcelRowSource<{rowTypeName}>({Str(excel.ComponentName)}, {opts}, {rowTypeName}Reader.Read, Files()), row => {filter});"
-                        : $"{assignPrefix}new ExcelRowSource<{rowTypeName}>({Str(excel.ComponentName)}, {opts}, {rowTypeName}Reader.Read, Files());");
+                    if (excel.WhereFilter is { } filter)
+                        w.CallWithArgs($"{assignPrefix}new FilteringRowSource<{rowTypeName}>", [Str(excel.ComponentName), $"new ExcelRowSource<{rowTypeName}>({Str(excel.ComponentName)}, {opts}, {rowTypeName}Reader.Read, Files())", $"row => {filter}"], ";", 160);
+                    else
+                        w.CallWithArgs($"{assignPrefix}new ExcelRowSource<{rowTypeName}>", [Str(excel.ComponentName), opts, $"{rowTypeName}Reader.Read", "Files()"], ";", 160);
                     break;
                 }
                 case XmlFlowSource xmlSource:
@@ -648,10 +694,23 @@ public static class PackageClassEmitter
         // describe. The summary is written in both naming modes; the tag only in domain mode.
         void EmitTrace(CodeWriter target, string? summary, string? ssisName, string? kind)
         {
-            if (summary is not null) target.Line($"/// <summary>{XmlEscape(summary)}</summary>");
+            if (summary is not null) target.DocSummary(XmlEscape(summary));
             if (request.Naming is not null && ssisName is not null)
                 target.Line(kind is null ? $"[SsisComponent({Str(ssisName)})]" : $"[SsisComponent({Str(ssisName)}, {Str(kind)})]");
         }
+        // One failure or event handler as an isolated try/catch, run after the rollback. A long SQL
+        // statement is wrapped; the catch keeps a throwing handler from replacing the original failure.
+        void EmitHandlerTryCatch(CodeWriter target, FailureHandlerPlan handler)
+        {
+            target.OpenBlock("try");
+            target.CallWithArgs("await uow.ExecuteSqlWithoutTransactionAsync", [ProgramEmitter.CSharpStringLiteralWrapped(handler.Sql, "    "), "CancellationToken.None"], ";", 160);
+            target.Line($"handlersRun.Add({Str(handler.TaskName)});");
+            target.CloseBlock();
+            target.OpenBlock("catch (Exception hEx)");
+            target.CallWithArgs("logger.LogError", ["hEx", "\"{Package}: failure handler {Handler} itself failed; the original failure stands\"", "PackageName", Str(handler.TaskName)], ";", 160);
+            target.CloseBlock();
+        }
+
         string EmitSourceMethod(string rowTypeName, FlowSourceSpec source, string? concreteReturnTypeName = null, bool divertErrorsToErrorRows = false)
         {
             // A component's own SSIS object name is free text ("OLE DB Source" -- the exact
@@ -704,7 +763,19 @@ public static class PackageClassEmitter
             componentMethods.Blank();
             if (topMergeJoin is not null)
             {
-                componentMethods.OpenBlock($"internal static IRowSource<{rowTypeName}> {name}_Join(IRowSource<{topMergeJoin.LeftRowTypeName}> left, IRowSource<{topMergeJoin.RightRowTypeName}> right)");
+                var joinHeader = $"internal static IRowSource<{rowTypeName}> {name}_Join(IRowSource<{topMergeJoin.LeftRowTypeName}> left, IRowSource<{topMergeJoin.RightRowTypeName}> right)";
+                if (componentMethods.IndentColumns + joinHeader.Length <= 160)
+                    componentMethods.OpenBlock(joinHeader);
+                else
+                {
+                    componentMethods.Line($"internal static IRowSource<{rowTypeName}> {name}_Join(");
+                    componentMethods.Indent();
+                    componentMethods.Line($"IRowSource<{topMergeJoin.LeftRowTypeName}> left,");
+                    componentMethods.Line($"IRowSource<{topMergeJoin.RightRowTypeName}> right)");
+                    componentMethods.Dedent();
+                    componentMethods.Line("{");
+                    componentMethods.Indent();
+                }
                 componentMethods.Line($"return new MergeJoinRowSource<{topMergeJoin.LeftRowTypeName}, {topMergeJoin.RightRowTypeName}, {topMergeJoin.KeyClrType}, {rowTypeName}>(");
                 componentMethods.Indent();
                 componentMethods.Line($"{Str(topMergeJoin.ComponentName)}, left, right,");
@@ -884,7 +955,7 @@ public static class PackageClassEmitter
                 case ProgramSecondaryConnectionSqlStep secStep:
                     methods.Line($"var connectionString = SqlConnectionStringFactory.Build(Config().GetSection({Str($"SecondaryConnections:{secStep.ConnectionManagerName}")}).Get<DatabaseOptions>()");
                     methods.Line($"    ?? throw new InvalidOperationException({Str($"The SecondaryConnections:{secStep.ConnectionManagerName} configuration section is missing.")}));");
-                    methods.Line($"var step = new SecondaryConnectionSqlStep({Str(secStep.StepName)}, {Str(secStep.ConnectionManagerName)}, connectionString, {secStep.StatementClassName}.BuildStatement(), Log<SecondaryConnectionSqlStep>());");
+                    methods.CallWithArgs("var step = new SecondaryConnectionSqlStep", [Str(secStep.StepName), Str(secStep.ConnectionManagerName), "connectionString", $"{secStep.StatementClassName}.BuildStatement()", "Log<SecondaryConnectionSqlStep>()"], ";", 160);
                     methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
                     break;
                 case ProgramScriptTaskStep scriptStep:
@@ -892,7 +963,7 @@ public static class PackageClassEmitter
                     methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
                     break;
                 case ProgramFileSystemStep fsStep:
-                    methods.Line($"var step = new FileSystemStep({Str(fsStep.StepName)}, {FileSystemActionExpr(fsStep.Action)}, Log<FileSystemStep>(), Files());");
+                    methods.CallWithArgs("var step = new FileSystemStep", [Str(fsStep.StepName), FileSystemActionExpr(fsStep.Action), "Log<FileSystemStep>()", "Files()"], ";", 160);
                     methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
                     break;
                 case ProgramForEachFileLoopStep loopStep:
@@ -992,7 +1063,7 @@ public static class PackageClassEmitter
                         var branch = multicastStep.Branches[i];
                         var comma = i < multicastStep.Branches.Count - 1 ? "," : "";
                         var sinkExpr = branch.Sink is FlatFileFlowSink ffs
-                            ? BuildFlatFileSinkExpr(branch.EntityName, ffs)
+                            ? FlatFileSinkText(branch.EntityName, ffs, multicastBranches.IndentColumns)
                             : SqlSinkExpr(branch.EntityName, branch.Sink.ComponentName);
                         multicastBranches.Line($"new ConditionalSplitBranch<{multicastStep.RowTypeName}, {branch.EntityName}>(");
                         multicastBranches.Indent();
@@ -1126,7 +1197,7 @@ public static class PackageClassEmitter
                 w.Line($"await {methodName}({uowArg}, ct);");
                 w.CloseBlock();
                 w.OpenBlock("else");
-                w.Line($"Log<{className}>().LogInformation(\"{{Step}}: skipped -- its precedence constraint's condition ({{Condition}}) evaluated false\", {Str(stepName)}, {Str(guard.SsisExpression)});");
+                w.CallWithArgs($"Log<{className}>().LogInformation", ["\"{Step}: skipped -- its precedence constraint's condition ({Condition}) evaluated false\"", Str(stepName), Str(guard.SsisExpression)], ";", 160);
                 w.Line($"_results.Add(new StepResult({Str(stepName)}, 0, 0, TimeSpan.Zero) {{ Skipped = true }});");
                 w.CloseBlock();
             }
@@ -1261,7 +1332,7 @@ public static class PackageClassEmitter
         // exist (kinit/keytab in the pod), so the decision stays with the operator.
         run.Line("if (Db().AuthMode == SqlAuthMode.Windows && !OperatingSystem.IsWindows())");
         run.Indent();
-        run.Line($"logger.LogWarning({Str("Integrated security on Linux needs a Kerberos ticket (kinit/keytab); prefer AuthMode=SqlServer with the password from an OCP Secret.")});");
+        run.CallWithArgs("logger.LogWarning", [ProgramEmitter.CSharpStringLiteralWrapped("Integrated security on Linux needs a Kerberos ticket (kinit/keytab); prefer AuthMode=SqlServer with the password from an OCP Secret.", "    ")], ";", 160);
         run.Dedent();
         // Declared OUTSIDE the try block (a `var` scoped to `try` is not visible from a sibling
         // `catch`), and unconditionally -- a Lookup's own reference-table preload runs first
@@ -1291,8 +1362,8 @@ public static class PackageClassEmitter
             run.OpenBlock("else");
             run.Line($"var {field}Options = Config().GetSection({Str("Lookups:" + lookup.LookupName)}).Get<LookupOptions>() ?? new LookupOptions();");
             run.Line($"var {field}Rows = await LookupStrategySelector.CountAsync({conn}, {cacheRef}.Query, ct);");
-            run.Line($"var {field}Strategy = LookupStrategySelector.Choose({lookup.CacheTypeRaw}, {field}Rows * {cacheRef}.EstimatedBytesPerRow / 1048576.0, {field}Options, copiesNothing: {(lookup.CopiesNothing ? "true" : "false")}, batchedSupported: {(lookup.BatchSupported ? "true" : "false")});");
-            run.Line($"Log<{className}>().LogInformation({Str(lookup.LookupName + ": {Strategy} ({Rows:N0} reference rows)")}, {field}Strategy, {field}Rows);");
+            run.CallWithArgs($"var {field}Strategy = LookupStrategySelector.Choose", [$"{lookup.CacheTypeRaw}", $"{field}Rows * {cacheRef}.EstimatedBytesPerRow / 1048576.0", $"{field}Options", $"copiesNothing: {(lookup.CopiesNothing ? "true" : "false")}", $"batchedSupported: {(lookup.BatchSupported ? "true" : "false")}"], ";", 160);
+            run.CallWithArgs($"Log<{className}>().LogInformation", [Str(lookup.LookupName + ": {Strategy} ({Rows:N0} reference rows)"), $"{field}Strategy", $"{field}Rows"], ";", 160);
             run.Line($"{field} = {field}Strategy switch");
             run.Line("{");
             run.Indent();
@@ -1301,8 +1372,16 @@ public static class PackageClassEmitter
             if (lookup.CopiesNothing)
                 run.Line($"LookupStrategy.KeySet => new KeySetLookup<{lookup.KeyClrType}, {cacheRef}.ReferenceRow>(await {cacheRef}.LoadKeysAsync({conn}, ct)),");
             else
-                run.Line($"LookupStrategy.KeySet => throw new InvalidOperationException({Str("Strategy=KeySet needs a Lookup that copies no columns, and '" + lookup.LookupName + "' copies some")}),");
-            run.Line($"_ => new DictionaryLookupCache<{lookup.KeyClrType}, {cacheRef}.ReferenceRow>(await {cacheRef}.LoadAsync<{lookup.KeyClrType}>({conn}, r => r.{PackageGenerator.SanitizeIdentifier(lookup.ReferenceKeyColumn)}, ct)),");
+                {
+                    run.Line("LookupStrategy.KeySet => throw new InvalidOperationException(");
+                    run.Indent();
+                    run.Line($"{Str("Strategy=KeySet needs a Lookup that copies no columns, and '" + lookup.LookupName + "' copies some")}),");
+                    run.Dedent();
+                }
+            run.Line($"_ => new DictionaryLookupCache<{lookup.KeyClrType}, {cacheRef}.ReferenceRow>(");
+            run.Indent();
+            run.Line($"await {cacheRef}.LoadAsync<{lookup.KeyClrType}>({conn}, r => r.{PackageGenerator.SanitizeIdentifier(lookup.ReferenceKeyColumn)}, ct)),");
+            run.Dedent();
             run.Dedent();
             run.Line("};");
             run.CloseBlock();
@@ -1454,13 +1533,10 @@ public static class PackageClassEmitter
             run.Line("var handlersRun = new List<string>();");
             foreach (var handler in request.FailureHandlers)
             {
-                var tryText = $"try {{ await uow.ExecuteSqlWithoutTransactionAsync({Str(handler.Sql)}, CancellationToken.None); handlersRun.Add({Str(handler.TaskName)}); }}";
-                var catchText = $"catch (Exception hEx) {{ logger.LogError(hEx, \"{{Package}}: failure handler {{Handler}} itself failed; the original failure stands\", PackageName, {Str(handler.TaskName)}); }}";
 
                 if (!handler.IsDualPosition)
                 {
-                    run.Line(tryText);
-                    run.Line(catchText);
+                    EmitHandlerTryCatch(run, handler);
                     continue;
                 }
 
@@ -1472,14 +1548,12 @@ public static class PackageClassEmitter
                 {
                     run.Line($"// Guard: {failureGuard.SsisExpression}");
                     run.OpenBlock($"if ({failureGuard.CSharpPredicate})");
-                    run.Line(tryText);
-                    run.Line(catchText);
+                    EmitHandlerTryCatch(run, handler);
                     run.CloseBlock();
                 }
                 else
                 {
-                    run.Line(tryText);
-                    run.Line(catchText);
+                    EmitHandlerTryCatch(run, handler);
                 }
                 run.CloseBlock();
             }
@@ -1572,7 +1646,13 @@ public static class PackageClassEmitter
         // P2.1: per-destination BulkCopyOptions from appsettings.json "Destinations:<name>", falling
         // back to the shared default for a destination the .dtsx never configured.
         if (usesSqlSink)
-            w2.Line("internal IOptions<BulkCopyOptions> Destination(string name) => Options.Create(services.GetService<IConfiguration>()?.GetSection($\"Destinations:{name}\").Get<BulkCopyOptions>() ?? Opt<BulkCopyOptions>().Value);");
+        {
+            w2.Line("internal IOptions<BulkCopyOptions> Destination(string name) =>");
+            w2.Indent();
+            w2.Line("Options.Create(services.GetService<IConfiguration>()?.GetSection($\"Destinations:{name}\").Get<BulkCopyOptions>()");
+            w2.Line("    ?? Opt<BulkCopyOptions>().Value);");
+            w2.Dedent();
+        }
         w2.Line("private PipelineOptions Pipeline() => Opt<PipelineOptions>().Value;");
         w2.Line("private DatabaseOptions Db() => Opt<DatabaseOptions>().Value;");
         w2.Line("private string File(string key) => Opt<FileSourceOptions>().Value[key].ResolvedPath;");

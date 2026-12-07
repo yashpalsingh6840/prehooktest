@@ -627,6 +627,37 @@ public static class ProgramEmitter
     /// string literal is a compile error (CS1010), not just cosmetically wrong.
     /// Internal, not private -- ForEachLoopEmitter/PackageClassEmitter reuse this exact escaping,
     /// same sharing precedent as TransformEmitter.CollectSsisFunctions/MapPipelineTypeToSsisType.</summary>
+    /// <summary>
+    /// A C# string literal for <paramref name="value"/>, split into several adjacent literals joined
+    /// with <c>+</c> when it is longer than <paramref name="segmentWidth"/> characters, so no single
+    /// generated line carries a huge SQL statement or message. Splits at newlines first, then at
+    /// spaces; the joined value is identical to the unsplit literal (a constant concatenation). A
+    /// short value returns exactly <see cref="CSharpStringLiteral"/>'s output.
+    /// Continuation lines start with <paramref name="continuationIndent"/> followed by <c>+ </c>.
+    /// </summary>
+    internal static string CSharpStringLiteralWrapped(string value, string continuationIndent, int segmentWidth = 90)
+    {
+        if (value.Length <= segmentWidth) return CSharpStringLiteral(value);
+
+        var segments = new List<string>();
+        var physicalLines = value.Split('\n');
+        for (var i = 0; i < physicalLines.Length; i++)
+        {
+            var text = physicalLines[i] + (i < physicalLines.Length - 1 ? "\n" : "");
+            while (text.Length > segmentWidth)
+            {
+                var cut = text.LastIndexOf(' ', segmentWidth - 1);
+                cut = cut > 0 ? cut + 1 : segmentWidth;
+                segments.Add(text[..cut]);
+                text = text[cut..];
+            }
+            if (text.Length > 0) segments.Add(text);
+        }
+        if (segments.Count == 0) segments.Add("");
+
+        return string.Join("\n" + continuationIndent + "+ ", segments.Select(CSharpStringLiteral));
+    }
+
     internal static string CSharpStringLiteral(string value)
     {
         var sb = new System.Text.StringBuilder(value.Length + 2);

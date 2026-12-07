@@ -47,7 +47,11 @@ public class TraceTagAndStructureTests
 
         var text = PackageClass(PackageGenerator.Generate(package, namespacePrefix: null));
 
-        var summary = text.Split('\n').Single(line => line.Contains("DER_MergeColumns: FullName &lt;-"));
+        // The summary may be word-wrapped across several /// lines (P3.8b): rejoin them, in order.
+        var textLines = text.Split('\n');
+        var first = Array.FindIndex(textLines, line => line.Contains("DER_MergeColumns: FullName &lt;-"));
+        var last = Array.FindIndex(textLines, first, line => line.Contains("</summary>"));
+        var summary = string.Join(" ", textLines[first..(last + 1)].Select(line => line.Trim().TrimStart('/').Trim()));
         Assert.Contains("FF_SRC_Employees: Reads flat file via `CM_EmployeesCsv`.", summary);
         Assert.Contains("OLEDST_Employee: Writes `[dbo].[Employee]` via `CM_TargetDb` (fast load).", summary);
         Assert.DoesNotContain("\u2026", text);

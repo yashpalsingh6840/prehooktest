@@ -42,7 +42,7 @@ public static class SqlStatementBuilderEmitter
             "/// statement, and the result is run.</summary>",
             $"public static class {className}",
             "{",
-            $"    public static string BuildStatement() => {ProgramEmitter.CSharpStringLiteral(sql)};",
+            $"    public static string BuildStatement() => {ProgramEmitter.CSharpStringLiteralWrapped(sql, "        ")};",
             "}",
         };
 

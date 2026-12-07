@@ -44,7 +44,7 @@ public class LookupFlowTests
         Assert.Contains("private ILookupCache<string, LKP_CountryCache.ReferenceRow> lKP_CountryCache = null!;", classFile);
         Assert.Contains("lKP_CountryCache = lKP_CountryCacheStrategy switch", classFile);
         Assert.Contains("await LKP_CountryCache.LoadAsync<string>(SqlConnectionStringFactory.Build(Db()), r => r.CountryName, ct)),", classFile);
-        Assert.Contains("LookupStrategySelector.Choose(0,", classFile);
+        WrappedText.Contains("LookupStrategySelector.Choose(0,", classFile);
         // Constructed with the preloaded cache field directly, not resolved via DI.
         Assert.Contains("var transform = new SyntheticLookupSingleTargetTransform(lKP_CountryCacheUnit);", classFile);
     }
@@ -292,7 +292,7 @@ public class LookupFlowTests
 
         var classFile = result.Files.Single(f => f.RelativePath == "SyntheticLookupSingle.cs").Content;
         Assert.Contains("LookupStrategySelector.CountAsync(", classFile);
-        Assert.Contains("LookupStrategySelector.Choose(0,", classFile);
+        WrappedText.Contains("LookupStrategySelector.Choose(0,", classFile);
         Assert.Contains("BatchedLookupPrefetchSource<", classFile);
         Assert.Contains("Config().GetSection(\"Lookups:LKP_Country\")", classFile);
 

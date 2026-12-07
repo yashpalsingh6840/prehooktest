@@ -13,7 +13,7 @@ public class ForEachLoopEmitterTests
         var result = ForEachLoopEmitter.TranslateSqlTemplate(raw, "User::CurrentFile", "currentFile");
 
         var ok = Assert.IsType<TranslatedOk>(result);
-        Assert.Equal(
+        WrappedText.Equal(
             "\"INSERT INTO dbo.EtlRunLog (PackageName, SourceName, EventType, MessageText) VALUES " +
             "(N'Package_Advanced', N'FEL_SampleFiles', N'FileFound', N'\" + currentFile + \"');\"",
             ok.CSharpExpression);

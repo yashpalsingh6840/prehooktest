@@ -51,7 +51,7 @@ public static class ForEachLoopEmitter
 
     private static TranslatedExpression TranslateNode(ExprNode node, string ssisVariableName, string csharpVariableName) => node switch
     {
-        StringLiteral s => new TranslatedOk(ProgramEmitter.CSharpStringLiteral(s.Value)),
+        StringLiteral s => new TranslatedOk(ProgramEmitter.CSharpStringLiteralWrapped(s.Value, "        ")),
         Reference r when r.Name == ssisVariableName => new TranslatedOk(csharpVariableName),
         Reference r => new NotTranslatable(
             $"references '@[{r.Name}]', which is not this loop's own mapped variable ('@[{ssisVariableName}]') -- not supported"),

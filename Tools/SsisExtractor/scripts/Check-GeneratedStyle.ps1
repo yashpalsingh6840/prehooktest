@@ -68,8 +68,10 @@ if (Test-Path -LiteralPath $slnx) {
 }
 
 # ---- 2. lines over 160 characters ---------------------------------------------------------------
+# Fill files (<Package>\Fills\*.cs) are excluded: they are human-written Tier-2 ports, copied as-is by
+# apply-fills, not generated. Their long lines (the `// ssisx-fill:` provenance header) are not ours to wrap.
 $longLines = New-Object System.Collections.Generic.List[string]
-foreach ($f in $nonTestNonLib) {
+foreach ($f in ($nonTestNonLib | Where-Object { (Get-RelativePath $_) -notmatch '(^|[\\/])Fills[\\/]' })) {
     $n = 0
     foreach ($line in [System.IO.File]::ReadLines($f.FullName)) {
         $n++

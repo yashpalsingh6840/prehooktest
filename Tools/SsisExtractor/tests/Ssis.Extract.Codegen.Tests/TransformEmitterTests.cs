@@ -567,13 +567,13 @@ public class TransformEmitterTests
         Assert.Contains("EmployeeKey = ComputeEmployeeKey(row, ctx),", file.Content);
         Assert.Contains("LoadedAtUtc = ComputeLoadedAtUtc(row, ctx),", file.Content);
 
-        Assert.Contains(
+        WrappedText.Contains(
             "public static string ComputeFullName(EmployeeCsvRow row, in RowContext ctx) => WidthGuard.Wstr($\"{row.FirstName} {row.LastName}\", 101, nameof(Employee.FullName), ctx.RowNumber);",
             file.Content);
-        Assert.Contains(
+        WrappedText.Contains(
             "public static string ComputeLocation(EmployeeCsvRow row, in RowContext ctx) => WidthGuard.Wstr($\"{row.City}, {row.State}\", 60, nameof(Employee.Location), ctx.RowNumber);",
             file.Content);
-        Assert.Contains(
+        WrappedText.Contains(
             "public static string ComputeEmployeeKey(EmployeeCsvRow row, in RowContext ctx) => WidthGuard.Wstr($\"{SsisFn.Upper(SsisFn.Substring(row.Department, 1, 3))}-{SsisFn.Str(row.EmployeeID)}\", 20, nameof(Employee.EmployeeKey), ctx.RowNumber);",
             file.Content);
         Assert.Contains("public static DateTime ComputeLoadedAtUtc(EmployeeCsvRow row, in RowContext ctx) => ctx.LoadedAtUtc;", file.Content);
@@ -616,7 +616,7 @@ public class TransformEmitterTests
 
         var file = Assert.Single(result.Result.Files);
         Assert.Contains("DepartmentKey = ComputeDepartmentKey(row, ctx),", file.Content);
-        Assert.Contains(
+        WrappedText.Contains(
             "public static string ComputeDepartmentKey(DepartmentCsvRow row, in RowContext ctx) => WidthGuard.Wstr($\"{SsisFn.Upper(row.DepartmentCode)}-{SsisFn.Str(row.DepartmentID)}\", 25, nameof(Department.DepartmentKey), ctx.RowNumber);",
             file.Content);
         Assert.Contains("CostCenter = row.CostCenter,", file.Content);
@@ -649,7 +649,7 @@ public class TransformEmitterTests
         // pattern-matching DepartmentTransform; this is the same fact
         // LoadReferenceData.Tests\DesignationTransformTests.cs pins on the hand-written side.
         Assert.Contains("DesignationKey = ComputeDesignationKey(row, ctx),", file.Content);
-        Assert.Contains(
+        WrappedText.Contains(
             "public static string ComputeDesignationKey(DesignationCsvRow row, in RowContext ctx) => WidthGuard.Wstr($\"{SsisFn.Upper(row.DesignationCode)}-{SsisFn.Str(row.JobLevel)}\", 25, nameof(Designation.DesignationKey), ctx.RowNumber);",
             file.Content);
 

@@ -100,7 +100,7 @@ public class ConditionalConstraintTests
         Assert.Contains("// Guard: @[User::Threshold] == 0", classFile.Content);
         Assert.Contains("if ((packageVariables.GetRequired<int>(\"User::Threshold\") == 0))", classFile.Content);
         Assert.Contains("await SQL_GateTrue(branchUow, ct);", classFile.Content);
-        Assert.Contains(
+        WrappedText.Contains(
             "Log<SyntheticCondGuardPackage>().LogInformation(\"{Step}: skipped -- its precedence constraint's condition ({Condition}) evaluated false\", \"SQL_GateTrue\", \"@[User::Threshold] == 0\");",
             classFile.Content);
         Assert.Contains("_results.Add(new StepResult(\"SQL_GateTrue\", 0, 0, TimeSpan.Zero) { Skipped = true });", classFile.Content);
@@ -249,7 +249,7 @@ public class ConditionalConstraintTests
         // Run strictly after the rollback, inside the catch block's own try/catch-per-handler loop
         // -- IUnitOfWork.ExecuteSqlWithoutTransactionAsync itself throws while a transaction is
         // still active, so this can never enlist in the (already-discarded) load transaction.
-        Assert.Contains(
+        WrappedText.Contains(
             "try { await uow.ExecuteSqlWithoutTransactionAsync(\"INSERT dbo.SyntheticFailureHandlerLog (Marker) VALUES (N'handled');\", CancellationToken.None); handlersRun.Add(\"SQL_Handler\"); }",
             classFile.Content);
         Assert.Contains("await DFT_Load(uow, ct);", classFile.Content);
