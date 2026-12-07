@@ -68,7 +68,7 @@ public sealed class BatchedLookupPrefetchSource<TRow, TKey, TValue>(
         if (keys.Count > 0)
         {
             foreach (var (k, v) in await fetch(keys, ct))
-                dict.TryAdd(k, v); // first duplicate wins (measured SSIS behaviour)
+                dict.TryAdd(k, v); // first duplicate in the FETCH'S result order wins. That order is SQL Server's own (the OPENJSON join has no ORDER BY), so Batched matches SSIS's first-wins only when the reference query has no duplicate keys or returns them in a stable order. FullCache reads the same reference query in one scan, so the two strategies can differ on duplicated keys.
         }
 
         cache.Publish(dict);

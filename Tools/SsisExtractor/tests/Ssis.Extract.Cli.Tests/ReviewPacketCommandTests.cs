@@ -68,6 +68,32 @@ public class ReviewPacketCommandTests : IDisposable
     }
 
     [Fact]
+    public void Performance_ListsEachLookupStrategy_AutoBeingDecidedAtRunTime()
+    {
+        WriteManifest("Foo.Fills.cs");
+        WriteFill("Foo.Fills.cs", "class Foo {}\n");
+        var genDir = Path.Combine(_root, "generate", Package);
+        Directory.CreateDirectory(genDir);
+        File.WriteAllText(Path.Combine(genDir, "appsettings.json"),
+            """
+            {
+              "Lookups": {
+                "LKP_Country": { "Strategy": "Auto", "BatchSize": 10000, "MaxCacheMegabytes": 1024 },
+                "LKP_Dept": { "Strategy": "FullCache", "BatchSize": 10000, "MaxCacheMegabytes": 1024 }
+              }
+            }
+            """);
+
+        Assert.Equal(0, ReviewPacketCommand.Run(["--out", _root]));
+
+        var packet = ReadPacket();
+        var perf = packet[packet.IndexOf("## 3. Performance decisions", StringComparison.Ordinal)..packet.IndexOf("## 4. Coverage", StringComparison.Ordinal)];
+        Assert.Contains("LKP_Country: Auto (decided at runtime)", perf);
+        Assert.Contains("LKP_Dept: FullCache", perf);
+        Assert.DoesNotContain("LKP_Dept: Auto", perf);
+    }
+
+    [Fact]
     public void UnknownPackage_IsAUsageError()
     {
         WriteManifest("Foo.Fills.cs");

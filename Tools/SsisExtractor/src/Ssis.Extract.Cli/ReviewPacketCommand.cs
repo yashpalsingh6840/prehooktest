@@ -278,15 +278,59 @@ internal static class ReviewPacketCommand
 
     private static string PerformanceSection(string outDir, string pkg)
     {
+        var sb = new StringBuilder();
         var readme = Path.Combine(outDir, "generate", pkg, "README.md");
-        if (!File.Exists(readme)) return $"No README at generate/{pkg}/README.md.";
+        if (!File.Exists(readme))
+        {
+            sb.AppendLine($"No README at generate/{pkg}/README.md.");
+        }
+        else
+        {
+            var lines = File.ReadAllLines(readme);
+            var start = Array.FindIndex(lines, l => l.StartsWith("## Performance decisions", StringComparison.Ordinal));
+            if (start < 0)
+            {
+                sb.AppendLine("No 'Performance decisions' table in the README (no performance advisories for this package).");
+            }
+            else
+            {
+                var end = Array.FindIndex(lines, start + 1, l => l.StartsWith("## ", StringComparison.Ordinal));
+                if (end < 0) end = lines.Length;
+                sb.AppendLine(string.Join("\n", lines[(start + 1)..end]).Trim());
+            }
+        }
+        sb.AppendLine();
+        sb.Append(LookupStrategiesSection(outDir, pkg));
+        return sb.ToString().TrimEnd();
+    }
 
-        var lines = File.ReadAllLines(readme);
-        var start = Array.FindIndex(lines, l => l.StartsWith("## Performance decisions", StringComparison.Ordinal));
-        if (start < 0) return "No 'Performance decisions' table in the README (no performance advisories for this package).";
-        var end = Array.FindIndex(lines, start + 1, l => l.StartsWith("## ", StringComparison.Ordinal));
-        if (end < 0) end = lines.Length;
-        return string.Join("\n", lines[(start + 1)..end]).Trim();
+    /// <summary>
+    /// P5.1 follow-up: one "name: strategy" line per Lookup, read from the generated
+    /// generate/&lt;Package&gt;/appsettings.json "Lookups" section (written by ProjectEmitter, default
+    /// Strategy=Auto). Auto means the strategy is chosen at run time from the real reference row count,
+    /// so it is printed as such rather than guessed.
+    /// </summary>
+    private static string LookupStrategiesSection(string outDir, string pkg)
+    {
+        var appSettings = Path.Combine(outDir, "generate", pkg, "appsettings.json");
+        if (!File.Exists(appSettings)) return $"Lookup strategies: no appsettings.json at generate/{pkg}/appsettings.json.";
+
+        using var doc = JsonDocument.Parse(File.ReadAllText(appSettings));
+        if (!doc.RootElement.TryGetProperty("Lookups", out var lookups) || lookups.ValueKind != JsonValueKind.Object)
+            return "Lookup strategies: none (this package has no Lookup flows).";
+
+        var sb = new StringBuilder("Lookup strategies:\n\n");
+        foreach (var lookup in lookups.EnumerateObject())
+        {
+            var strategy = lookup.Value.TryGetProperty("Strategy", out var s) && s.ValueKind == JsonValueKind.String
+                ? s.GetString()
+                : null;
+            var shown = string.IsNullOrWhiteSpace(strategy) || strategy == "Auto"
+                ? "Auto (decided at runtime)"
+                : strategy;
+            sb.AppendLine($"{lookup.Name}: {shown}");
+        }
+        return sb.ToString().TrimEnd();
     }
 
     // ---- section 4 --------------------------------------------------------------------------

@@ -104,3 +104,13 @@ Before/after perf table: benchmarks skipped (P0.1 open). `Docs/perf/after-2026-1
 - Gate result: pass (no new failures, mutation >= 14/18, determinism exit 0).
 
 Still-open STOPs / human items: P0.1 (benchmark harness decision), P2.6 Step C, P3.9, P4.9 strict Targets findings (apply-tests --strict: unknown Targets classes, e.g. CustomerExportLogTransform, MCAST_FixedRows_MulticastOutput2), X8 (needs push), X9 (needs Docker), P2.5 batched ordering.
+
+## User decisions 2026-12-07
+- X8 (CI job) DROPPED: client uses a template-based repo that already has CI for jobs; no CI here. Dockerfile emitted per package (X7) is the starting point and the client edits it.
+- X9 to run here: Docker Desktop is up (linux 29.7.2), ssisdemo-sqlserver container running.
+
+## Smaller open items (2026-12-07)
+| P2.5-order | PARTIAL | follow-up | Etl.Core 266/266 (3 new duplicate-key tests), comment fix only | No stable ORDER BY derivable (reference SQL verbatim; FullCache is equally unordered). Batched winner = first row in SQL's fetch order. OPEN decision: user-confirmed ORDER BY per Lookup, or fall back to FullCache on duplicate keys |
+| P5.1-lookup | DONE | follow-up | ReviewPacketCommandTests 5/5 | Strategy read from appsettings.json Lookups (Auto prints 'Auto (decided at runtime)') |
+| Flaky Etl.Core | DONE | follow-up | Etl.Core 266/266 twice | Root cause: EtlHostTests sets DOTNET_SYSTEM_GLOBALIZATION_INVARIANT; the two failing classes were not in xUnit collection EnvVar. Added [Collection(EnvVar)] in SSIS_Rewrite (uncommitted there) |
+OPEN: Run-Tests.ps1 Etl.Core section fails at restore (NU1902/NU1903 Pkcs 10.0.0 audit, likely from uncommitted AWSSDK.S3 in SSIS_Rewrite Directory.Packages.props); runs need -p:NuGetAudit=false.
