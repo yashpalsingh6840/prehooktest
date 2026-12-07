@@ -31,8 +31,13 @@ public sealed record ProjectRequest(
     List<string> OnSuccessRecipients,
     List<string> OnFailureRecipients,
     List<SecondaryConnectionRequest>? SecondaryConnections = null,
-    List<(string Name, BulkCopySettings Bulk)>? Destinations = null)
+    List<(string Name, BulkCopySettings Bulk)>? Destinations = null,
+    List<string>? LookupNames = null)
 {
+    /// <summary>P2.5: one entry per Lookup flow, written as the "Lookups" section (Strategy/BatchSize/
+    /// MaxCacheMegabytes, read by the generated RunAsync via LookupStrategySelector). Empty = no section.</summary>
+    public List<string> LookupNames { get; init; } = LookupNames ?? [];
+
     /// <summary>Defaults to empty so every pre-existing call site (none of which knows about
     /// secondary connections) keeps compiling unchanged.</summary>
     public List<SecondaryConnectionRequest> SecondaryConnections { get; init; } = SecondaryConnections ?? [];
@@ -230,6 +235,22 @@ public static class ProjectEmitter
                 };
             }
             root["Destinations"] = destinations;
+        }
+
+        // P2.5: Lookup strategy defaults, one entry per Lookup (Appendix E.4). Auto picks from the real row count.
+        if (request.LookupNames.Count > 0)
+        {
+            var lookups = new JsonObject();
+            foreach (var name in request.LookupNames)
+            {
+                lookups[name] = new JsonObject
+                {
+                    ["Strategy"] = "Auto",
+                    ["BatchSize"] = 10000,
+                    ["MaxCacheMegabytes"] = 1024,
+                };
+            }
+            root["Lookups"] = lookups;
         }
 
         // JsonNode.ToJsonString's line endings/indentation are a serializer implementation

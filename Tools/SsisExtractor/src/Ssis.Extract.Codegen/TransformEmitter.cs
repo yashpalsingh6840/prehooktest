@@ -819,6 +819,7 @@ public static class TransformEmitter
         {
             "using Etl.Core.Abstractions;",
         };
+        if (request.LookupJoin is not null) lines.Add("using Etl.Core.Data;");
         if (usesWidthGuard) lines.Add("using Etl.Core.Ssis;");
         lines.Add($"using {request.RowTypeNamespace};");
         lines.Add($"using {request.EntityNamespace};");
@@ -851,7 +852,7 @@ public static class TransformEmitter
             lines.Add($"/// part in fills/&lt;Package&gt;/{request.TransformClassName}.Fills.cs and run `ssisx apply-fills`.</summary>");
         }
         var declaration = request.LookupJoin is { } join
-            ? $"public sealed {partial}class {request.TransformClassName}(Dictionary<{join.KeyClrTypeName}, {join.CacheClassName}.ReferenceRow> {join.CacheParameterName}) : IRowTransform<{request.RowTypeName}, {request.EntityName}>"
+            ? $"public sealed {partial}class {request.TransformClassName}(ILookupCache<{join.KeyClrTypeName}, {join.CacheClassName}.ReferenceRow> {join.CacheParameterName}) : IRowTransform<{request.RowTypeName}, {request.EntityName}>"
             : $"public sealed {partial}class {request.TransformClassName} : IRowTransform<{request.RowTypeName}, {request.EntityName}>";
         lines.Add(declaration);
         lines.Add("{");

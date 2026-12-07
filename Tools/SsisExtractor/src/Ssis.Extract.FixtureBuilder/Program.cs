@@ -116,6 +116,10 @@ internal static class Program
         {
             return BuildLookupNoMatchIsLiveFixture(args[0]);
         }
+        if (fixtureName == "lookup-case-probe")
+        {
+            return BuildLookupCaseProbeFixture(args[0]);
+        }
         if (fixtureName == "cross-database-source")
         {
             return BuildCrossDatabaseSourceFixture(args[0]);
@@ -904,6 +908,70 @@ internal static class Program
 
         var destMeta = AddOleDbComponent(pipe, "OLE DB Destination", "Microsoft.OLEDBDestination", sqlCm,
             accessMode: 3, openRowset: "[dbo].[SyntheticLookupNoMatchIsLiveTarget]");
+        AttachPath(pipe, noMatchOutput, destMeta.InputCollection[0]);
+        ResolveOleDbMetadata(destMeta, isDestination: true);
+
+        pkg.SaveToXML(out var xml, null);
+        File.WriteAllText(outputPath, xml, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        Console.WriteLine($"wrote {outputPath}");
+        return 0;
+    }
+
+    /// <summary>P2.5 dtexec parity probe: the no-match-is-live shape (Match unrouted, No Match -> destination) with a LOWERCASE reference key ('canada') and a mixed-case input ('Canada'), to measure SSIS's own case sensitivity for CacheType=0 before the generator's ordinal-recheck semantics are trusted.</summary>
+    private static int BuildLookupCaseProbeFixture(string outputPath)
+    {
+        var pkg = new RtPackage { Name = "SyntheticLookupCaseProbe" };
+        pkg.ProtectionLevel = Microsoft.SqlServer.Dts.Runtime.DTSProtectionLevel.DontSaveSensitive;
+
+        var sqlCm = pkg.Connections.Add("OLEDB");
+        sqlCm.Name = "CM_Sql";
+        sqlCm.ConnectionString = SqlConnectionString;
+
+        var dftHost = (RtTaskHost)pkg.Executables.Add("Microsoft.Pipeline");
+        dftHost.Name = "DFT_InsertIfNew";
+        var pipe = (MainPipe)dftHost.InnerObject;
+
+        var srcMeta = AddOleDbComponent(pipe, "OLE DB Source", "Microsoft.OLEDBSource", sqlCm,
+            accessMode: 2, openRowset: null,
+            sqlCommand: "SELECT ID, Name FROM dbo.SyntheticLookupCaseProbeSource");
+        ResolveOleDbMetadata(srcMeta, isDestination: false);
+        var srcOutput = srcMeta.OutputCollection.Cast<IDTSOutput100>().First(o => !o.IsErrorOut);
+
+        // --- the Lookup itself, NoMatchBehavior=1 (redirect, not fail) ---
+        var lookupMeta = pipe.ComponentMetaDataCollection.New();
+        lookupMeta.ComponentClassID = "Microsoft.Lookup";
+        var lookupInst = lookupMeta.Instantiate();
+        lookupInst.ProvideComponentProperties();
+        lookupMeta.Name = "LKP_CaseProbe";
+
+        var lookupConn = lookupMeta.RuntimeConnectionCollection[0];
+        lookupConn.ConnectionManagerID = sqlCm.ID;
+        lookupConn.ConnectionManager = DtsConvert.GetExtendedInterface(sqlCm);
+
+        lookupInst.SetComponentProperty("CacheType", 0);        // full cache
+        lookupInst.SetComponentProperty("NoMatchBehavior", 1);  // redirect to no-match output
+        lookupInst.SetComponentProperty("SqlCommand",
+            "SELECT ExistingName FROM dbo.SyntheticLookupCaseProbeReference");
+
+        AttachPath(pipe, srcOutput, lookupMeta.InputCollection[0]);
+        lookupInst.AcquireConnections(null);
+        lookupInst.ReinitializeMetaData();
+        lookupInst.ReleaseConnections();
+
+        var lookupInput = lookupMeta.InputCollection[0];
+        var virtualInput = lookupInput.GetVirtualInput();
+        var virtualName = virtualInput.VirtualInputColumnCollection.Cast<IDTSVirtualInputColumn100>()
+            .First(c => c.Name == "Name");
+        var mappedName = lookupInst.SetUsageType(
+            lookupInput.ID, virtualInput, virtualName.LineageID, DTSUsageType.UT_READONLY);
+        lookupInst.SetInputColumnProperty(lookupInput.ID, mappedName.ID, "JoinToReferenceColumn", "ExistingName");
+
+        // Match output left COMPLETELY UNROUTED -- no AttachPath call at all, matching the real
+        // evidenced shape exactly (never even a dead-end RowCount).
+        var noMatchOutput = lookupMeta.OutputCollection.Cast<IDTSOutput100>().First(o => o.Name == "Lookup No Match Output");
+
+        var destMeta = AddOleDbComponent(pipe, "OLE DB Destination", "Microsoft.OLEDBDestination", sqlCm,
+            accessMode: 3, openRowset: "[dbo].[SyntheticLookupCaseProbeTarget]");
         AttachPath(pipe, noMatchOutput, destMeta.InputCollection[0]);
         ResolveOleDbMetadata(destMeta, isDestination: true);
 

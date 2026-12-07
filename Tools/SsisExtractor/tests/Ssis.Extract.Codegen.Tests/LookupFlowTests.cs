@@ -36,13 +36,15 @@ public class LookupFlowTests
         // The reference key column (CountryName) is deliberately named DIFFERENTLY from the input
         // column (Country) in this fixture, so these assertions fail if the key is ever guessed by
         // name-matching instead of read from JoinToReferenceColumn.
-        Assert.Contains("Dictionary<string, LKP_CountryCache.ReferenceRow> lookup", transform);
+        Assert.Contains("ILookupCache<string, LKP_CountryCache.ReferenceRow> lookup", transform);
         Assert.Contains("CountryCode = lookup[row.Country].CountryCode,", transform);
         Assert.Contains("Region = lookup[row.Country].Region,", transform);
 
         var classFile = result.Files.Single(f => f.RelativePath == "SyntheticLookupSingle.cs").Content;
-        Assert.Contains("private Dictionary<string, LKP_CountryCache.ReferenceRow> lKP_CountryCache = null!;", classFile);
-        Assert.Contains("lKP_CountryCache = await LKP_CountryCache.LoadAsync<string>(SqlConnectionStringFactory.Build(Db()), r => r.CountryName, ct);", classFile);
+        Assert.Contains("private ILookupCache<string, LKP_CountryCache.ReferenceRow> lKP_CountryCache = null!;", classFile);
+        Assert.Contains("lKP_CountryCache = lKP_CountryCacheStrategy switch", classFile);
+        Assert.Contains("await LKP_CountryCache.LoadAsync<string>(SqlConnectionStringFactory.Build(Db()), r => r.CountryName, ct)),", classFile);
+        Assert.Contains("LookupStrategySelector.Choose(0,", classFile);
         // Constructed with the preloaded cache field directly, not resolved via DI.
         Assert.Contains("var transform = new SyntheticLookupSingleTargetTransform(lKP_CountryCache);", classFile);
     }
@@ -265,7 +267,7 @@ public class LookupFlowTests
         var classFile = result.Files.Single(f => f.RelativePath == "SyntheticLookupNoMatchIsLive.cs").Content;
         // The cache is still preloaded (needed by the filter), even though the transform itself
         // never receives it.
-        Assert.Contains("lKP_ExistingNamesCache = await LKP_ExistingNamesCache.LoadAsync<string>(SqlConnectionStringFactory.Build(Db()), r => r.ExistingName, ct);", classFile);
+        Assert.Contains("await LKP_ExistingNamesCache.LoadAsync<string>(SqlConnectionStringFactory.Build(Db()), r => r.ExistingName, ct)),", classFile);
         // Every row reaching the destination must be a genuine MISS -- the mirror image of the
         // plain single-output Lookup shape's own ContainsKey check.
         Assert.Contains("return new FilteringRowSource<SyntheticLookupNoMatchIsLiveTargetSqlRow>(\"LKP_ExistingNames\", BuildRawSource(), row => !lKP_ExistingNamesCache.ContainsKey(row.Name));", classFile);
@@ -280,4 +282,25 @@ public class LookupFlowTests
         Assert.DoesNotContain("Dictionary<", transform);
         Assert.Contains("Name = row.Name,", transform);
     }
-}
+
+    [Fact]
+    public void Generate_WritesALookupsSectionAndWiresTheStrategySelector_ForSyntheticLookupSingle()
+    {
+        var package = LoadSyntheticFixture("SyntheticLookupSingle.dtsx");
+
+        var result = PackageGenerator.Generate(package, namespacePrefix: null);
+
+        var classFile = result.Files.Single(f => f.RelativePath == "SyntheticLookupSingle.cs").Content;
+        Assert.Contains("LookupStrategySelector.CountAsync(", classFile);
+        Assert.Contains("LookupStrategySelector.Choose(0,", classFile);
+        Assert.Contains("BatchedLookupPrefetchSource<", classFile);
+        Assert.Contains("Config().GetSection(\"Lookups:LKP_Country\")", classFile);
+
+        var appSettings = result.Files.Single(f => f.RelativePath.EndsWith("appsettings.json", StringComparison.Ordinal)).Content;
+        Assert.Contains("\"Lookups\": {", appSettings);
+        Assert.Contains("\"LKP_Country\": {", appSettings);
+        Assert.Contains("\"Strategy\": \"Auto\"", appSettings);
+        Assert.Contains("\"BatchSize\": 10000", appSettings);
+        Assert.Contains("\"MaxCacheMegabytes\": 1024", appSettings);
+        CodeAssertions.AssertNoSyntaxErrors(classFile);
+    }}

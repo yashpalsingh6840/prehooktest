@@ -142,6 +142,14 @@ public sealed record AggregateFlowSource(
     AggregateLookupKeySpec? LookupKey = null,
     (string LookupVariableName, string JoinInputPropertyName)? LookupFilter = null) : FlowSourceSpec(ComponentName);
 
+/// <summary>P2.5 (Appendix E.4): wraps a Lookup flow's raw source in a <c>BatchedLookupPrefetchSource</c>
+/// when the Lookup's strategy is Batched at run time, so each batch's reference rows are published into
+/// the cache BEFORE that batch's rows reach any filter or transform. Emitted as a runtime conditional
+/// (<c>cache is BatchedLookupCache</c>), so FullCache/KeySet runs take the inner source unchanged.
+/// Always the innermost wrapper -- a <see cref="LookupNoMatchFilteredFlowSource"/> filters what this
+/// produces, never the reverse.</summary>
+public sealed record BatchedLookupPrefetchFlowSource(
+    string ComponentName, FlowSourceSpec InnerSource, LookupPreload Lookup, string JoinInputPropertyName) : FlowSourceSpec(ComponentName);
 /// <summary>The "no-match is the live route" Lookup shape (Phase 3, gap-audit plan
 /// concurrent-whistling-turing.md, 2026-09-16) -- the classic "insert-if-new" dimension load
 /// pattern: NoMatchBehavior=1, the Match output left unrouted (or itself a discarded RowCount
@@ -268,7 +276,12 @@ public sealed record LookupPreload(
     string VariableName,
     string CacheClassName,
     string KeyClrType,
-    string ReferenceKeyColumn);
+    string ReferenceKeyColumn,
+    string LookupName,
+    string JoinInputColumn,
+    int CacheTypeRaw,
+    bool BatchSupported,
+    bool CopiesNothing);
 
 /// <summary>One branch of a generated Conditional Split step -- its own (RowType, EntityName)
 /// transform pair, same naming convention EntityEmitter/TransformEmitter use for a

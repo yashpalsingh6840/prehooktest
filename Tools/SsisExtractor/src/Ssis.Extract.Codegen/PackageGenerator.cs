@@ -1114,7 +1114,9 @@ public static partial class PackageGenerator
                 OnSuccessRecipients: [],
                 OnFailureRecipients: [],
                 SecondaryConnections: secondaryConnections.Values.ToList(),
-                Destinations: destinations.ToList())
+                Destinations: destinations.ToList(),
+                LookupNames: ctx.WiredFlows.Values.Where(f => f.Lookup is not null).Select(f => f.Lookup!.LookupName)
+                    .Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToList())
             {
                 IncludeNotifications = includeNotifications,
                 UseS3Storage = storage == StorageMode.S3,
@@ -1262,14 +1264,19 @@ public static partial class PackageGenerator
     {
         var lookup = flow.Lookup!;
                     var cacheClassName = SanitizeIdentifier(lookup.Name) + "Cache";
-                    Merge(ctx.Files, ctx.Gaps, LookupCacheEmitter.Emit($"{ctx.Namespace}.Mapping", cacheClassName, lookup));
-
                     // The join key IS persisted after all -- on the Lookup's own input column, as a
                     // JoinToReferenceColumn custom property (see TryDeriveLookupJoinKey). A confirmed
                     // decision is only the FALLBACK, for a Lookup that genuinely lacks it.
                     var lookupGapId = GapIdentity.ComputeId(ctx.Package.ObjectName, GapKind.LookupJoinKey, flow.TaskName);
                     var joinKey = TryDeriveLookupJoinKey(lookup)
                                   ?? ctx.Decisions.ResolveLookupJoinKey(lookupGapId, currentEvidenceSha256: null);
+
+                    // P2.5: the cache holds only the join key and the copied columns, and is keyed by the
+                    // resolved join key so it can also run Batched/KeySet (Appendix E). Without a key only the
+                    // full-cache scaffold is emitted, exactly as before.
+                    var resolvedKeyClrType = joinKey is { } keyForCache ? ResolveLookupKeyClrType(lookup, keyForCache.InputColumn) : null;
+                    Merge(ctx.Files, ctx.Gaps, LookupCacheEmitter.Emit($"{ctx.Namespace}.Mapping", cacheClassName, lookup,
+                        joinKey?.ReferenceColumn, resolvedKeyClrType, joinKey is null ? null : ResolveCopiedReferenceColumns(lookup)));
                     if (joinKey is { } resolvedJoinKey)
                     {
                         var lookupFlow = GenerateLookupFlow(
@@ -3351,6 +3358,24 @@ public static partial class PackageGenerator
     /// - Anything else composed (Multicast leading straight to a destination with no Aggregate,
     ///   or more than one live Multicast branch) is unevidenced and gapped rather than guessed.
     /// </summary>
+    /// <summary>The reference columns a Lookup copies into its output (each output column's own
+    /// CopyFromReferenceColumn), in first-seen order. Drives what a P2.5 cache keeps.</summary>
+    internal static IReadOnlyList<string> ResolveCopiedReferenceColumns(PipelineComponentSpec lookup) =>
+        lookup.Outputs.SelectMany(o => o.Columns)
+            .Select(c => c.Properties.FirstOrDefault(p => p.Name == "CopyFromReferenceColumn")?.Value)
+            .Where(v => !string.IsNullOrWhiteSpace(v))
+            .Select(v => v!)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+    /// <summary>The CLR type of a Lookup's join key, from the input column it joins on, or null when the
+    /// column or its type is not resolvable.</summary>
+    internal static string? ResolveLookupKeyClrType(PipelineComponentSpec lookup, string inputColumnName)
+    {
+        var input = lookup.Inputs.SelectMany(i => i.Columns).FirstOrDefault(c => c.CachedName == inputColumnName);
+        return input is null ? null : SsisPipelineTypeMap.Resolve(input.CachedDataType)?.ClrTypeName;
+    }
+
     private static ProgramFlowSpec? GenerateLookupFlow(
         PackageSpec package, string ns, DataFlowPlan flow, PipelineComponentSpec lookup, string cacheClassName,
         (string InputColumn, string ReferenceColumn) joinKey,
@@ -3608,7 +3633,9 @@ public static partial class PackageGenerator
                 if (outputToReference.TryGetValue(dc.PipelineColumnName, out var refCol))
                     copies.Add((dc.ExternalColumnName, refCol));
             var refColumnTypes = new List<(string Name, string ClrType)>();
-            foreach (var rc in lookupPayloadForTest.ReferenceColumns)
+            // Only the columns the cache actually keeps (the join key and the copied columns, P2.5).
+            var keptReferenceNames = new HashSet<string>(ResolveCopiedReferenceColumns(lookup), StringComparer.Ordinal) { joinKey.ReferenceColumn };
+            foreach (var rc in lookupPayloadForTest.ReferenceColumns.Where(r => keptReferenceNames.Contains(r.Name)))
             {
                 var rt = SsisPipelineTypeMap.Resolve(CsvRowEmitter.ToPipelineTypeKey(rc.DataType ?? ""));
                 if (rt is not null) refColumnTypes.Add((rc.Name, rt.ClrTypeName));
@@ -3645,7 +3672,12 @@ public static partial class PackageGenerator
             VariableName: cacheVariableName,
             CacheClassName: cacheClassName,
             KeyClrType: keyType.ClrTypeName,
-            ReferenceKeyColumn: joinKey.ReferenceColumn);
+            ReferenceKeyColumn: joinKey.ReferenceColumn,
+            LookupName: lookup.Name,
+            JoinInputColumn: joinKey.InputColumn,
+            CacheTypeRaw: lookup.Lookup?.CacheTypeRaw ?? 0,
+            BatchSupported: LookupCacheEmitter.BatchSqlTypeFor(keyType.ClrTypeName) is not null,
+            CopiesNothing: ResolveCopiedReferenceColumns(lookup).Count == 0);
 
         // Phase 3: the no-match-is-live shape's transform takes no cache parameter at all (see
         // the LookupJoin: null comment above) -- the cache is still preloaded (needed by the
@@ -3887,7 +3919,12 @@ public static partial class PackageGenerator
             VariableName: lookupVariableName,
             CacheClassName: cacheClassName,
             KeyClrType: keyType.ClrTypeName,
-            ReferenceKeyColumn: joinKey.ReferenceColumn);
+            ReferenceKeyColumn: joinKey.ReferenceColumn,
+            LookupName: lookup.Name,
+            JoinInputColumn: joinKey.InputColumn,
+            CacheTypeRaw: lookup.Lookup?.CacheTypeRaw ?? 0,
+            BatchSupported: LookupCacheEmitter.BatchSqlTypeFor(keyType.ClrTypeName) is not null,
+            CopiesNothing: ResolveCopiedReferenceColumns(lookup).Count == 0);
 
         // The transform is a plain TrustAllPassthroughColumns mapping (EmitAggregateRowEntityAndTransform
         // never passes a LookupJoin) -- the cache is already fully consumed upstream, by

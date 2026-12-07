@@ -85,6 +85,15 @@ public static class PackageClassEmitter
     /// with the starter-test emitters, so a test never calls a source with the wrong arguments).
     /// Only a SQL source on the package's own connection binds to the transaction; file/Excel sources and
     /// a secondary-connection SQL source never touch it.</summary>
+    /// <summary>P2.5 (Appendix E.4): the Batched prefetch sits INSIDE any filter (a no-match filter, or an
+    /// Aggregate's Lookup filter), so the rows a batch publishes are in place before anything tests them.</summary>
+    internal static FlowSourceSpec WrapForBatchedLookup(FlowSourceSpec source, LookupPreload lookup) => source switch
+    {
+        LookupNoMatchFilteredFlowSource noMatch => noMatch with { InnerSource = WrapForBatchedLookup(noMatch.InnerSource, lookup) },
+        AggregateFlowSource agg => agg with { InnerSource = WrapForBatchedLookup(agg.InnerSource, lookup) },
+        _ => new BatchedLookupPrefetchFlowSource(source.ComponentName, source, lookup, lookup.JoinInputColumn),
+    };
+
     internal static bool SourceNeedsUow(FlowSourceSpec source) => source switch
     {
         // A secondary-connection source never receives uow at all (see SqlFlowSource's own
@@ -95,6 +104,7 @@ public static class PackageClassEmitter
         UnionFlowSource union => union.Sides.Any(SourceNeedsUow),
         AggregateFlowSource agg => SourceNeedsUow(agg.InnerSource),
         LookupNoMatchFilteredFlowSource noMatch => SourceNeedsUow(noMatch.InnerSource),
+        BatchedLookupPrefetchFlowSource prefetch => SourceNeedsUow(prefetch.InnerSource),
         _ => false,
     };
 
@@ -474,6 +484,29 @@ public static class PackageClassEmitter
                     w.Dedent();
                     break;
                 }
+                case BatchedLookupPrefetchFlowSource prefetch:
+                {
+                    // P2.5 (Appendix E.4): the prefetch wraps the raw source, so every batch's reference
+                    // rows are published before that batch's rows reach a filter or transform. The
+                    // runtime check keeps FullCache/KeySet runs on the inner source unchanged.
+                    var cacheField = lookupFieldNames[prefetch.Lookup.VariableName];
+                    var batchedName = prefetch.Lookup.VariableName + "Batched";
+                    var cacheClass = prefetch.Lookup.CacheClassName;
+                    var keyType = prefetch.Lookup.KeyClrType;
+                    w.OpenBlock($"IRowSource<{rowTypeName}> BuildPrefetchInner()");
+                    EmitSource(w, rowTypeName, prefetch.InnerSource, "return ");
+                    w.CloseBlock();
+                    w.Blank();
+                    w.Line($"{assignPrefix}{cacheField} is BatchedLookupCache<{keyType}, {cacheClass}.ReferenceRow> {batchedName}");
+                    w.Indent();
+                    w.Line($"? new BatchedLookupPrefetchSource<{rowTypeName}, {keyType}, {cacheClass}.ReferenceRow>({Str(prefetch.ComponentName)}, BuildPrefetchInner(),");
+                    w.Line($"    r => r.{PackageGenerator.SanitizeIdentifier(prefetch.JoinInputPropertyName)},");
+                    w.Line($"    (keys, c) => {cacheClass}.FetchAsync(SqlConnectionStringFactory.Build(Db()), keys, c), {batchedName},");
+                    w.Line($"    Config().GetValue<int>({Str("Lookups:" + prefetch.Lookup.LookupName + ":BatchSize")}, 10000))");
+                    w.Line(": BuildPrefetchInner();");
+                    w.Dedent();
+                    break;
+                }
                 case LookupNoMatchFilteredFlowSource noMatch:
                 {
                     w.OpenBlock($"IRowSource<{rowTypeName}> BuildRawSource()");
@@ -678,6 +711,10 @@ public static class PackageClassEmitter
             {
                 case ProgramFlowStep { Flow: var flow }:
                 {
+                    // P2.5: a Batched-capable Lookup flow's source gets the prefetch wrapper.
+                    var flowSource = flow.Lookup is { BatchSupported: true } batchLookup
+                        ? WrapForBatchedLookup(flow.Source, batchLookup)
+                        : flow.Source;
                     string sourceMethodName;
                     if (flow.ErrorOutputRoute is not null)
                     {
@@ -685,15 +722,15 @@ public static class PackageClassEmitter
                         // visible at the call site below -- var takes a method's DECLARED return
                         // type, never its runtime type, and every other source method keeps the
                         // interface (IRowSource<T>) for every other flow.
-                        sourceMethodName = EmitSourceMethod(flow.RowTypeName, flow.Source,
+                        sourceMethodName = EmitSourceMethod(flow.RowTypeName, flowSource,
                             concreteReturnTypeName: $"CsvRowSource<{flow.RowTypeName}>", divertErrorsToErrorRows: true);
-                        methods.Line($"var csvSource = {sourceMethodName}({SourceCallArgs(flow.Source)});");
+                        methods.Line($"var csvSource = {sourceMethodName}({SourceCallArgs(flowSource)});");
                         methods.Line($"IRowSource<{flow.RowTypeName}> source = csvSource;");
                     }
                     else
                     {
-                        sourceMethodName = EmitSourceMethod(flow.RowTypeName, flow.Source);
-                        methods.Line($"var source = {sourceMethodName}({SourceCallArgs(flow.Source)});");
+                        sourceMethodName = EmitSourceMethod(flow.RowTypeName, flowSource);
+                        methods.Line($"var source = {sourceMethodName}({SourceCallArgs(flowSource)});");
                     }
                     if (flow.SortKey is { } sortKey)
                         methods.Line($"source = new SortingRowSource<{flow.RowTypeName}, {sortKey.KeyClrType}>({Str(flow.StepName + ".Sort")}, source, row => row.{PackageGenerator.SanitizeIdentifier(sortKey.KeyColumnName)}, Comparer<{sortKey.KeyClrType}>.Default);");
@@ -1131,7 +1168,29 @@ public static class PackageClassEmitter
         // failure here is rolled back/notified/exits cleanly like any other failure, rather than
         // propagating out of RunAsync unhandled.
         foreach (var lookup in lookups)
-            run.Line($"{lookupFieldNames[lookup.VariableName]} = await {lookup.CacheClassName}.LoadAsync<{lookup.KeyClrType}>(SqlConnectionStringFactory.Build(Db()), r => r.{lookup.ReferenceKeyColumn}, ct);");
+        {
+            // P2.5 (Appendix E.4): choose the strategy from the real reference row count, then build
+            // the cache for that strategy. Options come from appsettings.json "Lookups:<name>".
+            var field = lookupFieldNames[lookup.VariableName];
+            var cacheRef = lookup.CacheClassName;
+            var conn = "SqlConnectionStringFactory.Build(Db())";
+            run.Line($"var {field}Options = Config().GetSection({Str("Lookups:" + lookup.LookupName)}).Get<LookupOptions>() ?? new LookupOptions();");
+            run.Line($"var {field}Rows = await LookupStrategySelector.CountAsync({conn}, {cacheRef}.Query, ct);");
+            run.Line($"var {field}Strategy = LookupStrategySelector.Choose({lookup.CacheTypeRaw}, {field}Rows * {cacheRef}.EstimatedBytesPerRow / 1048576.0, {field}Options, copiesNothing: {(lookup.CopiesNothing ? "true" : "false")}, batchedSupported: {(lookup.BatchSupported ? "true" : "false")});");
+            run.Line($"Log<{className}>().LogInformation({Str(lookup.LookupName + ": {Strategy} ({Rows:N0} reference rows)")}, {field}Strategy, {field}Rows);");
+            run.Line($"{field} = {field}Strategy switch");
+            run.Line("{");
+            run.Indent();
+            if (lookup.BatchSupported)
+                run.Line($"LookupStrategy.Batched => new BatchedLookupCache<{lookup.KeyClrType}, {cacheRef}.ReferenceRow>(),");
+            if (lookup.CopiesNothing)
+                run.Line($"LookupStrategy.KeySet => new KeySetLookup<{lookup.KeyClrType}, {cacheRef}.ReferenceRow>(await {cacheRef}.LoadKeysAsync({conn}, ct)),");
+            else
+                run.Line($"LookupStrategy.KeySet => throw new InvalidOperationException({Str("Strategy=KeySet needs a Lookup that copies no columns, and '" + lookup.LookupName + "' copies some")}),");
+            run.Line($"_ => new DictionaryLookupCache<{lookup.KeyClrType}, {cacheRef}.ReferenceRow>(await {cacheRef}.LoadAsync<{lookup.KeyClrType}>({conn}, r => r.{PackageGenerator.SanitizeIdentifier(lookup.ReferenceKeyColumn)}, ct)),");
+            run.Dedent();
+            run.Line("};");
+        }
         if (lookups.Count > 0) run.Blank();
         // 8.6: when the very first thing this package runs IS a concurrent wave, opening the
         // ambient transaction here would just be committed again immediately below with nothing
@@ -1373,7 +1432,7 @@ public static class PackageClassEmitter
         w2.Line("private bool _wholePackage = true;");
         w2.Line("internal void SetTransactionModeForTests(bool wholePackage) => _wholePackage = wholePackage;");
         foreach (var lookup in lookups)
-            w2.Line($"private Dictionary<{lookup.KeyClrType}, {lookup.CacheClassName}.ReferenceRow> {lookupFieldNames[lookup.VariableName]} = null!;");
+            w2.Line($"private ILookupCache<{lookup.KeyClrType}, {lookup.CacheClassName}.ReferenceRow> {lookupFieldNames[lookup.VariableName]} = null!;");
         foreach (var flagName in reachedFlagFieldNames.Values)
             w2.Line($"private bool {flagName};");
         w2.Blank();

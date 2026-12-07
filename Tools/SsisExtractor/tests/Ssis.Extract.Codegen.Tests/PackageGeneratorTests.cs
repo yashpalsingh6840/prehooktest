@@ -795,7 +795,7 @@ public class PackageGeneratorTests
         Assert.Contains("public static class LookupCache", cacheFile.Content);
         Assert.Contains("public sealed class ReferenceRow", cacheFile.Content);
         Assert.Contains("public int CustomerID { get; set; }", cacheFile.Content);
-        Assert.Contains("command.CommandText = \"SELECT CustomerID, CustomerName, Region FROM dbo.SyntheticCustomer\";", cacheFile.Content);
+        Assert.Contains("public const string Query = \"SELECT CustomerID, CustomerName, Region FROM dbo.SyntheticCustomer\";", cacheFile.Content);
         CodeAssertions.AssertNoSyntaxErrors(cacheFile.Content);
 
         // No Program.cs at all -- the Lookup flow is this fixture's only Data Flow Task, and
