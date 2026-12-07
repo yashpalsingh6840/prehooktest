@@ -288,6 +288,15 @@ if ($buildExit -ne 0) {
     Write-Warning "Build failed (exit $buildExit) -- likely unfilled Tier-1/2 seams (CS8795). Coverage step below only covers whatever DID build."
 }
 
+# P3.8: style gate on the generated solution. NON-FATAL: prints its own summary line only.
+$styleScript = Join-Path $scriptDir 'Check-GeneratedStyle.ps1'
+if (Test-Path $styleScript) {
+    $styleOut = & $styleScript -GeneratePath $generateDir 2>&1 | ForEach-Object { "$_" }
+    $styleExit = $LASTEXITCODE
+    if ($logFilePath) { $styleOut | ForEach-Object { Add-Content -Path $logFilePath -Value $_ } }
+    $styleSummary = $styleOut | Where-Object { $_ -match '^Style gate' } | Select-Object -Last 1
+    if ($styleSummary) { Write-Host "  $styleSummary" } else { Write-Host "  Style gate: no summary line (exit $styleExit)" }
+}
 $coverageScript = Join-Path $scriptDir 'Run-Coverage.ps1'
 $coverageArgs = @{ GeneratedRoot = $generateDir }
 if ($Package) { $coverageArgs['Package'] = $Package }

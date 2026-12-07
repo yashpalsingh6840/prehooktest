@@ -616,6 +616,20 @@ internal static class GenerateCommand
 
         File.WriteAllText(Path.Combine(generateDir, "Directory.Build.props"), JoinLines(BuildDirectoryBuildProps(framework)));
         File.WriteAllText(Path.Combine(generateDir, "Directory.Packages.props"), JoinLines(BuildDirectoryPackagesProps(framework)));
+        // P3.8: style gate for the generated solution (Check-GeneratedStyle.ps1 checks the same rules).
+        File.WriteAllText(Path.Combine(generateDir, ".editorconfig"), JoinLines(
+        [
+            "root = true",
+            "[*.cs]",
+            "indent_style = space",
+            "indent_size = 4",
+            "end_of_line = lf",
+            "charset = utf-8",
+            "csharp_style_namespace_declarations = file_scoped:suggestion",
+            "csharp_style_var_when_type_is_apparent = true:suggestion",
+            "dotnet_sort_system_directives_first = true",
+            "max_line_length = 140",
+        ]));
 
         var gaps = new List<GenerationGap>();
         var resolved = results.FirstOrDefault(r => r.TargetServer is not null);
