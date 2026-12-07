@@ -1,0 +1,9 @@
+{
+  "FileSource": {
+    "Files": {
+      "Employees": {
+        "SourceFolder": "TestData"
+      }
+    }
+  }
+}

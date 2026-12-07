@@ -1,0 +1,21 @@
+using Etl.Core.Abstractions;
+using LoadEmployees.Csv;
+using LoadEmployees.Model;
+using LoadEmployees.Ssis;
+
+namespace LoadEmployees.Mapping;
+
+public sealed class EmployeeTransform : IRowTransform<EmployeeCsvRow, Employee>
+{
+    public Employee Map(EmployeeCsvRow row, in RowContext ctx) => new()
+    {
+        EmployeeID = row.EmployeeID,
+        Department = row.Department,
+        HireDate = row.HireDate,
+        Salary = row.Salary,
+        FullName = MergeColumnsDerivation.FullName(row, ctx),
+        Location = MergeColumnsDerivation.Location(row, ctx),
+        EmployeeKey = MergeColumnsDerivation.EmployeeKey(row, ctx),
+        LoadedAtUtc = MergeColumnsDerivation.LoadedAtUtc(row, ctx),
+    };
+}

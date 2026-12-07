@@ -37,12 +37,34 @@ public class GenerateGoldenFileTests
         foreach (var file in allFiles.Where(f => f.RelativePath.EndsWith(".cs", StringComparison.Ordinal)))
             CodeAssertions.AssertNoSyntaxErrors(file.Content);
 
-        AssertMatchesGolden(package.ObjectName, allFiles);
+        AssertMatchesGolden(package.ObjectName, allFiles, "Generated");
     }
 
-    private static void AssertMatchesGolden(string packageName, List<GeneratedFile> files)
+    // Same mirror of GenerateCommand's --naming domain path, with no fills/<Package>.naming.json
+    // present (so no overrides): ReadEntries on a missing file is simply no entries, exactly as the
+    // CLI sees it. Only `naming` differs from the ssis test above, so this golden set pins
+    // domain-style component names independently of the default ssis-mode output.
+    [Theory]
+    [InlineData("LoadEmployees.dtsx")]
+    [InlineData("LoadReferenceData.dtsx")]
+    public void Generate_DomainNaming_MatchesGoldenFiles(string dtsxFileName)
     {
-        var packageGoldenDir = Path.Combine(SourceGoldenDir(), packageName);
+        var package = TestFixtures.LoadPackage(dtsxFileName);
+        var nameOverrides = NamingOverrides.Evaluate(package, []);
+        var naming = NamingComponentBuilder.Build(package, nameOverrides.Applied);
+        var result = PackageGenerator.Generate(package, namespacePrefix: null, naming: naming);
+
+        Assert.NotEmpty(result.Files);
+        var allFiles = result.Files.Concat(result.SiblingFiles).ToList();
+        foreach (var file in allFiles.Where(f => f.RelativePath.EndsWith(".cs", StringComparison.Ordinal)))
+            CodeAssertions.AssertNoSyntaxErrors(file.Content);
+
+        AssertMatchesGolden(package.ObjectName, allFiles, "GeneratedDomain");
+    }
+
+    private static void AssertMatchesGolden(string packageName, List<GeneratedFile> files, string goldenSubdir)
+    {
+        var packageGoldenDir = Path.Combine(SourceGoldenDir(goldenSubdir), packageName);
 
         if (Environment.GetEnvironmentVariable("SSISX_REGENERATE_GOLDEN") == "1")
         {
@@ -78,6 +100,6 @@ public class GenerateGoldenFileTests
 
     // Golden files are checked in under the SOURCE tree (not bin/ where the test assembly
     // runs from) so SSISX_REGENERATE_GOLDEN=1 writes somewhere `git diff` can see.
-    private static string SourceGoldenDir([System.Runtime.CompilerServices.CallerFilePath] string path = "") =>
-        Path.Combine(Path.GetDirectoryName(path)!, "Golden", "Generated");
+    private static string SourceGoldenDir(string goldenSubdir, [System.Runtime.CompilerServices.CallerFilePath] string path = "") =>
+        Path.Combine(Path.GetDirectoryName(path)!, "Golden", goldenSubdir);
 }

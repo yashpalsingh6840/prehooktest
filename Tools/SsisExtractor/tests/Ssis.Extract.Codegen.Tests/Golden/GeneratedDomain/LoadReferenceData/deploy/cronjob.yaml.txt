@@ -1,0 +1,27 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: loadreferencedata }
+spec:
+  schedule: "0 2 * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          terminationGracePeriodSeconds: 300
+          containers:
+            - name: loadreferencedata
+              image: <registry>/loadreferencedata:latest
+              resources: { requests: { memory: "1Gi", cpu: "500m" }, limits: { memory: "4Gi" } }
+              env:
+                - { name: DOTNET_ENVIRONMENT, value: Production }
+                - { name: Package__TimeZoneId, value: "America/Toronto" }
+                - name: TargetDatabase__Password
+                  valueFrom: { secretKeyRef: { name: loadreferencedata-db, key: password } }
+                # set FileSource__Files__Department__SourceFolder=/data/Department
+                # set FileSource__Files__Designation__SourceFolder=/data/Designation
+                # Notification__Enabled=false is for local runs only; this Job sends email when recipients are configured
+              volumeMounts: [ { name: data, mountPath: /data } ]
+          volumes: [ { name: data, persistentVolumeClaim: { claimName: loadreferencedata-data } } ]

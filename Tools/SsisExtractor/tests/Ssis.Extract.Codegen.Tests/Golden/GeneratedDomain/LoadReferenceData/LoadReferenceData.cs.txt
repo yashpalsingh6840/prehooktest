@@ -1,0 +1,181 @@
+using System.Data;
+using System.Diagnostics;
+using Etl.Core.Abstractions;
+using Etl.Core.Csv;
+using Etl.Core.Data;
+using Etl.Core.Hosting;
+using Etl.Core.Pipeline;
+using Etl.Core.Ssis;
+using Etl.Core.Storage;
+using LoadReferenceData.Csv;
+using LoadReferenceData.Mapping;
+using LoadReferenceData.Model;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace LoadReferenceData;
+
+/// <summary>Ported from SSIS package 'LoadReferenceData'.</summary>
+internal sealed partial class LoadReferenceDataPackage(IServiceProvider services)
+{
+    private const string PackageName = "LoadReferenceData";
+    private readonly PackageVariables packageVariables = new();
+    private readonly List<StepResult> _results = [];
+    private LoadContext _load = null!;
+    internal void SetLoadContextForTests(LoadContext load) => _load = load;
+    private bool _wholePackage = true;
+    internal void SetTransactionModeForTests(bool wholePackage) => _wholePackage = wholePackage;
+
+    internal ILogger<T> Log<T>() => services.GetRequiredService<ILogger<T>>();
+    internal IOptions<T> Opt<T>() where T : class => services.GetRequiredService<IOptions<T>>();
+    internal IOptions<BulkCopyOptions> Destination(string name) =>
+        Options.Create(services.GetService<IConfiguration>()?.GetSection($"Destinations:{name}").Get<BulkCopyOptions>()
+            ?? Opt<BulkCopyOptions>().Value);
+    private PipelineOptions Pipeline() => Opt<PipelineOptions>().Value;
+    private DatabaseOptions Db() => Opt<DatabaseOptions>().Value;
+    private string File(string key) => Opt<FileSourceOptions>().Value[key].ResolvedPath;
+    internal IFileStore Files() => services.GetRequiredService<IFileStore>();
+    private IConfiguration Config() => services.GetRequiredService<IConfiguration>();
+
+    public async Task<int> RunAsync(CancellationToken ct)
+    {
+        _wholePackage = Config()["Package:TransactionMode"] is not "PerTask";
+        await using var scope = services.CreateAsyncScope();
+        var sp = scope.ServiceProvider;
+        var uow = sp.GetRequiredService<IUnitOfWork>();
+        var logger = Log<LoadReferenceDataPackage>();
+
+        var startedAtUtc = LoadClock.UtcNowToMillisecond(sp.GetRequiredService<TimeProvider>());
+        var tzId = Config()["Package:TimeZoneId"];
+        var tz = string.IsNullOrWhiteSpace(tzId) ? TimeZoneInfo.Local : TimeZoneInfo.FindSystemTimeZoneById(tzId);
+        var startedAtLocal = TimeZoneInfo.ConvertTimeFromUtc(startedAtUtc, tz);
+        _load = new LoadContext(Guid.NewGuid(), startedAtUtc, PackageName, startedAtLocal);
+        var stopwatch = Stopwatch.StartNew();
+
+        logger.LogInformation("Starting {Package}...", PackageName);
+        if (Db().AuthMode == SqlAuthMode.Windows && !OperatingSystem.IsWindows())
+            logger.LogWarning(
+                "Integrated security on Linux needs a Kerberos ticket (kinit/keytab); prefer "
+                    + "AuthMode=SqlServer with the password from an OCP Secret."
+            );
+        var uowActive = false;
+        try
+        {
+            if (_wholePackage)
+            {
+                await uow.BeginAsync(IsolationLevel.ReadCommitted, ct);
+                uowActive = true;
+                // Fetched once, here, while this transaction's connection is guaranteed idle -- a lazy fetch
+                // from inside a step reproduced a real deadlock (SqlRowSource reading while SqlBulkCopy streams).
+                await uow.GetBindTokenAsync(ct);
+            }
+
+            await TruncateTargets(uow, ct);
+            await LoadDepartment(uow, ct);
+            await LoadDesignation(uow, ct);
+
+            if (uowActive) await uow.CommitAsync(ct);
+            logger.LogInformation("{Package}: succeeded in {Ms} ms", PackageName, stopwatch.ElapsedMilliseconds);
+        }
+        catch (Exception ex)
+        {
+            if (uowActive)
+            {
+                await uow.RollbackAsync(CancellationToken.None);
+            }
+            logger.LogError(ex, "{Package} failed after {Steps} step(s); transaction rolled back", PackageName, _results.Count);
+
+            return ExitCode.LoadFailed;
+        }
+
+        foreach (var step in _results) logger.LogInformation("{Step}: {Rows:N0} rows loaded", step.Name, step.RowsWritten);
+        return ExitCode.Success;
+    }
+
+    /// <summary>SSIS ExecuteSQLTask `SQL_TruncateTargets`. Makes the package re-runnable.</summary>
+    [SsisComponent("SQL_TruncateTargets", "ExecuteSQLTask")]
+    internal async Task TruncateTargets(IUnitOfWork uow, CancellationToken ct)
+    {
+        var step = new ExecuteSqlStep("SQL_TruncateTargets", SQL_TruncateTargetsStatement.BuildStatement(), Log<ExecuteSqlStep>());
+        _results.Add(await step.RunAsync(uow, _load, ct));
+    }
+
+    /// <summary>DER_DepartmentKey: DepartmentKey &lt;- (DT_WSTR,25)(UPPER(DepartmentCode) + "-" + (DT_WST...;
+    /// LoadedAtUtc &lt;- GETUTCDATE(). FF_SRC_Department: Reads flat file via `CM_DepartmentCsv`. OLEDST_Department:
+    /// Writes `[dbo].[Department]` via `CM_TargetDb` (fast load).</summary>
+    [SsisComponent("DFT_LoadDepartment", "Pipeline")]
+    internal async Task LoadDepartment(IUnitOfWork uow, CancellationToken ct)
+    {
+        var source = ReadDepartment();
+        var transform = new DepartmentTransform();
+        var sink = WriteDepartment();
+
+        var step = new DataFlowStep<DepartmentCsvRow, Department>(
+            "DFT_LoadDepartment",
+            source,
+            transform,
+            sink,
+            Log<DataFlowStep<DepartmentCsvRow, Department>>(),
+            failOnEmptySource: Pipeline().FailOnEmptySource
+        );
+        _results.Add(await step.RunAsync(uow, _load, ct));
+    }
+
+    /// <summary>DER_DesignationKey: DesignationKey &lt;- (DT_WSTR,25)(UPPER(DesignationCode) + "-" + (DT_WS...;
+    /// LoadedAtUtc &lt;- GETUTCDATE(). FF_SRC_Designation: Reads flat file via `CM_DesignationCsv`. OLEDST_Designation:
+    /// Writes `[dbo].[Designation]` via `CM_TargetDb` (fast load).</summary>
+    [SsisComponent("DFT_LoadDesignation", "Pipeline")]
+    internal async Task LoadDesignation(IUnitOfWork uow, CancellationToken ct)
+    {
+        var source = ReadDesignation();
+        var transform = new DesignationTransform();
+        var sink = WriteDesignation();
+
+        var step = new DataFlowStep<DesignationCsvRow, Designation>(
+            "DFT_LoadDesignation",
+            source,
+            transform,
+            sink,
+            Log<DataFlowStep<DesignationCsvRow, Designation>>(),
+            failOnEmptySource: Pipeline().FailOnEmptySource
+        );
+        _results.Add(await step.RunAsync(uow, _load, ct));
+    }
+
+    [SsisComponent("FF_SRC_Department", "FlatFileSource")]
+    internal IRowSource<DepartmentCsvRow> ReadDepartment()
+    {
+        return new CsvRowSource<DepartmentCsvRow>(
+            "FF_SRC_Department",
+            new CsvSourceOptions { FilePath = File("Department") },
+            new DepartmentCsvRowMap(),
+            Files()
+        );
+    }
+
+    [SsisComponent("OLEDST_Department")]
+    internal IBulkSink<Department> WriteDepartment()
+    {
+        return new SqlBulkSink<Department>(Destination("OLEDST_Department"), Log<SqlBulkSink<Department>>());
+    }
+
+    [SsisComponent("FF_SRC_Designation", "FlatFileSource")]
+    internal IRowSource<DesignationCsvRow> ReadDesignation()
+    {
+        return new CsvRowSource<DesignationCsvRow>(
+            "FF_SRC_Designation",
+            new CsvSourceOptions { FilePath = File("Designation") },
+            new DesignationCsvRowMap(),
+            Files()
+        );
+    }
+
+    [SsisComponent("OLEDST_Designation")]
+    internal IBulkSink<Designation> WriteDesignation()
+    {
+        return new SqlBulkSink<Designation>(Destination("OLEDST_Designation"), Log<SqlBulkSink<Designation>>());
+    }
+
+}

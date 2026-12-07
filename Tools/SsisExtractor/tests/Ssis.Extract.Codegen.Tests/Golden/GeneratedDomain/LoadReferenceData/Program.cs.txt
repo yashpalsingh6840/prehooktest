@@ -1,0 +1,16 @@
+using Etl.Core.Hosting;
+using LoadReferenceData;
+using LoadReferenceData.Model;
+using Microsoft.Extensions.DependencyInjection;
+
+const string PackageName = "LoadReferenceData";
+
+var builder = EtlHost.Create(args, PackageName);
+builder.Services.AddEtlDbContext<LoadReferenceDataDbContext>();
+
+using var host = builder.Build();
+using var shutdown = new CancellationTokenSource();
+Console.CancelKeyPress += (_, e) => { e.Cancel = true; shutdown.Cancel(); };
+using var sigterm = System.Runtime.InteropServices.PosixSignalRegistration.Create(
+    System.Runtime.InteropServices.PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; shutdown.Cancel(); });
+return await new LoadReferenceDataPackage(host.Services).RunAsync(shutdown.Token);

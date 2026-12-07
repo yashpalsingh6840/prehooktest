@@ -1,0 +1,27 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: loademployees }
+spec:
+  schedule: "0 2 * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          terminationGracePeriodSeconds: 300
+          containers:
+            - name: loademployees
+              image: <registry>/loademployees:latest
+              resources: { requests: { memory: "1Gi", cpu: "500m" }, limits: { memory: "4Gi" } }
+              env:
+                - { name: DOTNET_ENVIRONMENT, value: Production }
+                - { name: Package__TimeZoneId, value: "America/Toronto" }
+                - name: TargetDatabase__Password
+                  valueFrom: { secretKeyRef: { name: loademployees-db, key: password } }
+                # set FileSource__Files__Employees__SourceFolder=/data/Employees
+                # set TargetDatabase__UserId to the cluster login (appsettings has the development login 'ssis_loader')
+                # Notification__Enabled=false is for local runs only; this Job sends email when recipients are configured
+              volumeMounts: [ { name: data, mountPath: /data } ]
+          volumes: [ { name: data, persistentVolumeClaim: { claimName: loademployees-data } } ]

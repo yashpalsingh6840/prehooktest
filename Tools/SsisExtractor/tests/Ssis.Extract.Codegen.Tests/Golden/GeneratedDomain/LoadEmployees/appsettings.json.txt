@@ -1,0 +1,32 @@
+{
+  "FileSource": {
+    "Files": {
+      "Employees": {
+        "SourceFolder": "D:\\PoC\\SSIS\\Data\\Input",
+        "SourceFileName": "Employees.csv"
+      }
+    }
+  },
+  "TargetDatabase": {
+    "AuthMode": "SqlServer",
+    "UserId": "ssis_loader",
+    "ApplicationName": "LoadEmployees"
+  },
+  "Package": {
+    "TransactionMode": "PerTask"
+  },
+  "Pipeline": {
+    "BranchFlushRows": 100000,
+    "FailOnEmptySource": false
+  },
+  "Destinations": {
+    "OLEDST_Employee": {
+      "UseTableLock": false,
+      "CheckConstraints": false,
+      "FireTriggers": false,
+      "KeepIdentity": false,
+      "KeepNulls": false,
+      "BatchSize": 0
+    }
+  }
+}

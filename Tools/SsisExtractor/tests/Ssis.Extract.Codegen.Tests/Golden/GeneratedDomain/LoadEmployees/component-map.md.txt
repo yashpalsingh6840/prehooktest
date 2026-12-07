@@ -1,0 +1,30 @@
+# LoadEmployees -- component map
+
+Every SSIS data-flow component, in the same Seq order as the README's "Data flow detail"
+table, with the C# unit that holds its logic and the starter test file(s) that exercise it.
+Regenerated every run -- do not hand-edit.
+
+Status key: `unit+test` (unit and at least one starter test), `unit only` (unit, no starter test --
+a real coverage gap), `no logic (...)` (no row-level logic by design), `folded (...)` (logic lives in
+a neighbouring unit or the destination transform, reason given), `gap (<GapId>)` (a blocking gap
+names this component), `unclassified` (a hole -- nothing above applies).
+
+Totals: 3 component(s) -- unit+test 3.
+
+## DFT_LoadEmployees
+
+| Seq | SSIS component | Type | C# unit | Starter test file(s) | Status |
+|---|---|---|---|---|---|
+| 1 | FF_SRC_Employees | Microsoft.FlatFileSource | `ReadEmployees` | `ReadEmployeesSourceTests.cs` | unit+test |
+| 2 | DER_MergeColumns | Microsoft.DerivedColumn | `MergeColumnsDerivation` | `MergeColumnsDerivationTests.cs` | unit+test |
+| 3 | OLEDST_Employee | Microsoft.OLEDBDestination | `WriteEmployee` | `EmployeeSinkTests.cs` | unit+test |
+
+## Production units (Mapping/)
+
+Every Transform, branch-transform, error-map and router class, with the method it exposes and
+its starter test (`_none_` = no starter test was generated for it).
+
+| C# class | Method | Starter test |
+|---|---|---|
+| `EmployeeTransform` | `Map` | `EmployeeTransformTests.cs` |
+
