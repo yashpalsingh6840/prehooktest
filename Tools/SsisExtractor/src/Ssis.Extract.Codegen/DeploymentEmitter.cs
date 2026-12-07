@@ -46,6 +46,8 @@ public static class DeploymentEmitter
         [
             new GeneratedFile("Dockerfile", Rendering.JoinLines(DockerfileLines(facts, name, ver))),
             new GeneratedFile("deploy/cronjob.yaml", Rendering.JoinLines(CronJobLines(facts, name))),
+            // Keeps Windows build output out of the Linux image build context (BuildKit reads <Dockerfile>.dockerignore).
+            new GeneratedFile("Dockerfile.dockerignore", Rendering.JoinLines(["**/bin/", "**/obj/", "**/TestResults/"])),
         ];
     }
 

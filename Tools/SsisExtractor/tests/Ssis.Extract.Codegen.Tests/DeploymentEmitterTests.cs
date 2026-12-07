@@ -19,6 +19,15 @@ public class DeploymentEmitterTests
     private static DeploymentFacts Facts(string framework = "net10.0") =>
         DeploymentFacts.FromAppSettings("Package_Advanced", framework, AppSettings);
 
+    [Fact]
+    public void DockerIgnore_ExcludesWindowsBuildOutput()
+    {
+        var ignore = DeploymentEmitter.Emit(Facts()).Single(f => f.RelativePath == "Dockerfile.dockerignore").Content;
+        Assert.Contains("**/bin/", ignore);
+        Assert.Contains("**/obj/", ignore);
+        Assert.Contains("**/TestResults/", ignore);
+    }
+
     [Theory]
     [InlineData("net10.0", "10.0")]
     [InlineData("net8.0", "8.0")]
