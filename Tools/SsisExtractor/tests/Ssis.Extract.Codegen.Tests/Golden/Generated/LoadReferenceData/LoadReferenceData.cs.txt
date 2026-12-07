@@ -24,6 +24,8 @@ internal sealed partial class LoadReferenceDataPackage(IServiceProvider services
     private readonly List<StepResult> _results = [];
     private LoadContext _load = null!;
     internal void SetLoadContextForTests(LoadContext load) => _load = load;
+    private bool _wholePackage = true;
+    internal void SetTransactionModeForTests(bool wholePackage) => _wholePackage = wholePackage;
 
     internal ILogger<T> Log<T>() => services.GetRequiredService<ILogger<T>>();
     internal IOptions<T> Opt<T>() where T : class => services.GetRequiredService<IOptions<T>>();
@@ -31,9 +33,11 @@ internal sealed partial class LoadReferenceDataPackage(IServiceProvider services
     private DatabaseOptions Db() => Opt<DatabaseOptions>().Value;
     private string File(string key) => Opt<FileSourceOptions>().Value[key].ResolvedPath;
     internal IFileStore Files() => services.GetRequiredService<IFileStore>();
+    private IConfiguration Config() => services.GetRequiredService<IConfiguration>();
 
     public async Task<int> RunAsync(CancellationToken ct)
     {
+        _wholePackage = Config()["Package:TransactionMode"] is not "PerTask";
         await using var scope = services.CreateAsyncScope();
         var sp = scope.ServiceProvider;
         var uow = sp.GetRequiredService<IUnitOfWork>();
@@ -48,18 +52,20 @@ internal sealed partial class LoadReferenceDataPackage(IServiceProvider services
         var uowActive = false;
         try
         {
-            await uow.BeginAsync(IsolationLevel.ReadCommitted, ct);
-            uowActive = true;
-
-            // Fetched once, here, while this transaction's connection is guaranteed idle -- a lazy fetch
-            // from inside a step reproduced a real deadlock (SqlRowSource reading while SqlBulkCopy streams).
-            await uow.GetBindTokenAsync(ct);
+            if (_wholePackage)
+            {
+                await uow.BeginAsync(IsolationLevel.ReadCommitted, ct);
+                uowActive = true;
+                // Fetched once, here, while this transaction's connection is guaranteed idle -- a lazy fetch
+                // from inside a step reproduced a real deadlock (SqlRowSource reading while SqlBulkCopy streams).
+                await uow.GetBindTokenAsync(ct);
+            }
 
             await SQL_TruncateTargets(uow, ct);
             await DFT_LoadDepartment(uow, ct);
             await DFT_LoadDesignation(uow, ct);
 
-            await uow.CommitAsync(ct);
+            if (uowActive) await uow.CommitAsync(ct);
             logger.LogInformation("{Package}: succeeded in {Ms} ms", PackageName, stopwatch.ElapsedMilliseconds);
         }
         catch (Exception ex)

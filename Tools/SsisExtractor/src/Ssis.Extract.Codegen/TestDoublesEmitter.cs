@@ -498,9 +498,10 @@ public static class TestDoublesEmitter
             "    /// every CSV/fixed-width source at the Tier-A synthetic sample (SampleData/) instead of",
             "    /// the real TestData/ file. Every OTHER test (the isolated source-read Integration test",
             "    /// included) leaves this false and gets the real TestData/ file, exactly as before.</param>",
+            "    /// <param name=\"transactionMode\">P2.2: \"WholePackage\" (the default) or \"PerTask\". Written into the in-memory Package:TransactionMode setting the generated RunAsync reads; only RunAsyncTests' own PerTask test passes anything but the default.</param>",
             s3
-                ? "    /// <param name=\"useRealS3\">True ONLY for a [Trait(\"Category\", \"Integration\")] test that must read a\n    /// real object: uses the real S3 store against the bucket in the SSISX_TEST_S3_BUCKET environment\n    /// variable (SSISX_TEST_S3_REGION optional; credentials from the default AWS chain). Every other\n    /// test uses an in-memory store and needs no AWS access.</param>\n    public PackageHarness(bool useSampleDataForFileSources = false, bool useRealS3 = false)"
-                : "    public PackageHarness(bool useSampleDataForFileSources = false)",
+                ? "    /// <param name=\"useRealS3\">True ONLY for a [Trait(\"Category\", \"Integration\")] test that must read a\n    /// real object: uses the real S3 store against the bucket in the SSISX_TEST_S3_BUCKET environment\n    /// variable (SSISX_TEST_S3_REGION optional; credentials from the default AWS chain). Every other\n    /// test uses an in-memory store and needs no AWS access.</param>\n    public PackageHarness(bool useSampleDataForFileSources = false, bool useRealS3 = false, string transactionMode = \"WholePackage\")"
+                : "    public PackageHarness(bool useSampleDataForFileSources = false, string transactionMode = \"WholePackage\")",
             "    {",
             "        var services = new ServiceCollection();",
             "        services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));",
@@ -512,39 +513,23 @@ public static class TestDoublesEmitter
             "        _databaseOptions = new DatabaseOptions { Server = \"(fake)\", Database = \"Fake\", ConnectTimeoutSeconds = 1 };",
             "        services.AddSingleton<IOptions<DatabaseOptions>>(Options.Create(_databaseOptions));",
             };
-        if (secondaryConnectionManagerNames.Count > 0)
+        // P2.2: an IConfiguration is ALWAYS registered now -- the generated RunAsync reads
+        // Package:TransactionMode through Config() unconditionally. Secondary connections (a
+        // SecondaryConnectionSqlStep, or a cross-database Data Flow source) read their
+        // SecondaryConnections:<CM> sections from the same registration, pointed at
+        // unreachableSecondaryServer so the failure is fast and deterministic (see that constant).
+        lines.Insert(lines.IndexOf("using Microsoft.EntityFrameworkCore;") + 1, "using Microsoft.Extensions.Configuration;");
+        lines.Add("        var configValues = new Dictionary<string, string?>");
+        lines.Add("        {");
+        lines.Add("            [\"Package:TransactionMode\"] = transactionMode,");
+        foreach (var cmName in secondaryConnectionManagerNames)
         {
-            // Only added when actually used -- an unconditional using here would be unused (and
-            // so fail the build under TreatWarningsAsErrors=true) for every package with no
-            // secondary connection, exactly the trap Docs/Generated-Tests-Plan.md's own
-            // Verification section warns about.
-            lines.Insert(lines.IndexOf("using Microsoft.EntityFrameworkCore;") + 1, "using Microsoft.Extensions.Configuration;");
-            // A SecondaryConnectionSqlStep (or, since Phase 5, 2026-09-17, a cross-database
-            // Data Flow SOURCE -- see SqlFlowSource's own doc comment) resolves its own
-            // connection string via Config() -- Program.cs's own IConfiguration (appsettings +
-            // environment + User Secrets), never IOptions<DatabaseOptions> -- so it needs its OWN
-            // registered IConfiguration here, one this test project has no reason to register
-            // otherwise. Every connection manager points at unreachableSecondaryServer (see that
-            // constant's own comment): the "Secondary -- connection SQL" starter test
-            // (ComponentTestEmitter) exists to prove the step never touches the passed-in
-            // IUnitOfWork, which is provable from a FAST, deterministic connection FAILURE just as
-            // well as a real one -- no live server needed here at all. A cross-database source's
-            // own [Trait("Category","Integration")] read test needs a human to point this SAME
-            // dictionary at a real server for a local run (Tools/COPILOT_TESTING_GUIDE.md's own
-            // "Category=Integration" section) -- only Server/Database/ConnectTimeoutSeconds are
-            // wired by default, so TrustServerCertificate/Encrypt/AuthMode need adding too if the
-            // real target needs them (confirmed necessary against a self-signed local instance).
-            lines.Add("        var secondaryConnectionConfig = new Dictionary<string, string?>");
-            lines.Add("        {");
-            foreach (var cmName in secondaryConnectionManagerNames)
-            {
-                lines.Add($"            [\"SecondaryConnections:{cmName}:Server\"] = {ProgramEmitter.CSharpStringLiteral(unreachableSecondaryServer)},");
-                lines.Add($"            [\"SecondaryConnections:{cmName}:Database\"] = \"Fake\",");
-                lines.Add($"            [\"SecondaryConnections:{cmName}:ConnectTimeoutSeconds\"] = \"1\",");
-            }
-            lines.Add("        };");
-            lines.Add("        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(secondaryConnectionConfig).Build());");
+            lines.Add($"            [\"SecondaryConnections:{cmName}:Server\"] = {ProgramEmitter.CSharpStringLiteral(unreachableSecondaryServer)},");
+            lines.Add($"            [\"SecondaryConnections:{cmName}:Database\"] = \"Fake\",");
+            lines.Add($"            [\"SecondaryConnections:{cmName}:ConnectTimeoutSeconds\"] = \"1\",");
         }
+        lines.Add("        };");
+        lines.Add("        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(configValues).Build());");
         // The generated package resolves its file store from DI (Files()); a starter test always uses
         // the real local filesystem, whichever --storage the package was generated with.
         lines.Add(s3

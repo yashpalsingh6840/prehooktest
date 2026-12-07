@@ -383,7 +383,7 @@ public static class PackageClassEmitter
                     // package's active transaction (see SqlRowSource's own doc comment) --
                     // without it, a later flow reading a table an earlier flow in the same run
                     // just wrote (still uncommitted) deadlocks.
-                    w.Line($"{assignPrefix}new SqlRowSource<{rowTypeName}>({Str(sql.ComponentName)}, {opts}, {rowTypeName}Reader.Read, uow);");
+                    w.Line($"{assignPrefix}new SqlRowSource<{rowTypeName}>({Str(sql.ComponentName)}, {opts}, {rowTypeName}Reader.Read, _wholePackage ? uow : null, ReadIsolation.ReadCommitted);");
                     break;
                 }
                 case ExcelFlowSource excel:
@@ -1135,6 +1135,7 @@ public static class PackageClassEmitter
         var run = new CodeWriter();
         run.Indent();
         run.Indent(); // inside the method body, one level deeper than the class body
+        run.Line("_wholePackage = Config()[\"Package:TransactionMode\"] is not \"PerTask\";");
         run.Line("await using var scope = services.CreateAsyncScope();");
         run.Line("var sp = scope.ServiceProvider;");
         run.Line("var uow = sp.GetRequiredService<IUnitOfWork>();");
@@ -1176,12 +1177,15 @@ public static class PackageClassEmitter
         // for whatever runs after, and the final uow.CommitAsync still applies to that reopened one.
         if (!firstWaveIsConcurrent)
         {
+            // P2.2: a PerTask run opens no transaction here at all; each statement and bulk batch then
+            // autocommits, as SSIS's own per-task commit did.
+            run.OpenBlock("if (_wholePackage)");
             run.Line("await uow.BeginAsync(IsolationLevel.ReadCommitted, ct);");
             run.Line("uowActive = true;");
-            run.Blank();
             run.Line("// Fetched once, here, while this transaction's connection is guaranteed idle -- a lazy fetch");
             run.Line("// from inside a step reproduced a real deadlock (SqlRowSource reading while SqlBulkCopy streams).");
             run.Line("await uow.GetBindTokenAsync(ct);");
+            run.CloseBlock();
             run.Blank();
         }
 
@@ -1251,8 +1255,11 @@ public static class PackageClassEmitter
                 // is nothing here to commit/mark inactive.
                 if (!(isFirstSegment && firstWaveIsConcurrent))
                 {
+                    // P2.2: guarded -- in PerTask mode nothing ever opened the ambient transaction.
+                    run.OpenBlock("if (uowActive)");
                     run.Line("await uow.CommitAsync(ct);");
                     run.Line("uowActive = false;");
+                    run.CloseBlock();
                 }
                 run.Line("await Task.WhenAll(");
                 run.Indent();
@@ -1264,19 +1271,22 @@ public static class PackageClassEmitter
                     run.OpenBlock("RunBranchAsync(async branchUow =>");
                     if (node is StepNode sn) EmitGuardedCall(run, sn.Step, callName, uowArg: "branchUow");
                     else run.Line($"await {callName}(branchUow, ct);");
-                    run.CloseBlock($"}}, ct){comma}");
+                    run.CloseBlock($"}}, ct, _wholePackage){comma}");
                 }
                 run.Dedent();
                 run.Line(");");
+                // P2.2: a PerTask run never reopens a transaction after a wave.
+                run.OpenBlock("if (_wholePackage)");
                 run.Line("await uow.BeginAsync(IsolationLevel.ReadCommitted, ct);");
                 run.Line("uowActive = true;");
                 run.Line("await uow.GetBindTokenAsync(ct);");
+                run.CloseBlock();
             }
             isFirstSegment = false;
         }
         run.Blank();
 
-        run.Line("await uow.CommitAsync(ct);");
+        run.Line("if (uowActive) await uow.CommitAsync(ct);");
         run.Line("logger.LogInformation(\"{Package}: succeeded in {Ms} ms\", PackageName, stopwatch.ElapsedMilliseconds);");
         run.CloseBlock();
         run.OpenBlock("catch (Exception ex)");
@@ -1372,7 +1382,8 @@ public static class PackageClassEmitter
         if (usesMapping) w2.Line($"using {ns}.Mapping;");
         if (usesScriptTasks) w2.Line($"using {ns}.ScriptTasks;");
         w2.Line($"using {ns}.Model;");
-        if (secondaryConnectionNames.Count > 0 || usesSqlSink) w2.Line("using Microsoft.Extensions.Configuration;");
+        // P2.2: always imported -- RunAsync reads Package:TransactionMode through Config() unconditionally.
+        w2.Line("using Microsoft.Extensions.Configuration;");
         w2.Line("using Microsoft.Extensions.DependencyInjection;");
         w2.Line("using Microsoft.Extensions.Logging;");
         w2.Line("using Microsoft.Extensions.Options;");
@@ -1395,6 +1406,10 @@ public static class PackageClassEmitter
         // Testability seam: _load is otherwise only set by RunAsync, so a test could not call a
         // step method such as DFT_X(uow, ct) directly. internal, so only the .Tests project sees it.
         w2.Line("internal void SetLoadContextForTests(LoadContext load) => _load = load;");
+        // P2.2: true = the whole-package transaction (also the default for direct-call tests, which
+        // never pass through RunAsync). RunAsync sets it from Package:TransactionMode; tests can pin it.
+        w2.Line("private bool _wholePackage = true;");
+        w2.Line("internal void SetTransactionModeForTests(bool wholePackage) => _wholePackage = wholePackage;");
         foreach (var lookup in lookups)
             w2.Line($"private Dictionary<{lookup.KeyClrType}, {lookup.CacheClassName}.ReferenceRow> {lookupFieldNames[lookup.VariableName]} = null!;");
         foreach (var flagName in reachedFlagFieldNames.Values)
@@ -1418,8 +1433,8 @@ public static class PackageClassEmitter
         w2.Line("private string File(string key) => Opt<FileSourceOptions>().Value[key].ResolvedPath;");
         // Local filesystem or S3, per how Program.cs registered IFileStore (see --storage).
         if (usesFiles) w2.Line("internal IFileStore Files() => services.GetRequiredService<IFileStore>();");
-        if (secondaryConnectionNames.Count > 0)
-            w2.Line("private IConfiguration Config() => services.GetRequiredService<IConfiguration>();");
+        // P2.2: always emitted -- RunAsync reads Package:TransactionMode through it.
+        w2.Line("private IConfiguration Config() => services.GetRequiredService<IConfiguration>();");
         // No `Step(task, uow, ct)` helper any more (removed 2026-09-11): it hid exactly one line --
         // `_results.Add(await task.RunAsync(uow, _load, ct))` -- behind a name that revealed neither
         // that the result was being recorded nor that _load was passed, and it had to be reserved
@@ -1435,17 +1450,20 @@ public static class PackageClassEmitter
             // as a parameter -- it closes over the caller's own `ct` directly, so a step method's
             // existing "(uow, ct)" signature needs no change to be called from here.
             w2.Blank();
-            w2.OpenBlock("private async Task RunBranchAsync(Func<IUnitOfWork, Task> body, CancellationToken ct)");
+            w2.OpenBlock("private async Task RunBranchAsync(Func<IUnitOfWork, Task> body, CancellationToken ct, bool wholePackage)");
             w2.Line("await using var scope = services.CreateAsyncScope();");
             w2.Line("var branchUow = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();");
+            // P2.2: a PerTask branch runs with no transaction at all, like a PerTask sequential step.
+            w2.OpenBlock("if (wholePackage)");
             w2.Line("await branchUow.BeginAsync(IsolationLevel.ReadCommitted, ct);");
             w2.Line("await branchUow.GetBindTokenAsync(ct);");
+            w2.CloseBlock();
             w2.OpenBlock("try");
             w2.Line("await body(branchUow);");
-            w2.Line("await branchUow.CommitAsync(ct);");
+            w2.Line("if (wholePackage) await branchUow.CommitAsync(ct);");
             w2.CloseBlock();
             w2.OpenBlock("catch");
-            w2.Line("await branchUow.RollbackAsync(CancellationToken.None);");
+            w2.Line("if (wholePackage) await branchUow.RollbackAsync(CancellationToken.None);");
             w2.Line("throw;");
             w2.CloseBlock();
             w2.CloseBlock();

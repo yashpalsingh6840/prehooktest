@@ -15,6 +15,9 @@
     "AuthMode": "Windows",
     "ApplicationName": "LoadReferenceData"
   },
+  "Package": {
+    "TransactionMode": "PerTask"
+  },
   "Destinations": {
     "OLEDST_Department": {
       "UseTableLock": false,

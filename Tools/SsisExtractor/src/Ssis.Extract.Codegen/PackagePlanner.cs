@@ -712,6 +712,20 @@ public sealed record PackagePlan(
     /// builds emit identical text. These are deliberately NOT in <see cref="Steps"/>: they run only
     /// after the package transaction is rolled back.</summary>
     public IReadOnlyList<FailureHandlerPlan> FailureHandlers { get; init; } = [];
+
+    /// <summary>P2.2 (D2): how the generated RunAsync scopes its transaction. See
+    /// <see cref="PackageTransactionMode"/>.</summary>
+    public PackageTransactionMode TransactionMode { get; init; } = PackageTransactionMode.PerTask;
+}
+
+/// <summary>P2.2 (D2): <c>WholePackage</c> keeps today's single ambient transaction across the whole
+/// run; <c>PerTask</c> runs with no package transaction at all, so each statement/bulk batch commits
+/// on its own, as SSIS's own per-task commit did. The generated code reads
+/// <c>Package:TransactionMode</c> from appsettings.json and supports both at runtime.</summary>
+public enum PackageTransactionMode
+{
+    WholePackage,
+    PerTask,
 }
 
 /// <summary>
@@ -858,9 +872,13 @@ public static class PackagePlanner
         var failureHandlers = resolved.FailureHandlers.Values.ToList();
         if (errorHandler is not null) failureHandlers.Add(errorHandler);
 
+        // P2.2 (D2): resolved last, so any advisory it adds is part of the same gap list.
+        var transactionMode = ResolveTransactionMode(package, gaps);
+
         return new PackagePlan(preLoadStatements, preLoadFileActions, flows, steps, gaps)
         {
             VariableSeeds = seeds,
+            TransactionMode = transactionMode,
             FailureHandlers = failureHandlers
                 .OrderBy(h => h.RefId, StringComparer.Ordinal)
                 .ToList(),
@@ -1539,6 +1557,32 @@ public static class PackagePlanner
     /// that is disabled, or whose owner sets <c>DisableEventHandlers</c>, is reported as a
     /// non-blocking advisory instead: it declares work, but SSIS does not run it either.</para>
     /// </summary>
+    /// <summary>P2.2 (D2): WholePackage if the package or any executable at any depth declares
+    /// TransactionOption Required (SSIS stores it as "2"; the name is accepted too), otherwise PerTask.
+    /// A nested Required executable under a non-Required package gets a non-blocking advisory, since
+    /// running the whole package in one transaction is stronger than SSIS's container-scoped one.</summary>
+    private static PackageTransactionMode ResolveTransactionMode(PackageSpec package, List<GenerationGap> gaps)
+    {
+        // P2.2b: PerTask is demoted to WholePackage for any package that is not rerun-safe (D10b),
+        // not yet built -- the mode below is the P2.2 answer only.
+        if (IsRequiredTransaction(package.ExecutionSemantics.TransactionOption))
+            return PackageTransactionMode.WholePackage;
+
+        var requiredExecutables = EnumerateAllExecutables(package.Executables)
+            .Where(e => IsRequiredTransaction(e.TransactionOption))
+            .OrderBy(e => e.RefId, StringComparer.Ordinal)
+            .ToList();
+        foreach (var executable in requiredExecutables)
+            gaps.Add(new GenerationGap($"{package.ObjectName}.TransactionMode",
+                $"'{executable.ObjectName ?? executable.RefId}' requires a transaction; the whole package runs in one transaction (stronger than SSIS's container-scoped transaction)",
+                IsBlocking: false));
+
+        return requiredExecutables.Count > 0 ? PackageTransactionMode.WholePackage : PackageTransactionMode.PerTask;
+    }
+
+    private static bool IsRequiredTransaction(string? transactionOption) =>
+        transactionOption == "2" || string.Equals(transactionOption, "Required", StringComparison.OrdinalIgnoreCase);
+
     private static void ReportEventHandlers(PackageSpec package, List<GenerationGap> gaps, HashSet<string> claimedRefIds)
     {
         var owners = new List<(string Owner, bool HandlersDisabled, List<EventHandlerSpec> Handlers)>

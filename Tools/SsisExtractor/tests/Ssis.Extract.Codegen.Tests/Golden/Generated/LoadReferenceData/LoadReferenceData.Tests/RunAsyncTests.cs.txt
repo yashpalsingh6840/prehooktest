@@ -44,4 +44,22 @@ public class RunAsyncTests
             Assert.False(uow.RollbackCalled);
         });
     }
+
+    [Fact]
+    public async Task RunAsync_PerTaskMode_NeverBeginsATransaction()
+    {
+        using var harness = new PackageHarness(useSampleDataForFileSources: true, transactionMode: "PerTask");
+        var package = harness.Package();
+
+        var exitCode = await package.RunAsync(CancellationToken.None);
+
+        Assert.Equal(ExitCode.Success, exitCode);
+        Assert.NotEmpty(harness.CreatedUnitsOfWork);
+        Assert.All(harness.CreatedUnitsOfWork, uow =>
+        {
+            Assert.False(uow.BeginCalled);
+            Assert.False(uow.CommitCalled);
+            Assert.False(uow.RollbackCalled);
+        });
+    }
 }

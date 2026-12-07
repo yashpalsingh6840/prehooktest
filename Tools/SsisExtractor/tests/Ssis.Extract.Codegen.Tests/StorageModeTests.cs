@@ -117,7 +117,7 @@ public class StorageModeTests
         var result = PackageGenerator.Generate(LoadSyntheticFixture("SyntheticExcelSource.dtsx"), namespacePrefix: null, storage: StorageMode.S3);
 
         var harness = TestFile(result, "TestDoubles/PackageHarness.cs");
-        Assert.Contains("public PackageHarness(bool useSampleDataForFileSources = false, bool useRealS3 = false)", harness);
+        Assert.Contains("public PackageHarness(bool useSampleDataForFileSources = false, bool useRealS3 = false, string transactionMode = \"WholePackage\")", harness);
         Assert.Contains("Files = useRealS3 ? RealS3Store() : new FakeFileStore();", harness);
         Assert.Contains("SSISX_TEST_S3_BUCKET", harness); // a real read refuses to run without a bucket
         Assert.Contains("S3 semantics", TestFile(result, "TestDoubles/FakeFileStore.cs"));

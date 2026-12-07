@@ -251,7 +251,7 @@ public class PackageGeneratorTests
         // gets a chance to prove it never touches uow.
         var harnessFile = Assert.Single(result.SiblingFiles, f => f.RelativePath == "SyntheticSecondConnectionSql.Tests/TestDoubles/PackageHarness.cs");
         Assert.Contains("[\"SecondaryConnections:CM_SqlSecondDb:Server\"] = \"(local)\\\\NonexistentInstance12345\",", harnessFile.Content);
-        Assert.Contains("services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(secondaryConnectionConfig).Build());", harnessFile.Content);
+        Assert.Contains("services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(configValues).Build());", harnessFile.Content);
 
         // The only two real gaps: the unavoidable, non-blocking Notification one, and a
         // LocalFileSourceData gap for the CSV source (Docs/Generated-Tests-Plan.md phase 3) --
@@ -459,7 +459,7 @@ public class PackageGeneratorTests
         // string comes from the Db() helper.
         Assert.Contains("var source = OLEDBSource(uow);", classFile.Content);
         Assert.Contains("internal IRowSource<SyntheticOleDbSourceTargetSqlRow> OLEDBSource(IUnitOfWork uow)", classFile.Content);
-        Assert.Contains("return new SqlRowSource<SyntheticOleDbSourceTargetSqlRow>(\"OLE DB Source\", new SqlSourceOptions { ConnectionString = SqlConnectionStringFactory.Build(Db()), CommandText = \"SELECT ID, Amount FROM dbo.SyntheticOleDbSourceInput\" }, SyntheticOleDbSourceTargetSqlRowReader.Read, uow);", classFile.Content);
+        Assert.Contains("return new SqlRowSource<SyntheticOleDbSourceTargetSqlRow>(\"OLE DB Source\", new SqlSourceOptions { ConnectionString = SqlConnectionStringFactory.Build(Db()), CommandText = \"SELECT ID, Amount FROM dbo.SyntheticOleDbSourceInput\" }, SyntheticOleDbSourceTargetSqlRowReader.Read, _wholePackage ? uow : null, ReadIsolation.ReadCommitted);", classFile.Content);
 
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 
@@ -1053,7 +1053,7 @@ public class PackageGeneratorTests
         Assert.Contains("await DFT_ExportDelimited(branchUow, ct);", classFile.Content);
         Assert.Contains("await DFT_ExportFixedWidth(branchUow, ct);", classFile.Content);
         Assert.Contains("await DFT_Log(branchUow, ct);", classFile.Content);
-        Assert.Contains("private async Task RunBranchAsync(Func<IUnitOfWork, Task> body, CancellationToken ct)", classFile.Content);
+        Assert.Contains("private async Task RunBranchAsync(Func<IUnitOfWork, Task> body, CancellationToken ct, bool wholePackage)", classFile.Content);
 
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
         CodeAssertions.AssertNoSyntaxErrors(dbContextFile.Content);

@@ -11,6 +11,7 @@ using Etl.Core.Notifications;
 using Etl.Core.Storage;
 using LoadEmployees.Model;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -72,7 +73,8 @@ internal sealed class PackageHarness : IDisposable
     /// every CSV/fixed-width source at the Tier-A synthetic sample (SampleData/) instead of
     /// the real TestData/ file. Every OTHER test (the isolated source-read Integration test
     /// included) leaves this false and gets the real TestData/ file, exactly as before.</param>
-    public PackageHarness(bool useSampleDataForFileSources = false)
+    /// <param name="transactionMode">P2.2: "WholePackage" (the default) or "PerTask". Written into the in-memory Package:TransactionMode setting the generated RunAsync reads; only RunAsyncTests' own PerTask test passes anything but the default.</param>
+    public PackageHarness(bool useSampleDataForFileSources = false, string transactionMode = "WholePackage")
     {
         var services = new ServiceCollection();
         services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
@@ -83,6 +85,11 @@ internal sealed class PackageHarness : IDisposable
         // would make every Lookup-bearing package's RunAsync failure-path test that slow.
         _databaseOptions = new DatabaseOptions { Server = "(fake)", Database = "Fake", ConnectTimeoutSeconds = 1 };
         services.AddSingleton<IOptions<DatabaseOptions>>(Options.Create(_databaseOptions));
+        var configValues = new Dictionary<string, string?>
+        {
+            ["Package:TransactionMode"] = transactionMode,
+        };
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(configValues).Build());
         Files = LocalFileStore.Instance;
         services.AddSingleton(Files);
         Directory.CreateDirectory(_sinkOutputDirectory);

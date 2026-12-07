@@ -248,6 +248,30 @@ public static class RunAsyncFailureTestEmitter
                 lines.Add("        Assert.Empty(harness.Notifier.Result!.FailureHandlersRun);");
             }
             lines.Add("    }");
+
+            // P2.2 (D2): a PerTask run must never open a transaction. The harness's own
+            // transactionMode argument is the ONLY thing that changes between this test and the
+            // happy path above.
+            lines.Add("");
+            lines.Add("    [Fact]");
+            lines.Add("    public async Task RunAsync_PerTaskMode_NeverBeginsATransaction()");
+            lines.Add("    {");
+            lines.Add("        using var harness = new PackageHarness(useSampleDataForFileSources: true, transactionMode: \"PerTask\");");
+            lines.Add("        var package = harness.Package();");
+            foreach (var (methodName, rowType) in fakeOverrideSources)
+                lines.Add($"        package.{methodName}FakeOverride = () => new FakeRowSource<{rowType}>(\"{methodName}\", [new {rowType}()]);");
+            lines.Add("");
+            lines.Add("        var exitCode = await package.RunAsync(CancellationToken.None);");
+            lines.Add("");
+            lines.Add("        Assert.Equal(ExitCode.Success, exitCode);");
+            lines.Add("        Assert.NotEmpty(harness.CreatedUnitsOfWork);");
+            lines.Add("        Assert.All(harness.CreatedUnitsOfWork, uow =>");
+            lines.Add("        {");
+            lines.Add("            Assert.False(uow.BeginCalled);");
+            lines.Add("            Assert.False(uow.CommitCalled);");
+            lines.Add("            Assert.False(uow.RollbackCalled);");
+            lines.Add("        });");
+            lines.Add("    }");
         }
 
         lines.Add("}");

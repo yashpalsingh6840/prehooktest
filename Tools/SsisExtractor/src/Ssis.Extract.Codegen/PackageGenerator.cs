@@ -1120,6 +1120,7 @@ public static partial class PackageGenerator
             {
                 IncludeNotifications = includeNotifications,
                 UseS3Storage = storage == StorageMode.S3,
+                TransactionMode = plan.TransactionMode.ToString(),
             }));
 
             // Reported either way, wording tied to what was actually generated -- with

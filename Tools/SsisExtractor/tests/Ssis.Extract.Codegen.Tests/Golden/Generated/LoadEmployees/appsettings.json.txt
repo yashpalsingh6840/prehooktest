@@ -12,6 +12,9 @@
     "UserId": "ssis_loader",
     "ApplicationName": "LoadEmployees"
   },
+  "Package": {
+    "TransactionMode": "PerTask"
+  },
   "Destinations": {
     "OLEDST_Employee": {
       "UseTableLock": false,

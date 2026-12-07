@@ -49,6 +49,10 @@ public sealed record ProjectRequest(
     /// <summary>True for <c>--storage s3</c>: appsettings.json gets a "Storage" section (bucket/region,
     /// to be filled in) and the Development override stops pointing file sources at a local TestData folder.</summary>
     public bool UseS3Storage { get; init; }
+
+    /// <summary>P2.2 (D2): "WholePackage" or "PerTask", written as appsettings.json's
+    /// Package:TransactionMode, read at runtime by the generated RunAsync.</summary>
+    public string TransactionMode { get; init; } = "PerTask";
 }
 
 /// <summary>
@@ -161,6 +165,9 @@ public static class ProjectEmitter
             ["FileSource"] = new JsonObject { ["Files"] = files },
             ["TargetDatabase"] = targetDatabase,
         };
+
+        // P2.2 (D2): see ProjectRequest.TransactionMode.
+        root["Package"] = new JsonObject { ["TransactionMode"] = request.TransactionMode };
 
         // Bucket is deliberately empty: nothing in a .dtsx names one, and Program.cs fails fast at
         // startup (AddS3FileStore) until a human fills it in. No credentials, ever.

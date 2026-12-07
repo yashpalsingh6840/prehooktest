@@ -105,7 +105,7 @@ public class ConditionalConstraintTests
             classFile.Content);
         Assert.Contains("_results.Add(new StepResult(\"SQL_GateTrue\", 0, 0, TimeSpan.Zero) { Skipped = true });", classFile.Content);
         Assert.Contains("await Task.WhenAll(", classFile.Content);
-        Assert.Contains("private async Task RunBranchAsync(Func<IUnitOfWork, Task> body, CancellationToken ct)", classFile.Content);
+        Assert.Contains("private async Task RunBranchAsync(Func<IUnitOfWork, Task> body, CancellationToken ct, bool wholePackage)", classFile.Content);
 
         // The unconditional steps (the Script Task and the flow) still run unguarded, sequentially,
         // in the ambient transaction ahead of the concurrent wave -- a guard applied to everything
