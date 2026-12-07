@@ -43,6 +43,7 @@ internal static class Program
             "generate" => GenerateCommand.Run(rest),
             "apply-fills" => ApplyFillsCommand.Run(rest),
             "apply-tests" => ApplyTestsCommand.Run(rest),
+            "coverage-gaps" => CoverageGapsCommand.Run(rest),
             // Merged into 'extract' (2026-09) -- all five always re-parsed the same --input
             // independently and never depended on one another, so they no longer exist as
             // separate top-level verbs. Redirect rather than a bare "unknown command", since
@@ -361,6 +362,17 @@ internal static class Program
             Every file and its outcome is written fresh to <out>/tests-applied.json every run
             (a separate manifest from fills-applied.json, on purpose). Exits 1 only when a
             package under fills[-library]/ was never generated into --out at all.
+
+              ssisx coverage-gaps --out <dir> [--package <name>] [--target 80]
+
+            coverage-gaps options: reads the newest TestResults/*/coverage.cobertura.xml of each
+            generated <out>/generate/<Package>.Tests (run 'dotnet test --collect:"XPlat Code Coverage"'
+            first). For every package whose OWN generated-code line coverage is below --target
+            (default 80), writes <out>/coverage-gaps/<Package>.md: the top 15 uncovered methods,
+            each with its SSIS component, file, existing tests touching its class, and its source
+            with '// <-- uncovered' markers, plus a "How to answer" section for "more tests" via
+            apply-tests. A package at or above target writes nothing. Packets are capped at
+            12,000 characters. Exit codes: 0 ran (packets written, or skipped); 2 usage error.
 
             Exit codes: 0 success. 1 a gate found a real problem (extract --check, or
             --diff-against) / an orphaned fill (apply-fills). 2 usage/extraction error --
