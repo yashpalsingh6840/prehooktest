@@ -124,11 +124,22 @@ Build the image from the `generate/` folder (the build context must contain `Etl
 docker build -f LoadReferenceData/Dockerfile -t loadreferencedata .
 ```
 
+The generated `Dockerfile.dockerignore` excludes `bin/`, `obj/` and `TestResults/` from the build context, so Windows build output is never sent to the image build.
+
 Override these appsettings keys for Linux (the values shown are the Windows defaults generated here):
 
-- `FileSource:Files:Department:SourceFolder` -> mount a volume and point it at `/data/Department`.
-- `FileSource:Files:Designation:SourceFolder` -> mount a volume and point it at `/data/Designation`.
+- `FileSource:Files:Department:SourceFolder` -> mount a volume and point it at `/data/Department` (env: `FileSource__Files__Department__SourceFolder=/data/Department`).
+- `FileSource:Files:Designation:SourceFolder` -> mount a volume and point it at `/data/Designation` (env: `FileSource__Files__Designation__SourceFolder=/data/Designation`).
 - `TargetDatabase:AuthMode` is `Windows`; Windows authentication does not work in a Linux container, so switch to `SqlServer` and supply the password via `TargetDatabase__Password`.
+- `Notification:Enabled` -- set `Notification__Enabled=false` for local runs, so a test run does not send email.
+
+Local test run in the container (one `-e` per key above; replace the host path and password):
+
+```
+docker run --rm -e FileSource__Files__Department__SourceFolder=/data/Department -e FileSource__Files__Designation__SourceFolder=/data/Designation -e Notification__Enabled=false -e TargetDatabase__Password=<password> -v <absolute-host-path>:/data loadreferencedata
+```
+
+Run this from PowerShell on Windows. In git-bash, put `MSYS_NO_PATHCONV=1` in front of `docker`, because git-bash rewrites `/data` in `-v` (for example to `C:/Program Files/Git/data`).
 
 SIGTERM: the running step is cancelled and the whole-package transaction rolls back; the pod has a 300 s grace period (`terminationGracePeriodSeconds` in `deploy/cronjob.yaml`) to do so.
 

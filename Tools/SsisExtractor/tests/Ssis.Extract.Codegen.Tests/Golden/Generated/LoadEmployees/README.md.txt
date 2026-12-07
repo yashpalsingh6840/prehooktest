@@ -106,9 +106,21 @@ Build the image from the `generate/` folder (the build context must contain `Etl
 docker build -f LoadEmployees/Dockerfile -t loademployees .
 ```
 
+The generated `Dockerfile.dockerignore` excludes `bin/`, `obj/` and `TestResults/` from the build context, so Windows build output is never sent to the image build.
+
 Override these appsettings keys for Linux (the values shown are the Windows defaults generated here):
 
-- `FileSource:Files:Employee:SourceFolder` -> mount a volume and point it at `/data/Employee`.
+- `FileSource:Files:Employee:SourceFolder` -> mount a volume and point it at `/data/Employee` (env: `FileSource__Files__Employee__SourceFolder=/data/Employee`).
+- `TargetDatabase:UserId` is `ssis_loader` in appsettings (a development login). Set `TargetDatabase__UserId` to the login the cluster uses, and `TargetDatabase__AuthMode` as well if it differs.
+- `Notification:Enabled` -- set `Notification__Enabled=false` for local runs, so a test run does not send email.
+
+Local test run in the container (one `-e` per key above; replace the host path and password):
+
+```
+docker run --rm -e FileSource__Files__Employee__SourceFolder=/data/Employee -e Notification__Enabled=false -e TargetDatabase__Password=<password> -v <absolute-host-path>:/data loademployees
+```
+
+Run this from PowerShell on Windows. In git-bash, put `MSYS_NO_PATHCONV=1` in front of `docker`, because git-bash rewrites `/data` in `-v` (for example to `C:/Program Files/Git/data`).
 
 SIGTERM: the running step is cancelled and the whole-package transaction rolls back; the pod has a 300 s grace period (`terminationGracePeriodSeconds` in `deploy/cronjob.yaml`) to do so.
 

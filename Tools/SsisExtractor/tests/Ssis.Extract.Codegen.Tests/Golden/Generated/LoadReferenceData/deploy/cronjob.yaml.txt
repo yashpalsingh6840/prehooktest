@@ -22,5 +22,6 @@ spec:
                   valueFrom: { secretKeyRef: { name: loadreferencedata-db, key: password } }
                 # set FileSource__Files__Department__SourceFolder=/data/Department
                 # set FileSource__Files__Designation__SourceFolder=/data/Designation
+                # Notification__Enabled=false is for local runs only; this Job sends email when recipients are configured
               volumeMounts: [ { name: data, mountPath: /data } ]
           volumes: [ { name: data, persistentVolumeClaim: { claimName: loadreferencedata-data } } ]

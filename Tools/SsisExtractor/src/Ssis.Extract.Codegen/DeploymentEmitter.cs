@@ -12,7 +12,8 @@ public sealed record DeploymentFacts(
     IReadOnlyList<string> FileSourceKeys,
     IReadOnlyList<string> SecondaryConnectionNames,
     string TargetAuthMode,
-    bool UsesGetDate)
+    bool UsesGetDate,
+    string? TargetUserId = null)
 {
     /// <summary>Reads the facts from an appsettings.json body. Deterministic: every key list is
     /// sorted ordinally.</summary>
@@ -25,7 +26,9 @@ public sealed record DeploymentFacts(
             ?? [];
         var authMode = root["TargetDatabase"]?["AuthMode"]?.GetValue<string>() ?? "Windows";
         var usesGetDate = root["Package"]?.AsObject().ContainsKey("TimeZoneId") == true;
-        return new DeploymentFacts(packageName, framework, fileKeys, secondary, authMode, usesGetDate);
+        var userId = root["TargetDatabase"]?["UserId"]?.GetValue<string>();
+        return new DeploymentFacts(packageName, framework, fileKeys, secondary, authMode, usesGetDate,
+            string.IsNullOrWhiteSpace(userId) ? null : userId);
     }
 }
 
@@ -65,15 +68,29 @@ public static class DeploymentEmitter
             $"docker build -f {facts.PackageName}/Dockerfile -t {name} .",
             "```",
             "",
+            "The generated `Dockerfile.dockerignore` excludes `bin/`, `obj/` and `TestResults/` from the build context, so Windows build output is never sent to the image build.",
+            "",
             "Override these appsettings keys for Linux (the values shown are the Windows defaults generated here):",
             "",
         };
         foreach (var key in facts.FileSourceKeys)
-            lines.Add($"- `FileSource:Files:{key}:SourceFolder` -> mount a volume and point it at `/data/{key}`.");
+            lines.Add($"- `FileSource:Files:{key}:SourceFolder` -> mount a volume and point it at `/data/{key}` (env: `FileSource__Files__{key}__SourceFolder=/data/{key}`).");
         if (facts.UsesGetDate)
             lines.Add("- `Package:TimeZoneId` -- set it (e.g. `America/Toronto`): this package calls GETDATE(), which is server-local time.");
         if (facts.TargetAuthMode == "Windows")
             lines.Add("- `TargetDatabase:AuthMode` is `Windows`; Windows authentication does not work in a Linux container, so switch to `SqlServer` and supply the password via `TargetDatabase__Password`.");
+        if (facts.TargetUserId is not null)
+            lines.Add($"- `TargetDatabase:UserId` is `{facts.TargetUserId}` in appsettings (a development login). Set `TargetDatabase__UserId` to the login the cluster uses, and `TargetDatabase__AuthMode` as well if it differs.");
+        lines.Add("- `Notification:Enabled` -- set `Notification__Enabled=false` for local runs, so a test run does not send email.");
+        lines.Add("");
+        lines.Add("Local test run in the container (one `-e` per key above; replace the host path and password):");
+        lines.Add("");
+        lines.Add("```");
+        var runEnv = facts.FileSourceKeys.Select(k => $"-e FileSource__Files__{k}__SourceFolder=/data/{k} ");
+        lines.Add($"docker run --rm {string.Concat(runEnv)}-e Notification__Enabled=false -e TargetDatabase__Password=<password> -v <absolute-host-path>:/data {name}");
+        lines.Add("```");
+        lines.Add("");
+        lines.Add("Run this from PowerShell on Windows. In git-bash, put `MSYS_NO_PATHCONV=1` in front of `docker`, because git-bash rewrites `/data` in `-v` (for example to `C:/Program Files/Git/data`).");
         lines.Add("");
         lines.Add("SIGTERM: the running step is cancelled and the whole-package transaction rolls back; the pod has a 300 s grace period (`terminationGracePeriodSeconds` in `deploy/cronjob.yaml`) to do so.");
         lines.Add("");
@@ -134,6 +151,9 @@ public static class DeploymentEmitter
         }
         foreach (var key in facts.FileSourceKeys)
             yield return $"                # set FileSource__Files__{key}__SourceFolder=/data/{key}";
+        if (facts.TargetUserId is not null)
+            yield return $"                # set TargetDatabase__UserId to the cluster login (appsettings has the development login '{facts.TargetUserId}')";
+        yield return "                # Notification__Enabled=false is for local runs only; this Job sends email when recipients are configured";
         yield return "              volumeMounts: [ { name: data, mountPath: /data } ]";
         yield return $"          volumes: [ {{ name: data, persistentVolumeClaim: {{ claimName: {name}-data }} }} ]";
     }

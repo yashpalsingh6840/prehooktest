@@ -21,5 +21,7 @@ spec:
                 - name: TargetDatabase__Password
                   valueFrom: { secretKeyRef: { name: loademployees-db, key: password } }
                 # set FileSource__Files__Employee__SourceFolder=/data/Employee
+                # set TargetDatabase__UserId to the cluster login (appsettings has the development login 'ssis_loader')
+                # Notification__Enabled=false is for local runs only; this Job sends email when recipients are configured
               volumeMounts: [ { name: data, mountPath: /data } ]
           volumes: [ { name: data, persistentVolumeClaim: { claimName: loademployees-data } } ]

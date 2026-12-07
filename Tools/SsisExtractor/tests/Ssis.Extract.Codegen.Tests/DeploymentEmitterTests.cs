@@ -10,7 +10,7 @@ public class DeploymentEmitterTests
     private const string AppSettings = """
         {
           "FileSource": { "Files": { "Employees": { "SourceFolder": "C:/in", "SourceFileName": "e.csv" }, "Depts": { "SourceFolder": "C:/in", "SourceFileName": "d.csv" } } },
-          "TargetDatabase": { "AuthMode": "SqlServer" },
+          "TargetDatabase": { "AuthMode": "SqlServer", "UserId": "ssis_loader" },
           "SecondaryConnections": { "CM_Second": { "AuthMode": "SqlServer" }, "CM_Audit": { "AuthMode": "SqlServer" } },
           "Package": { "TimeZoneId": "" }
         }
@@ -62,6 +62,29 @@ public class DeploymentEmitterTests
 
         Assert.Contains("# set FileSource__Files__Depts__SourceFolder=/data/Depts", cron);
         Assert.Contains("# set FileSource__Files__Employees__SourceFolder=/data/Employees", cron);
+    }
+
+    [Fact]
+    public void CronJob_CommentsTheNotificationAndUserIdOverrides()
+    {
+        var cron = DeploymentEmitter.Emit(Facts()).Single(f => f.RelativePath == "deploy/cronjob.yaml").Content;
+
+        Assert.Contains("# Notification__Enabled=false is for local runs only", cron);
+        Assert.Contains("# set TargetDatabase__UserId to the cluster login (appsettings has the development login 'ssis_loader')", cron);
+    }
+
+    [Fact]
+    public void ReadmeSection_NamesTheDockerignoreAndTheLinuxEnvOverrides()
+    {
+        var text = string.Join('\n', DeploymentEmitter.RenderReadmeSection(Facts()));
+
+        Assert.Contains("Dockerfile.dockerignore", text);
+        Assert.Contains("`bin/`, `obj/` and `TestResults/`", text);
+        Assert.Contains("FileSource__Files__Employees__SourceFolder=/data/Employees", text);
+        Assert.Contains("TargetDatabase__UserId", text);
+        Assert.Contains("Notification__Enabled=false", text);
+        Assert.Contains("MSYS_NO_PATHCONV=1", text);
+        Assert.Contains("docker run --rm", text);
     }
 
     [Fact]
