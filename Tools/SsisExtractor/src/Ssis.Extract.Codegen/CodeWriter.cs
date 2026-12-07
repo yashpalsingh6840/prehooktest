@@ -45,6 +45,40 @@ public sealed class CodeWriter
         Line(closingText);
     }
 
+    /// <summary>The longest line <see cref="CallWithArgs"/> writes on one line before it breaks
+    /// the arguments out one per line. Measured including the current indent.</summary>
+    public const int MaxCallLineLength = 120;
+
+    /// <summary>Writes <c>prefix(arg1, arg2, ...)suffix</c>. When that fits within
+    /// <see cref="MaxCallLineLength"/> (measured with the current indent) and no argument spans
+    /// several lines, it is one line. Otherwise the opening <c>prefix(</c> goes on its own line,
+    /// each argument goes on its own indented line (a multi-line argument keeps its own relative
+    /// indentation), and <c>)suffix</c> closes the call. The output is a pure function of its inputs.</summary>
+    public void CallWithArgs(string prefix, IReadOnlyList<string> args, string suffix)
+    {
+        var singleLine = prefix + "(" + string.Join(", ", args) + ")" + suffix;
+        var fits = new string(' ', _indent * 4).Length + singleLine.Length <= MaxCallLineLength;
+        if (fits && args.All(a => !a.Contains('\n')))
+        {
+            Line(singleLine);
+            return;
+        }
+
+        Line(prefix + "(");
+        _indent++;
+        for (var i = 0; i < args.Count; i++)
+        {
+            var comma = i < args.Count - 1 ? "," : "";
+            var argLines = args[i].Split('\n');
+            for (var j = 0; j < argLines.Length; j++)
+            {
+                var isLastArgLine = j == argLines.Length - 1;
+                Line(argLines[j] + (isLastArgLine ? comma : ""));
+            }
+        }
+        _indent--;
+        Line(")" + suffix);
+    }
     public IReadOnlyList<string> Lines => _lines;
 
     public string Render() => Rendering.JoinLines(_lines);

@@ -572,6 +572,11 @@ public abstract record PackageStep
     /// still the plain topological order every step was already emitted in.</summary>
     public int FlowGroup { get; init; }
 
+    /// <summary>The P3.6 trace tag and XML summary for this step's own method -- the SSIS name, the
+    /// component kind and a one-line description built from <see cref="ComponentInsight"/>. Set once, in
+    /// <c>WalkContainer</c>'s <c>Gated</c> helper, the one place every step passes through.</summary>
+    public StepTrace? Trace { get; init; }
+
     /// <summary>The ordered names of every <c>STOCK:SEQUENCE</c> container this step is nested
     /// inside, root-first, empty for a package-root step. Added for the emitter rewrite (see
     /// <c>Docs/Emitter-Rewrite-Plan.md</c>) so generated code can preserve the SSIS package's own
@@ -1867,7 +1872,7 @@ public static class PackagePlanner
         // steps.Add(...) call site goes through this helper.
         PackageStep Gated(string refId, PackageStep step)
         {
-            step = step with { FlowGroup = FlowGroupFor(refId), ContainerPath = containerPath, Wave = WaveFor(refId) };
+            step = step with { FlowGroup = FlowGroupFor(refId), ContainerPath = containerPath, Wave = WaveFor(refId), Trace = byRefId.TryGetValue(refId, out var tracedExecutable) ? StepTraceBuilder.Build(tracedExecutable, step) : null };
             if (!guards.TryGetValue(refId, out var guard)) return step;
             guardsApplied.Add(refId);
             return step with { Guard = guard };

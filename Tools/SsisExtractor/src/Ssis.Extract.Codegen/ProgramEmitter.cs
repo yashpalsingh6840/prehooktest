@@ -326,6 +326,10 @@ public abstract record ProgramStep
     /// group of more than one, emits a genuine <c>Task.WhenAll</c> instead of sequential
     /// <c>await</c>s.</summary>
     public int Wave { get; init; }
+
+    /// <summary>Carried from <c>PackageStep.Trace</c> -- the trace tag and XML summary for this step's own
+    /// generated method (P3.6). <see cref="PackageClassEmitter"/> writes them above the method.</summary>
+    public StepTrace? Trace { get; init; }
 }
 
 /// <summary>The raw SSIS constraint expression (emitted so the generated code can log what it

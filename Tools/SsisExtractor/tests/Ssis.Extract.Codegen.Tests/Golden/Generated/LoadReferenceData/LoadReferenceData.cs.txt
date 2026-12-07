@@ -44,8 +44,7 @@ internal sealed partial class LoadReferenceDataPackage(IServiceProvider services
         var uow = sp.GetRequiredService<IUnitOfWork>();
         var logger = Log<LoadReferenceDataPackage>();
 
-        var startedAtUtc = sp.GetRequiredService<TimeProvider>().GetUtcNow().UtcDateTime;
-        startedAtUtc = new DateTime(startedAtUtc.Ticks - (startedAtUtc.Ticks % TimeSpan.TicksPerMillisecond), DateTimeKind.Utc);
+        var startedAtUtc = LoadClock.UtcNowToMillisecond(sp.GetRequiredService<TimeProvider>());
         var tzId = Config()["Package:TimeZoneId"];
         var tz = string.IsNullOrWhiteSpace(tzId) ? TimeZoneInfo.Local : TimeZoneInfo.FindSystemTimeZoneById(tzId);
         var startedAtLocal = TimeZoneInfo.ConvertTimeFromUtc(startedAtUtc, tz);
@@ -89,29 +88,46 @@ internal sealed partial class LoadReferenceDataPackage(IServiceProvider services
         return ExitCode.Success;
     }
 
+    /// <summary>SSIS ExecuteSQLTask `SQL_TruncateTargets`. Makes the package re-runnable.</summary>
     internal async Task SQL_TruncateTargets(IUnitOfWork uow, CancellationToken ct)
     {
         var step = new ExecuteSqlStep("SQL_TruncateTargets", SQL_TruncateTargetsStatement.BuildStatement(), Log<ExecuteSqlStep>());
         _results.Add(await step.RunAsync(uow, _load, ct));
     }
 
+    /// <summary>DER_DepartmentKey: DepartmentKey &lt;- (DT_WSTR,25)(UPPER(DepartmentCode) + "-" + (DT_WST...; LoadedAtUtc &lt;- GETUTCDATE(). FF_SRC_Department: Reads flat file via `CM_DepartmentCsv`. OLEDST_Department: Writes `[dbo].[Department]` via `CM_TargetDb` (fast load).</summary>
     internal async Task DFT_LoadDepartment(IUnitOfWork uow, CancellationToken ct)
     {
         var source = FF_SRC_Department();
         var transform = new DepartmentTransform();
         var sink = OLEDST_Department();
 
-        var step = new DataFlowStep<DepartmentCsvRow, Department>("DFT_LoadDepartment", source, transform, sink, Log<DataFlowStep<DepartmentCsvRow, Department>>(), failOnEmptySource: Pipeline().FailOnEmptySource);
+        var step = new DataFlowStep<DepartmentCsvRow, Department>(
+            "DFT_LoadDepartment",
+            source,
+            transform,
+            sink,
+            Log<DataFlowStep<DepartmentCsvRow, Department>>(),
+            failOnEmptySource: Pipeline().FailOnEmptySource
+        );
         _results.Add(await step.RunAsync(uow, _load, ct));
     }
 
+    /// <summary>DER_DesignationKey: DesignationKey &lt;- (DT_WSTR,25)(UPPER(DesignationCode) + "-" + (DT_WS...; LoadedAtUtc &lt;- GETUTCDATE(). FF_SRC_Designation: Reads flat file via `CM_DesignationCsv`. OLEDST_Designation: Writes `[dbo].[Designation]` via `CM_TargetDb` (fast load).</summary>
     internal async Task DFT_LoadDesignation(IUnitOfWork uow, CancellationToken ct)
     {
         var source = FF_SRC_Designation();
         var transform = new DesignationTransform();
         var sink = OLEDST_Designation();
 
-        var step = new DataFlowStep<DesignationCsvRow, Designation>("DFT_LoadDesignation", source, transform, sink, Log<DataFlowStep<DesignationCsvRow, Designation>>(), failOnEmptySource: Pipeline().FailOnEmptySource);
+        var step = new DataFlowStep<DesignationCsvRow, Designation>(
+            "DFT_LoadDesignation",
+            source,
+            transform,
+            sink,
+            Log<DataFlowStep<DesignationCsvRow, Designation>>(),
+            failOnEmptySource: Pipeline().FailOnEmptySource
+        );
         _results.Add(await step.RunAsync(uow, _load, ct));
     }
 

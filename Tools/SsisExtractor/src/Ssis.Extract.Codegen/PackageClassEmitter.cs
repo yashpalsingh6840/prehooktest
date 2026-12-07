@@ -112,6 +112,29 @@ public static class PackageClassEmitter
     };
 
 
+    /// <summary>Escapes the three characters that are significant in XML element text, for a
+    /// <c>/// &lt;summary&gt;</c> line generated into a C# file.</summary>
+    private static string XmlEscape(string text) => text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
+
+    /// <summary>The SSIS component kind for a source, only where the spec type alone identifies it.
+    /// <see cref="SqlFlowSource"/> serves both OLE DB and ADO NET sources, and <see cref="UnionFlowSource"/>
+    /// both Union All and Merge, so neither gets a kind rather than a guessed one.</summary>
+    private static string? SourceComponentKind(FlowSourceSpec source) => source switch
+    {
+        CsvFlowSource or FixedWidthFlowSource => "FlatFileSource",
+        ExcelFlowSource => "ExcelSource",
+        MergeJoinFlowSource => "MergeJoin",
+        AggregateFlowSource => "Aggregate",
+        _ => null,
+    };
+
+    /// <summary>The SSIS component kind for a sink, only where the spec type alone identifies it (an
+    /// OLE DB and an ADO NET destination share <see cref="SqlFlowSink"/>, so that one gets no kind).</summary>
+    private static string? SinkComponentKind(FlowSinkSpec sink) => sink switch
+    {
+        FlatFileFlowSink => "FlatFileDestination",
+        _ => null,
+    };
     public static EmitResult Emit(ProgramRequest request, out IReadOnlyList<ComponentMethodEntry> methodInventory) =>
         Emit(request, out methodInventory, out _, out _, out _);
 
@@ -617,6 +640,14 @@ public static class PackageClassEmitter
         // interface every other source method keeps (var takes a method's DECLARED return type,
         // never its runtime type). Every other caller leaves both null/false, so this is a no-op
         // for every existing fixture/real package.
+        // P3.6: the XML summary and the domain-mode trace tag go directly above the member they
+        // describe. The summary is written in both naming modes; the tag only in domain mode.
+        void EmitTrace(CodeWriter target, string? summary, string? ssisName, string? kind)
+        {
+            if (summary is not null) target.Line($"/// <summary>{XmlEscape(summary)}</summary>");
+            if (request.Naming is not null && ssisName is not null)
+                target.Line(kind is null ? $"[SsisComponent({Str(ssisName)})]" : $"[SsisComponent({Str(ssisName)}, {Str(kind)})]");
+        }
         string EmitSourceMethod(string rowTypeName, FlowSourceSpec source, string? concreteReturnTypeName = null, bool divertErrorsToErrorRows = false)
         {
             // A component's own SSIS object name is free text ("OLE DB Source" -- the exact
@@ -651,6 +682,7 @@ public static class PackageClassEmitter
                 componentMethods.Line($"internal Func<IRowSource<{rowTypeName}>>? {name}FakeOverride {{ get; set; }}");
                 componentMethods.Blank();
             }
+            EmitTrace(componentMethods, null, source.ComponentName, SourceComponentKind(source));
             componentMethods.OpenBlock(signature);
             if (fakeOverrideNamespace is not null)
             {
@@ -718,6 +750,7 @@ public static class PackageClassEmitter
             {
                 var primaryName = Reserve(request.Naming is null ? PackageGenerator.SanitizeIdentifier(redirect.PrimaryComponentName) : DomainDestinationName(redirect.PrimaryComponentName, entityName));
                 var primarySignature = MethodSignatures.ForSink(primaryName, entityName);
+                EmitTrace(componentMethods, null, redirect.PrimaryComponentName, null);
                 componentMethods.OpenBlock(primarySignature);
                 componentMethods.Line($"return new RedirectingSqlSink<{entityName}, {redirect.ErrorEntityName}>(");
                 componentMethods.Indent();
@@ -729,6 +762,7 @@ public static class PackageClassEmitter
                 inventory.Add(new ComponentMethodEntry("Sink", redirect.PrimaryComponentName, primaryName, primarySignature, EntityName: entityName));
 
                 var errorSignature = MethodSignatures.ForSink(errorName, redirect.ErrorEntityName);
+                EmitTrace(componentMethods, null, redirect.ErrorComponentName, null);
                 componentMethods.OpenBlock(errorSignature);
                 componentMethods.Line($"return new SqlBulkSink<{redirect.ErrorEntityName}>({BulkOptionsExpr(redirect.ErrorComponentName)}, Log<SqlBulkSink<{redirect.ErrorEntityName}>>());");
                 componentMethods.CloseBlock();
@@ -742,6 +776,7 @@ public static class PackageClassEmitter
             if (isSqlSink && sqlSinkMethodByComponent.TryGetValue(sink.ComponentName, out var existingName)) return existingName;
             var name = Reserve(request.Naming is null ? PackageGenerator.SanitizeIdentifier(sink.ComponentName) : DomainDestinationName(sink.ComponentName, entityName));
             var signature = MethodSignatures.ForSink(name, entityName);
+            EmitTrace(componentMethods, null, sink.ComponentName, SinkComponentKind(sink));
             componentMethods.OpenBlock(signature);
             EmitSinkConstruction(componentMethods, entityName, sink, "return ");
             componentMethods.CloseBlock();
@@ -768,6 +803,7 @@ public static class PackageClassEmitter
             // (Str(flow.StepName) etc., below) -- only the IDENTIFIER position needs this.
             var methodName = Reserve(DomainTaskName(StepDisplayName(step)) ?? PackageGenerator.SanitizeIdentifier(StepDisplayName(step)));
             var signature = MethodSignatures.ForStepOrContainer(methodName);
+            EmitTrace(methods, step.Trace?.Summary, step.Trace?.SsisName, step.Trace?.ComponentKind);
             methods.OpenBlock(signature);
 
             switch (step)
@@ -806,7 +842,7 @@ public static class PackageClassEmitter
                     var sinkMethodName = EmitSinkMethod(flow.EntityName, flow.Sink);
                     methods.Line($"var sink = {sinkMethodName}();");
                     methods.Blank();
-                    methods.Line($"var step = new DataFlowStep<{flow.RowTypeName}, {flow.EntityName}>({Str(flow.StepName)}, source, transform, sink, Log<DataFlowStep<{flow.RowTypeName}, {flow.EntityName}>>(), failOnEmptySource: Pipeline().FailOnEmptySource);");
+                    methods.CallWithArgs($"var step = new DataFlowStep<{flow.RowTypeName}, {flow.EntityName}>", [Str(flow.StepName), "source", "transform", "sink", $"Log<DataFlowStep<{flow.RowTypeName}, {flow.EntityName}>>()", "failOnEmptySource: Pipeline().FailOnEmptySource"], ";");
                     methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
 
                     if (flow.ErrorOutputRoute is { } errorRoute)
@@ -913,13 +949,9 @@ public static class PackageClassEmitter
                 {
                     var splitSourceMethodName = EmitSourceMethod(splitStep.RowTypeName, splitStep.Source);
                     methods.Line($"var source = {splitSourceMethodName}({SourceCallArgs(splitStep.Source)});");
-                    methods.Line($"var step = new ConditionalSplitStep<{splitStep.RowTypeName}>(");
-                    methods.Indent();
-                    methods.Line($"{Str(splitStep.StepName)},");
-                    methods.Line("source,");
-                    methods.Line($"new {splitStep.RouterClassName}(),");
-                    methods.Line("[");
-                    methods.Indent();
+                    var splitBranches = new CodeWriter();
+                    splitBranches.Line("[");
+                    splitBranches.Indent();
                     for (var i = 0; i < splitStep.Branches.Count; i++)
                     {
                         var branch = splitStep.Branches[i];
@@ -929,32 +961,28 @@ public static class PackageClassEmitter
                         // over the same generic transform registration if this were DI-resolved;
                         // a generated transform class never has constructor dependencies, so
                         // `new` is always safe and simpler.
-                        methods.Line($"new ConditionalSplitBranch<{splitStep.RowTypeName}, {branch.EntityName}>(");
-                        methods.Indent();
-                        methods.Line($"{Str(branch.OutputName)},");
-                        methods.Line($"new {branch.TransformClassName}(),");
-                        methods.Line($"{SqlSinkExpr(branch.EntityName, branch.DestinationComponentName)}){comma}");
-                        methods.Dedent();
+                        splitBranches.Line($"new ConditionalSplitBranch<{splitStep.RowTypeName}, {branch.EntityName}>(");
+                        splitBranches.Indent();
+                        splitBranches.Line($"{Str(branch.OutputName)},");
+                        splitBranches.Line($"new {branch.TransformClassName}(),");
+                        splitBranches.Line($"{SqlSinkExpr(branch.EntityName, branch.DestinationComponentName)}){comma}");
+                        splitBranches.Dedent();
                     }
-                    methods.Dedent();
-                    methods.Line("],");
-                    methods.Line($"Log<ConditionalSplitStep<{splitStep.RowTypeName}>>(),");
-                    methods.Line("flushThreshold: Pipeline().BranchFlushRows,");
-                    methods.Line("failOnEmptySource: Pipeline().FailOnEmptySource);");
-                    methods.Dedent();
-                    methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
+                    splitBranches.Dedent();
+                    splitBranches.Line("]");
+                    methods.CallWithArgs($"var step = new ConditionalSplitStep<{splitStep.RowTypeName}>",
+                        [Str(splitStep.StepName), "source", $"new {splitStep.RouterClassName}()", string.Join("\n", splitBranches.Lines),
+                         $"Log<ConditionalSplitStep<{splitStep.RowTypeName}>>()", "flushThreshold: Pipeline().BranchFlushRows", "failOnEmptySource: Pipeline().FailOnEmptySource"], ";");
+                    methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");                    methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
                     break;
                 }
                 case ProgramMulticastStep multicastStep:
                 {
                     var multicastSourceMethodName = EmitSourceMethod(multicastStep.RowTypeName, multicastStep.Source);
                     methods.Line($"var source = {multicastSourceMethodName}({SourceCallArgs(multicastStep.Source)});");
-                    methods.Line($"var step = new MulticastStep<{multicastStep.RowTypeName}>(");
-                    methods.Indent();
-                    methods.Line($"{Str(multicastStep.StepName)},");
-                    methods.Line("source,");
-                    methods.Line("[");
-                    methods.Indent();
+                    var multicastBranches = new CodeWriter();
+                    multicastBranches.Line("[");
+                    multicastBranches.Indent();
                     for (var i = 0; i < multicastStep.Branches.Count; i++)
                     {
                         var branch = multicastStep.Branches[i];
@@ -962,20 +990,19 @@ public static class PackageClassEmitter
                         var sinkExpr = branch.Sink is FlatFileFlowSink ffs
                             ? BuildFlatFileSinkExpr(branch.EntityName, ffs)
                             : SqlSinkExpr(branch.EntityName, branch.Sink.ComponentName);
-                        methods.Line($"new ConditionalSplitBranch<{multicastStep.RowTypeName}, {branch.EntityName}>(");
-                        methods.Indent();
-                        methods.Line($"{Str(branch.OutputName)},");
-                        methods.Line($"new {branch.TransformClassName}(),");
-                        methods.Line($"{sinkExpr}){comma}");
-                        methods.Dedent();
+                        multicastBranches.Line($"new ConditionalSplitBranch<{multicastStep.RowTypeName}, {branch.EntityName}>(");
+                        multicastBranches.Indent();
+                        multicastBranches.Line($"{Str(branch.OutputName)},");
+                        multicastBranches.Line($"new {branch.TransformClassName}(),");
+                        multicastBranches.Line($"{sinkExpr}){comma}");
+                        multicastBranches.Dedent();
                     }
-                    methods.Dedent();
-                    methods.Line("],");
-                    methods.Line($"Log<MulticastStep<{multicastStep.RowTypeName}>>(),");
-                    methods.Line("flushThreshold: Pipeline().BranchFlushRows,");
-                    methods.Line("failOnEmptySource: Pipeline().FailOnEmptySource);");
-                    methods.Dedent();
-                    methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
+                    multicastBranches.Dedent();
+                    multicastBranches.Line("]");
+                    methods.CallWithArgs($"var step = new MulticastStep<{multicastStep.RowTypeName}>",
+                        [Str(multicastStep.StepName), "source", string.Join("\n", multicastBranches.Lines),
+                         $"Log<MulticastStep<{multicastStep.RowTypeName}>>()", "flushThreshold: Pipeline().BranchFlushRows", "failOnEmptySource: Pipeline().FailOnEmptySource"], ";");
+                    methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");                    methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
                     break;
                 }
                 case ProgramScdStep scdStep:
@@ -1009,52 +1036,49 @@ public static class PackageClassEmitter
                         ? $"({string.Join(", ", scdStep.BusinessKeyColumns.Select(c => $"row.{PackageGenerator.SanitizeIdentifier(c)}"))})"
                         : $"row.{PackageGenerator.SanitizeIdentifier(scdStep.BusinessKeyColumns[0])}";
                     var scdStepType = $"SlowlyChangingDimensionStep<{scdStep.RowTypeName}, {scdKeyClrType}>";
-                    methods.Line($"var step = new {scdStepType}(");
-                    methods.Indent();
-                    methods.Line($"{Str(scdStep.StepName)},");
-                    methods.Line("source,");
-                    methods.Line($"loadCt => {scdStep.CacheClassName}.LoadAsync(SqlConnectionStringFactory.Build(Db()), loadCt),");
-                    // U7: the key and attribute selectors are units when the flow built them (see
-                    // CommandScdUnitEmitter); a null unit name keeps the inline selectors unchanged.
-                    methods.Line(scdStep.ScdUnitClassName is null
-                        ? $"row => {scdKeySelector},"
-                        : $"row => {scdStep.ScdUnitClassName}.Key(row),");
-                    methods.Line(scdStep.ScdUnitClassName is not null && scdStep.ScdAttributesInUnit
-                        ? $"row => {scdStep.ScdUnitClassName}.Attributes(row),"
-                        : $"row => new object?[] {{ {string.Join(", ", scdStep.AttributeExpressions)} }},");
-                    methods.Line("new ScdClassifier(");
-                    methods.Indent();
-                    methods.Line($"[{string.Join(", ", scdStep.AttributeRoles.Select(r => $"ScdColumnRole.{r}"))}],");
-                    methods.Line($"failOnFixedAttributeChange: {(scdStep.FailOnFixedAttributeChange ? "true" : "false")},");
-                    methods.Line($"updateChangingAttributeHistory: {(scdStep.UpdateChangingAttributeHistory ? "true" : "false")}),");
-                    methods.Dedent();
-                    methods.Line($"new ScdBranches<{scdStep.RowTypeName}>");
-                    methods.Line("{");
-                    methods.Indent();
+                    var scdClassifier = new CodeWriter();
+                    scdClassifier.Line("new ScdClassifier(");
+                    scdClassifier.Indent();
+                    scdClassifier.Line($"[{string.Join(", ", scdStep.AttributeRoles.Select(r => $"ScdColumnRole.{r}"))}],");
+                    scdClassifier.Line($"failOnFixedAttributeChange: {(scdStep.FailOnFixedAttributeChange ? "true" : "false")},");
+                    scdClassifier.Line($"updateChangingAttributeHistory: {(scdStep.UpdateChangingAttributeHistory ? "true" : "false")})");
+                    scdClassifier.Dedent();
+                    var scdBranches = new CodeWriter();
+                    scdBranches.Line($"new ScdBranches<{scdStep.RowTypeName}>");
+                    scdBranches.Line("{");
+                    scdBranches.Indent();
                     for (var i = 0; i < scdStep.Branches.Count; i++)
                     {
                         var branch = scdStep.Branches[i];
                         var comma = i < scdStep.Branches.Count - 1 ? "," : "";
-                        methods.Line($"{branch.Slot} = new ScdBranch<{scdStep.RowTypeName}>(");
-                        methods.Indent();
-                        methods.Line($"{Str(branch.OutputName)},");
+                        scdBranches.Line($"{branch.Slot} = new ScdBranch<{scdStep.RowTypeName}>(");
+                        scdBranches.Indent();
+                        scdBranches.Line($"{Str(branch.OutputName)},");
                         var sinkExpr = branch.Sink is null || branch.EntityName is null || branch.TransformClassName is null
                             ? "null"
                             : $"new ConditionalSplitBranch<{scdStep.RowTypeName}, {branch.EntityName}>({Str(branch.OutputName)}, new {branch.TransformClassName}(), {sinkMethodNames[branch.Sink.ComponentName]}())";
-                        methods.Line($"{sinkExpr},");
-                        methods.Line(branch.SqlTemplate is null ? "null," : $"{Str(branch.SqlTemplate)},");
-                        methods.Line(branch.SqlTemplate is null
+                        scdBranches.Line($"{sinkExpr},");
+                        scdBranches.Line(branch.SqlTemplate is null ? "null," : $"{Str(branch.SqlTemplate)},");
+                        scdBranches.Line(branch.SqlTemplate is null
                             ? $"null){comma}"
                             : $"row => new object?[] {{ {string.Join(", ", branch.CommandParameterColumns.Select(c => $"row.{PackageGenerator.SanitizeIdentifier(c)}"))} }}){comma}");
-                        methods.Dedent();
+                        scdBranches.Dedent();
                     }
-                    methods.Dedent();
-                    methods.Line("},");
-                    methods.Line($"Log<{scdStepType}>(),");
-                    methods.Line("flushThreshold: Pipeline().BranchFlushRows,");
-                    methods.Line("failOnEmptySource: Pipeline().FailOnEmptySource);");
-                    methods.Dedent();
-                    methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
+                    scdBranches.Dedent();
+                    scdBranches.Line("}");
+                    methods.CallWithArgs($"var step = new {scdStepType}",
+                        [Str(scdStep.StepName), "source",
+                         $"loadCt => {scdStep.CacheClassName}.LoadAsync(SqlConnectionStringFactory.Build(Db()), loadCt)",
+                         // U7: the key and attribute selectors are units when the flow built them (see
+                         // CommandScdUnitEmitter); a null unit name keeps the inline selectors unchanged.
+                         scdStep.ScdUnitClassName is null ? $"row => {scdKeySelector}" : $"row => {scdStep.ScdUnitClassName}.Key(row)",
+                         scdStep.ScdUnitClassName is not null && scdStep.ScdAttributesInUnit
+                            ? $"row => {scdStep.ScdUnitClassName}.Attributes(row)"
+                            : $"row => new object?[] {{ {string.Join(", ", scdStep.AttributeExpressions)} }}",
+                         string.Join("\n", scdClassifier.Lines),
+                         string.Join("\n", scdBranches.Lines),
+                         $"Log<{scdStepType}>()", "flushThreshold: Pipeline().BranchFlushRows", "failOnEmptySource: Pipeline().FailOnEmptySource"], ";");
+                    methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");                    methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
                     break;
                 }
                 case ProgramOleDbCommandStep cmdStep:
@@ -1133,6 +1157,7 @@ public static class PackageClassEmitter
                     }
                     var name = Reserve(DomainTaskName(cn.Name) ?? PackageGenerator.SanitizeIdentifier(cn.Name));
                     var signature = MethodSignatures.ForStepOrContainer(name);
+                    EmitTrace(methods, $"Runs the steps of SSIS container {cn.Name}, in order.", cn.Name, null);
                     methods.OpenBlock(signature);
                     foreach (var line in body.Lines) methods.RawLine(line);
                     methods.CloseBlock();
@@ -1218,8 +1243,7 @@ public static class PackageClassEmitter
             run.Line($"packageVariables.Set({Str(seed.SsisName)}, {seed.CSharpLiteral}); // design-time default from the .dtsx");
         if (request.VariableSeeds.Count > 0) run.Blank();
 
-        run.Line("var startedAtUtc = sp.GetRequiredService<TimeProvider>().GetUtcNow().UtcDateTime;");
-        run.Line("startedAtUtc = new DateTime(startedAtUtc.Ticks - (startedAtUtc.Ticks % TimeSpan.TicksPerMillisecond), DateTimeKind.Utc);");
+        run.Line("var startedAtUtc = LoadClock.UtcNowToMillisecond(sp.GetRequiredService<TimeProvider>());");
         run.Line("var tzId = Config()[\"Package:TimeZoneId\"];");
         run.Line("var tz = string.IsNullOrWhiteSpace(tzId) ? TimeZoneInfo.Local : TimeZoneInfo.FindSystemTimeZoneById(tzId);");
         run.Line("var startedAtLocal = TimeZoneInfo.ConvertTimeFromUtc(startedAtUtc, tz);");
@@ -1484,6 +1508,7 @@ public static class PackageClassEmitter
         w2.Line("using Etl.Core.Hosting;");
         if (includeNotifications) w2.Line("using Etl.Core.Notifications;");
         w2.Line("using Etl.Core.Pipeline;");
+        if (request.Naming is not null) w2.Line("using Etl.Core.Ssis;");
         if (usesFiles) w2.Line("using Etl.Core.Storage;");
         if (usesCsv) w2.Line($"using {ns}.Csv;");
         if (usesSql) w2.Line($"using {ns}.Sql;");

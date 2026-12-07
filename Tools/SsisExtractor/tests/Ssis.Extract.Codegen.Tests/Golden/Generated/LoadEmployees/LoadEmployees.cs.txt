@@ -44,8 +44,7 @@ internal sealed partial class LoadEmployeesPackage(IServiceProvider services)
         var uow = sp.GetRequiredService<IUnitOfWork>();
         var logger = Log<LoadEmployeesPackage>();
 
-        var startedAtUtc = sp.GetRequiredService<TimeProvider>().GetUtcNow().UtcDateTime;
-        startedAtUtc = new DateTime(startedAtUtc.Ticks - (startedAtUtc.Ticks % TimeSpan.TicksPerMillisecond), DateTimeKind.Utc);
+        var startedAtUtc = LoadClock.UtcNowToMillisecond(sp.GetRequiredService<TimeProvider>());
         var tzId = Config()["Package:TimeZoneId"];
         var tz = string.IsNullOrWhiteSpace(tzId) ? TimeZoneInfo.Local : TimeZoneInfo.FindSystemTimeZoneById(tzId);
         var startedAtLocal = TimeZoneInfo.ConvertTimeFromUtc(startedAtUtc, tz);
@@ -88,19 +87,28 @@ internal sealed partial class LoadEmployeesPackage(IServiceProvider services)
         return ExitCode.Success;
     }
 
+    /// <summary>SSIS ExecuteSQLTask `SQL_TruncateTarget`. Makes the package re-runnable.</summary>
     internal async Task SQL_TruncateTarget(IUnitOfWork uow, CancellationToken ct)
     {
         var step = new ExecuteSqlStep("SQL_TruncateTarget", SQL_TruncateTargetStatement.BuildStatement(), Log<ExecuteSqlStep>());
         _results.Add(await step.RunAsync(uow, _load, ct));
     }
 
+    /// <summary>DER_MergeColumns: FullName &lt;- (DT_WSTR,101)(FirstName + " " + LastName); Location &lt;- (DT_WSTR,60)(City + ", " + State); EmployeeKey &lt;- (DT_WSTR,20)(UPPER(SUBSTRING(Department,1,3)) + "-...; LoadedAtUtc &lt;- GETUTCDATE(). FF_SRC_Employees: Reads flat file via `CM_EmployeesCsv`. OLEDST_Employee: Writes `[dbo].[Employee]` via `CM_TargetDb` (fast load).</summary>
     internal async Task DFT_LoadEmployees(IUnitOfWork uow, CancellationToken ct)
     {
         var source = FF_SRC_Employees();
         var transform = new EmployeeTransform();
         var sink = OLEDST_Employee();
 
-        var step = new DataFlowStep<EmployeeCsvRow, Employee>("DFT_LoadEmployees", source, transform, sink, Log<DataFlowStep<EmployeeCsvRow, Employee>>(), failOnEmptySource: Pipeline().FailOnEmptySource);
+        var step = new DataFlowStep<EmployeeCsvRow, Employee>(
+            "DFT_LoadEmployees",
+            source,
+            transform,
+            sink,
+            Log<DataFlowStep<EmployeeCsvRow, Employee>>(),
+            failOnEmptySource: Pipeline().FailOnEmptySource
+        );
         _results.Add(await step.RunAsync(uow, _load, ct));
     }
 

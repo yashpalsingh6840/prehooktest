@@ -535,7 +535,7 @@ public static partial class PackageGenerator
             // reported its own gap.
             if (programSteps.Count == programStepsBefore + 1)
             {
-                programSteps[^1] = programSteps[^1] with { FlowGroup = step.FlowGroup, ContainerPath = step.ContainerPath, Wave = step.Wave };
+                programSteps[^1] = programSteps[^1] with { FlowGroup = step.FlowGroup, ContainerPath = step.ContainerPath, Wave = step.Wave, Trace = step.Trace };
                 if (step.Guard is { } guard)
                     programSteps[^1] = programSteps[^1] with
                     {
