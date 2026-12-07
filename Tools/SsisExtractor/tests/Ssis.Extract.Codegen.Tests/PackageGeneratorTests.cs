@@ -1238,7 +1238,8 @@ public class PackageGeneratorTests
         Assert.Contains("new SyntheticForEachDataFlowLoopTargetTransform(),", classFile.Content);
         Assert.Contains("new SqlBulkSink<SyntheticForEachDataFlowLoopTarget>(Destination(\"OLE DB Destination\"), Log<SqlBulkSink<SyntheticForEachDataFlowLoopTarget>>()),", classFile.Content);
         Assert.Contains("Log<DataFlowStep<SyntheticForEachDataFlowLoopTargetCsvRow, SyntheticForEachDataFlowLoopTarget>>(),", classFile.Content);
-        Assert.Contains("Files());", classFile.Content);
+        Assert.Contains("failOnEmptySource: Pipeline().FailOnEmptySource);", classFile.Content);
+        Assert.Contains("Files(),", classFile.Content);
         Assert.Contains("await FEL_SampleFiles(uow, ct);", classFile.Content); // referenced in RunAsync
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 
@@ -1297,7 +1298,8 @@ public class PackageGeneratorTests
         Assert.Contains("packageVariables.GetRequired<int>(\"User::Part\")", classFile.Content);
         Assert.Contains("new SyntheticForLoopTargetTransform(),", classFile.Content);
         Assert.Contains("new SqlBulkSink<SyntheticForLoopTarget>(Destination(\"OLE DB Destination\"), Log<SqlBulkSink<SyntheticForLoopTarget>>()),", classFile.Content);
-        Assert.Contains("Log<DataFlowStep<SyntheticForLoopTargetCsvRow, SyntheticForLoopTarget>>());", classFile.Content);
+        Assert.Contains("Log<DataFlowStep<SyntheticForLoopTargetCsvRow, SyntheticForLoopTarget>>(),", classFile.Content);
+        Assert.Contains("failOnEmptySource: Pipeline().FailOnEmptySource);", classFile.Content);
         Assert.Contains("await ForLoopContainer(uow, ct);", classFile.Content); // referenced in RunAsync
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 

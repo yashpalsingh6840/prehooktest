@@ -169,6 +169,9 @@ public static class ProjectEmitter
         // P2.2 (D2): see ProjectRequest.TransactionMode.
         root["Package"] = new JsonObject { ["TransactionMode"] = request.TransactionMode };
 
+        // P2.4: pipeline behaviour, bound by the generated Opt<PipelineOptions>() (Etl.Core.Pipeline.PipelineOptions).
+        root["Pipeline"] = new JsonObject { ["BranchFlushRows"] = 100000, ["FailOnEmptySource"] = false };
+
         // Bucket is deliberately empty: nothing in a .dtsx names one, and Program.cs fails fast at
         // startup (AddS3FileStore) until a human fills it in. No credentials, ever.
         if (request.UseS3Storage)

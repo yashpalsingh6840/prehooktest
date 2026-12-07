@@ -30,6 +30,7 @@ internal sealed partial class LoadReferenceDataPackage(IServiceProvider services
     internal ILogger<T> Log<T>() => services.GetRequiredService<ILogger<T>>();
     internal IOptions<T> Opt<T>() where T : class => services.GetRequiredService<IOptions<T>>();
     internal IOptions<BulkCopyOptions> Destination(string name) => Options.Create(services.GetService<IConfiguration>()?.GetSection($"Destinations:{name}").Get<BulkCopyOptions>() ?? Opt<BulkCopyOptions>().Value);
+    private PipelineOptions Pipeline() => Opt<PipelineOptions>().Value;
     private DatabaseOptions Db() => Opt<DatabaseOptions>().Value;
     private string File(string key) => Opt<FileSourceOptions>().Value[key].ResolvedPath;
     internal IFileStore Files() => services.GetRequiredService<IFileStore>();
@@ -95,7 +96,7 @@ internal sealed partial class LoadReferenceDataPackage(IServiceProvider services
         var transform = new DepartmentTransform();
         var sink = OLEDST_Department();
 
-        var step = new DataFlowStep<DepartmentCsvRow, Department>("DFT_LoadDepartment", source, transform, sink, Log<DataFlowStep<DepartmentCsvRow, Department>>());
+        var step = new DataFlowStep<DepartmentCsvRow, Department>("DFT_LoadDepartment", source, transform, sink, Log<DataFlowStep<DepartmentCsvRow, Department>>(), failOnEmptySource: Pipeline().FailOnEmptySource);
         _results.Add(await step.RunAsync(uow, _load, ct));
     }
 
@@ -105,7 +106,7 @@ internal sealed partial class LoadReferenceDataPackage(IServiceProvider services
         var transform = new DesignationTransform();
         var sink = OLEDST_Designation();
 
-        var step = new DataFlowStep<DesignationCsvRow, Designation>("DFT_LoadDesignation", source, transform, sink, Log<DataFlowStep<DesignationCsvRow, Designation>>());
+        var step = new DataFlowStep<DesignationCsvRow, Designation>("DFT_LoadDesignation", source, transform, sink, Log<DataFlowStep<DesignationCsvRow, Designation>>(), failOnEmptySource: Pipeline().FailOnEmptySource);
         _results.Add(await step.RunAsync(uow, _load, ct));
     }
 

@@ -30,6 +30,7 @@ internal sealed partial class LoadEmployeesPackage(IServiceProvider services)
     internal ILogger<T> Log<T>() => services.GetRequiredService<ILogger<T>>();
     internal IOptions<T> Opt<T>() where T : class => services.GetRequiredService<IOptions<T>>();
     internal IOptions<BulkCopyOptions> Destination(string name) => Options.Create(services.GetService<IConfiguration>()?.GetSection($"Destinations:{name}").Get<BulkCopyOptions>() ?? Opt<BulkCopyOptions>().Value);
+    private PipelineOptions Pipeline() => Opt<PipelineOptions>().Value;
     private DatabaseOptions Db() => Opt<DatabaseOptions>().Value;
     private string File(string key) => Opt<FileSourceOptions>().Value[key].ResolvedPath;
     internal IFileStore Files() => services.GetRequiredService<IFileStore>();
@@ -94,7 +95,7 @@ internal sealed partial class LoadEmployeesPackage(IServiceProvider services)
         var transform = new EmployeeTransform();
         var sink = OLEDST_Employee();
 
-        var step = new DataFlowStep<EmployeeCsvRow, Employee>("DFT_LoadEmployees", source, transform, sink, Log<DataFlowStep<EmployeeCsvRow, Employee>>());
+        var step = new DataFlowStep<EmployeeCsvRow, Employee>("DFT_LoadEmployees", source, transform, sink, Log<DataFlowStep<EmployeeCsvRow, Employee>>(), failOnEmptySource: Pipeline().FailOnEmptySource);
         _results.Add(await step.RunAsync(uow, _load, ct));
     }
 

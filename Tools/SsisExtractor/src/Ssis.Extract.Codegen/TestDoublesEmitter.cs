@@ -430,6 +430,7 @@ public static class TestDoublesEmitter
             "using Etl.Core.Data;",
             "using Etl.Core.Hosting;",
             "using Etl.Core.Notifications;",
+            "using Etl.Core.Pipeline;",
             "using Etl.Core.Storage;",
             $"using {rootNamespace}.Model;",
             "using Microsoft.EntityFrameworkCore;",
@@ -611,6 +612,7 @@ public static class TestDoublesEmitter
         lines.AddRange(new List<string>
         {
             "        services.AddSingleton<IOptions<BulkCopyOptions>>(Options.Create(new BulkCopyOptions()));",
+            "        services.AddSingleton<IOptions<PipelineOptions>>(Options.Create(new PipelineOptions()));",
             "        services.AddSingleton<IPackageResultNotifier>(Notifier);",
             "        services.AddScoped<IUnitOfWork>(_ =>",
             "        {",

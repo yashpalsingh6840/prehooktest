@@ -8,6 +8,7 @@ using Etl.Core.Abstractions;
 using Etl.Core.Data;
 using Etl.Core.Hosting;
 using Etl.Core.Notifications;
+using Etl.Core.Pipeline;
 using Etl.Core.Storage;
 using LoadReferenceData.Model;
 using Microsoft.EntityFrameworkCore;
@@ -102,6 +103,7 @@ internal sealed class PackageHarness : IDisposable
             },
         }));
         services.AddSingleton<IOptions<BulkCopyOptions>>(Options.Create(new BulkCopyOptions()));
+        services.AddSingleton<IOptions<PipelineOptions>>(Options.Create(new PipelineOptions()));
         services.AddSingleton<IPackageResultNotifier>(Notifier);
         services.AddScoped<IUnitOfWork>(_ =>
         {

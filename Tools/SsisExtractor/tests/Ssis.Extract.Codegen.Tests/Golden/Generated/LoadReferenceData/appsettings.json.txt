@@ -18,6 +18,10 @@
   "Package": {
     "TransactionMode": "PerTask"
   },
+  "Pipeline": {
+    "BranchFlushRows": 100000,
+    "FailOnEmptySource": false
+  },
   "Destinations": {
     "OLEDST_Department": {
       "UseTableLock": false,

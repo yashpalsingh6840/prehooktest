@@ -706,7 +706,7 @@ public static class PackageClassEmitter
                     var sinkMethodName = EmitSinkMethod(flow.EntityName, flow.Sink);
                     methods.Line($"var sink = {sinkMethodName}();");
                     methods.Blank();
-                    methods.Line($"var step = new DataFlowStep<{flow.RowTypeName}, {flow.EntityName}>({Str(flow.StepName)}, source, transform, sink, Log<DataFlowStep<{flow.RowTypeName}, {flow.EntityName}>>());");
+                    methods.Line($"var step = new DataFlowStep<{flow.RowTypeName}, {flow.EntityName}>({Str(flow.StepName)}, source, transform, sink, Log<DataFlowStep<{flow.RowTypeName}, {flow.EntityName}>>(), failOnEmptySource: Pipeline().FailOnEmptySource);");
                     methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
 
                     if (flow.ErrorOutputRoute is { } errorRoute)
@@ -776,7 +776,8 @@ public static class PackageClassEmitter
                     // gate requires it, matching the old emitter's usesSql-detection comment.
                     methods.Line($"new SqlBulkSink<{dfStep.EntityName}>({BulkOptionsExpr(dfStep.DestinationComponentName)}, Log<SqlBulkSink<{dfStep.EntityName}>>()),");
                     methods.Line($"Log<DataFlowStep<{dfStep.RowTypeName}, {dfStep.EntityName}>>(),");
-                    methods.Line("Files());");
+                    methods.Line("Files(),");
+                    methods.Line("failOnEmptySource: Pipeline().FailOnEmptySource);");
                     methods.Dedent();
                     methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
                     break;
@@ -802,7 +803,8 @@ public static class PackageClassEmitter
                     // A For Loop Container's own body is always SQL-sunk -- PlanForLoop's own
                     // gate requires a fast-load-configured, non-Flat-File destination.
                     methods.Line($"new SqlBulkSink<{forStep.EntityName}>({BulkOptionsExpr(forStep.DestinationComponentName)}, Log<SqlBulkSink<{forStep.EntityName}>>()),");
-                    methods.Line($"Log<DataFlowStep<{forStep.RowTypeName}, {forStep.EntityName}>>());");
+                    methods.Line($"Log<DataFlowStep<{forStep.RowTypeName}, {forStep.EntityName}>>(),");
+                    methods.Line("failOnEmptySource: Pipeline().FailOnEmptySource);");
                     methods.Dedent();
                     methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
                     break;
@@ -836,7 +838,9 @@ public static class PackageClassEmitter
                     }
                     methods.Dedent();
                     methods.Line("],");
-                    methods.Line($"Log<ConditionalSplitStep<{splitStep.RowTypeName}>>());");
+                    methods.Line($"Log<ConditionalSplitStep<{splitStep.RowTypeName}>>(),");
+                    methods.Line("flushThreshold: Pipeline().BranchFlushRows,");
+                    methods.Line("failOnEmptySource: Pipeline().FailOnEmptySource);");
                     methods.Dedent();
                     methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
                     break;
@@ -867,7 +871,9 @@ public static class PackageClassEmitter
                     }
                     methods.Dedent();
                     methods.Line("],");
-                    methods.Line($"Log<MulticastStep<{multicastStep.RowTypeName}>>());");
+                    methods.Line($"Log<MulticastStep<{multicastStep.RowTypeName}>>(),");
+                    methods.Line("flushThreshold: Pipeline().BranchFlushRows,");
+                    methods.Line("failOnEmptySource: Pipeline().FailOnEmptySource);");
                     methods.Dedent();
                     methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
                     break;
@@ -938,7 +944,9 @@ public static class PackageClassEmitter
                     }
                     methods.Dedent();
                     methods.Line("},");
-                    methods.Line($"Log<{scdStepType}>());");
+                    methods.Line($"Log<{scdStepType}>(),");
+                    methods.Line("flushThreshold: Pipeline().BranchFlushRows,");
+                    methods.Line("failOnEmptySource: Pipeline().FailOnEmptySource);");
                     methods.Dedent();
                     methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
                     break;
@@ -952,7 +960,8 @@ public static class PackageClassEmitter
                     methods.Line("source,");
                     methods.Line($"{Str(cmdStep.SqlTemplate)},");
                     methods.Line($"row => new object?[] {{ {string.Join(", ", cmdStep.ParameterColumnNames.Select(c => $"row.{PackageGenerator.SanitizeIdentifier(c)}"))} }},");
-                    methods.Line($"Log<OleDbCommandStep<{cmdStep.RowTypeName}>>());");
+                    methods.Line($"Log<OleDbCommandStep<{cmdStep.RowTypeName}>>(),");
+                    methods.Line("failOnEmptySource: Pipeline().FailOnEmptySource);");
                     methods.Dedent();
                     methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
                     break;
@@ -1382,6 +1391,7 @@ public static class PackageClassEmitter
         // back to the shared default for a destination the .dtsx never configured.
         if (usesSqlSink)
             w2.Line("internal IOptions<BulkCopyOptions> Destination(string name) => Options.Create(services.GetService<IConfiguration>()?.GetSection($\"Destinations:{name}\").Get<BulkCopyOptions>() ?? Opt<BulkCopyOptions>().Value);");
+        w2.Line("private PipelineOptions Pipeline() => Opt<PipelineOptions>().Value;");
         w2.Line("private DatabaseOptions Db() => Opt<DatabaseOptions>().Value;");
         w2.Line("private string File(string key) => Opt<FileSourceOptions>().Value[key].ResolvedPath;");
         // Local filesystem or S3, per how Program.cs registered IFileStore (see --storage).
