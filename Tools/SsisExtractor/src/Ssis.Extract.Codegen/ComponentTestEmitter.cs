@@ -1179,7 +1179,7 @@ public static class ComponentTestEmitter
     /// <c>GenerateAggregateFlow</c>/<c>EmitAggregateRowEntityAndTransform</c> -- enough for
     /// <see cref="EmitAggregateSourceTest"/> to synthesize a source row with the right CLR type for
     /// the counted column, without re-resolving <c>PipelineResolver</c> a second time.</summary>
-    public sealed record AggregateSourceTestFunction(string OutputPropertyName, string SourcePropertyName, string SourcePropertyClrType, int AggregationTypeRaw);
+    public sealed record AggregateSourceTestFunction(string OutputPropertyName, string SourcePropertyName, string SourcePropertyClrType, int AggregationTypeRaw, string? OutputClrType = null);
 
     /// <summary>"Aggregate source" taxonomy row: <c>Docs/Generated-Tests-Plan.md</c>'s own wording
     /// is "synthesized rows -&gt; assert grouped keys and counts". Bypasses the flow's own real
@@ -1273,6 +1273,124 @@ public static class ComponentTestEmitter
         return new GeneratedFile($"{aggregateRowTypeName}SourceTests.cs", Rendering.JoinLines(lines));
     }
 
+    /// <summary>U4 (emitter-improvement plan): the accumulator's own starter tests, one
+    /// <c>{Accumulator}Tests.cs</c> per single-GroupBy Aggregate. Pure in-memory -- no harness, no
+    /// fake, no database. Three facts, computed here from the Appendix A.2 semantics rather than from
+    /// a run: (1) an empty accumulator's result (counts 0, every other function null); (2) two rows,
+    /// one populated and one with NULL in every source column, give the exact counts and sums (every
+    /// function's source column is nullable by construction -- see PackageGenerator's aggregate flow);
+    /// (3) CountDistinct counts a duplicate once (emitted only when the Aggregate has a CountDistinct).
+    /// Returns null when there is nothing to assert (no functions, or a function whose output CLR type
+    /// did not resolve -- AggregateAccumulatorEmitter already reported that as a gap).</summary>
+    public static GeneratedFile? EmitAggregateAccumulatorTest(
+        string testNamespace, string rootNamespace,
+        string sourceRowTypeNamespace, string sourceRowTypeName,
+        string aggregateRowTypeName, string componentName,
+        string groupByPropertyName, string groupByKeyClrType,
+        IReadOnlyList<AggregateSourceTestFunction> functions)
+    {
+        if (functions.Count == 0) return null;
+        if (functions.Any(f => f.OutputClrType is null)) return null;
+
+        var accumulatorName = AggregateAccumulatorEmitter.ClassNameFor(aggregateRowTypeName);
+        var groupId = PackageGenerator.SanitizeIdentifier(groupByPropertyName);
+        var keyLiteral = TransformTestEmitter.RepresentativeLiteral(groupByKeyClrType);
+        // One source property per distinct column; functions sharing a column share its CLR type.
+        var sourceColumns = functions.GroupBy(f => f.SourcePropertyName, StringComparer.Ordinal).Select(g => g.First()).ToList();
+        static string Id(string raw) => PackageGenerator.SanitizeIdentifier(raw);
+        static bool IsCount(AggregateSourceTestFunction f) => f.AggregationTypeRaw is 1 or 2 or 3;
+        static string BaseType(AggregateSourceTestFunction f) => f.OutputClrType!.TrimEnd('?');
+
+        string RowLiteral(bool populated)
+        {
+            var assigns = new List<string> { $"{groupId} = {keyLiteral}" };
+            foreach (var c in sourceColumns)
+                assigns.Add($"{Id(c.SourcePropertyName)} = {(populated ? TransformTestEmitter.RepresentativeLiteral(c.SourcePropertyClrType) : "null")}");
+            return $"new {sourceRowTypeName} {{ {string.Join(", ", assigns)} }}";
+        }
+
+        var facts = new List<List<string>>();
+
+        var empty = new List<string>
+        {
+            "    [Fact]",
+            "    public void EmptyAccumulator_GivesTheDocumentedEmptyResult()",
+            "    {",
+            $"        var row = new {accumulatorName}().ToRow({keyLiteral});",
+        };
+        foreach (var f in functions)
+            empty.Add(IsCount(f) ? $"        Assert.Equal(0, row.{Id(f.OutputPropertyName)});" : $"        Assert.Null(row.{Id(f.OutputPropertyName)});");
+        empty.Add("    }");
+        facts.Add(empty);
+
+        var twoRows = new List<string>
+        {
+            "    [Fact]",
+            "    public void TwoRows_OneWithNullInEverySourceColumn_GivesExactCountsAndSums()",
+            "    {",
+            $"        var acc = new {accumulatorName}();",
+            $"        acc.Add({RowLiteral(populated: true)});",
+            $"        acc.Add({RowLiteral(populated: false)});",
+            $"        var row = acc.ToRow({keyLiteral});",
+        };
+        foreach (var f in functions)
+        {
+            // Count-style: the NULL row never counts. Sum/Average/Min/Max over the single populated value.
+            var expected = f.AggregationTypeRaw switch
+            {
+                1 or 3 => "1",
+                2 => "2",
+                _ => $"({BaseType(f)})({TransformTestEmitter.RepresentativeLiteral(f.SourcePropertyClrType)})",
+            };
+            twoRows.Add($"        Assert.Equal({expected}, row.{Id(f.OutputPropertyName)});");
+        }
+        twoRows.Add("    }");
+        facts.Add(twoRows);
+
+        if (functions.Any(f => f.AggregationTypeRaw == 3))
+        {
+            var duplicate = new List<string>
+            {
+                "    [Fact]",
+                "    public void CountDistinct_CountsADuplicateOnce()",
+                "    {",
+                $"        var acc = new {accumulatorName}();",
+                $"        acc.Add({RowLiteral(populated: true)});",
+                $"        acc.Add({RowLiteral(populated: true)});",
+                $"        var row = acc.ToRow({keyLiteral});",
+            };
+            foreach (var f in functions.Where(f => f.AggregationTypeRaw is 1 or 3))
+                duplicate.Add($"        Assert.Equal({(f.AggregationTypeRaw == 3 ? "1" : "2")}, row.{Id(f.OutputPropertyName)});");
+            duplicate.Add("    }");
+            facts.Add(duplicate);
+        }
+
+        var lines = new List<string>
+        {
+            "// <auto-generated>",
+            $"// Generated by `ssisx generate` -- the accumulator's own starter tests for Aggregate '{componentName}'",
+            $"// ({accumulatorName}). Pure in-memory: no harness, no fake, no database.",
+            "// Regenerating this file freely discards any hand edits -- move those into a second file instead.",
+            "// </auto-generated>",
+            "#nullable enable",
+            "using Xunit;",
+            $"using {rootNamespace}.Mapping;",
+            $"using {sourceRowTypeNamespace};",
+            "",
+            $"namespace {testNamespace};",
+            "",
+            $"public class {accumulatorName}Tests",
+            "{",
+        };
+        for (var i = 0; i < facts.Count; i++)
+        {
+            if (i > 0) lines.Add("");
+            lines.AddRange(facts[i]);
+        }
+        lines.Add("}");
+
+        return new GeneratedFile($"{accumulatorName}Tests.cs", Rendering.JoinLines(lines));
+    }
     private readonly record struct RawAssignment(string RawLiteral, string ExpectedLiteral);
 
     /// <summary>One raw (side, rawColumnName) pair's own representative value -- a plain

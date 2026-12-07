@@ -1019,6 +1019,20 @@ public static partial class PackageGenerator
                     NoteTest(testCoverageNotes, aggTestFinal, "Aggregate",
                         "synthesizes rows and asserts the grouped keys and counts.");
                 }
+
+                // U4: the accumulator's own starter tests (empty result, a NULL-row count/sum
+                // pass, CountDistinct duplicate) -- pure in-memory, no harness.
+                var accumulatorTest = ComponentTestEmitter.EmitAggregateAccumulatorTest(
+                    $"{package.ObjectName}.Tests", ns, candidate.SourceRowTypeNamespace, candidate.SourceRowTypeName,
+                    candidate.AggregateRowTypeName, candidate.ComponentName,
+                    candidate.GroupByPropertyName, candidate.GroupByKeyClrType, candidate.Functions);
+                if (accumulatorTest is not null)
+                {
+                    var accumulatorTestFinal = accumulatorTest with { RelativePath = $"{package.ObjectName}.Tests/{accumulatorTest.RelativePath}" };
+                    testFiles.Add(accumulatorTestFinal);
+                    NoteTest(testCoverageNotes, accumulatorTestFinal, "Aggregate accumulator",
+                        "empty result, two rows with a NULL in every source column (exact counts and sums), and CountDistinct counting a duplicate once.");
+                }
             }
 
             // Data Flow Task -- direct invocation (added 2026-09-07, closing a real gap found
@@ -3860,7 +3874,7 @@ public static partial class PackageGenerator
                 .Where(f => f.SourceColumnName is not null)
                 .Select(f => (Function: f, Type: resolvedSourceColumns.FirstOrDefault(c => c.PipelineColumnName == f.SourceColumnName)?.Type))
                 .Where(x => x.Type is not null)
-                .Select(x => new ComponentTestEmitter.AggregateSourceTestFunction(x.Function.OutputColumnName, x.Function.SourceColumnName!, x.Type!.ClrTypeName, x.Function.AggregationTypeRaw))
+                .Select(x => new ComponentTestEmitter.AggregateSourceTestFunction(x.Function.OutputColumnName, x.Function.SourceColumnName!, x.Type!.ClrTypeName, x.Function.AggregationTypeRaw, x.Function.OutputClrType))
                 .ToList();
             testCandidates?.Add(new AggregateSourceTestCandidate(
                 aggregate.Component.Name, $"{ns}.Sql", sourceRowTypeName, $"{ns}.Sql", emitted.Value.RowTypeName,
@@ -3997,7 +4011,7 @@ public static partial class PackageGenerator
                     .Where(f => f.SourceColumnName is not null)
                     .Select(f => (Function: f, Type: lookupResolvedSourceColumns.FirstOrDefault(c => c.PipelineColumnName == f.SourceColumnName)?.Type))
                     .Where(x => x.Type is not null)
-                    .Select(x => new ComponentTestEmitter.AggregateSourceTestFunction(x.Function.OutputColumnName, x.Function.SourceColumnName!, x.Type!.ClrTypeName, x.Function.AggregationTypeRaw))
+                    .Select(x => new ComponentTestEmitter.AggregateSourceTestFunction(x.Function.OutputColumnName, x.Function.SourceColumnName!, x.Type!.ClrTypeName, x.Function.AggregationTypeRaw, x.Function.OutputClrType))
                     .ToList();
                 testCandidates?.Add(new AggregateSourceTestCandidate(
                     aggregate.Component.Name, $"{ns}.Sql", sourceRowTypeName, $"{ns}.Sql", emitted.Value.RowTypeName,
