@@ -64,7 +64,7 @@ internal static class GenerateCommand
         var framework = "net10.0";
         // local stays the default -- omitting --storage changes nothing for an existing caller.
         var storage = StorageMode.Local;
-        // P3.2 (Docs/Emitter-Improvement-Plan.md): ssis stays the default -- omitting --naming changes nothing.
+        // P3.9 deferred: ssis stays the default; --naming domain is opt-in.
         var namingMode = "ssis";
 
         for (var i = 0; i < args.Length; i++)

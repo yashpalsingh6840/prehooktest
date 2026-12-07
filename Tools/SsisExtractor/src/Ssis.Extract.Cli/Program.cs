@@ -266,10 +266,13 @@ internal static class Program
             instead. --etl-core copies the matching Directory.Build.props/Directory.Packages.props
             into the copied Etl.Core too, so the two always agree -- pass --framework net8.0
             on every generate call for a client stuck on .NET 8, not just once.
-            --naming selects how generated names are chosen: ssis (default, unchanged) or domain
-            (Docs/Emitter-Improvement-Plan.md Appendix F: a source's row type becomes its singular
-            noun plus CsvRow/SqlRow/ExcelRow/XmlRow, e.g. Customers.csv -> CustomerCsvRow). Only the
-            row types are migrated so far; other names stay as ssis names in both modes.
+            --naming selects how generated names are chosen: ssis (default, the SSIS component
+            names, e.g. FF_SRC_Customers) or domain (opt-in). Domain names a source's row type after its
+            singular noun plus CsvRow/SqlRow/ExcelRow/XmlRow (Customers.csv -> CustomerCsvRow), adds
+            an [SsisComponent("...")] trace tag, and writes <out>/generate/<Package>/component-map.md
+            mapping every SSIS component to its generated name. Per-component overrides come from
+            <fills>/<Package>.naming.json (applied only when confirmedBy is set; see the
+            <out>/naming/<Package>.naming-packet.md that generate writes).
             --storage selects where the generated package reads and writes its files: local
             (default, unchanged) or s3. One per package, never mixed. With s3, Program.cs registers
             an S3 file store, appsettings.json gets a "Storage" section (Bucket/Region, empty --

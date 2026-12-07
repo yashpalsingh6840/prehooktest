@@ -86,7 +86,7 @@ public static class PackageReadmeEmitter
             var step = request.Steps[i];
             var entry = stepEntries[i];
             var container = step.ContainerPath.Count == 0 ? "_(root)_" : string.Join(" > ", step.ContainerPath.Select(EscapeCell));
-            Line($"| {i + 1} | {EscapeCell(entry.SsisName)} | {container} | {ConcurrencyNote(request.Steps, step)} | `{entry.Signature}` | {FindTest(request.TestFiles, request.TestCoverageNotes, entry.MethodName)} | {FindGap(request.Gaps, entry.SsisName)} |");
+            Line($"| {i + 1} | {EscapeCell(entry.SsisName)} | {container} | {ConcurrencyNote(request.Steps, step)} | `{entry.Signature}` | {FindTest(request.TestFiles, request.TestCoverageNotes, entry.MethodName, entry.SsisName)} | {FindGap(request.Gaps, entry.SsisName)} |");
         }
         Line();
 
@@ -162,8 +162,10 @@ public static class PackageReadmeEmitter
             for (var i = 0; i < stepEntries.Count; i++)
             {
                 var methodName = stepEntries[i].MethodName;
+                var ssisId = PackageGenerator.SanitizeIdentifier(stepEntries[i].SsisName);
                 foreach (var f in request.TestFiles)
-                    if (Path.GetFileName(f.RelativePath).StartsWith(methodName, StringComparison.Ordinal))
+                    if (Path.GetFileName(f.RelativePath).StartsWith(methodName, StringComparison.Ordinal)
+                        || Path.GetFileName(f.RelativePath).StartsWith(ssisId, StringComparison.Ordinal))
                         seqByRelativePath.TryAdd(f.RelativePath, i + 1);
             }
 
@@ -262,10 +264,11 @@ public static class PackageReadmeEmitter
         return siblings > 1 ? $"wave {step.Wave} (concurrent, {siblings} branches)" : $"wave {step.Wave}";
     }
 
-    private static string FindTest(IReadOnlyList<GeneratedFile> testFiles, IReadOnlyList<TestCoverageNote> testCoverageNotes, string methodName)
+    private static string FindTest(IReadOnlyList<GeneratedFile> testFiles, IReadOnlyList<TestCoverageNote> testCoverageNotes, string methodName, string ssisName)
     {
         var matches = testFiles
-            .Where(f => Path.GetFileName(f.RelativePath).StartsWith(methodName, StringComparison.Ordinal))
+            .Where(f => Path.GetFileName(f.RelativePath).StartsWith(methodName, StringComparison.Ordinal)
+                || Path.GetFileName(f.RelativePath).StartsWith(PackageGenerator.SanitizeIdentifier(ssisName), StringComparison.Ordinal))
             .ToList();
         if (matches.Count == 0) return "_none_";
         var noteByRelativePath = testCoverageNotes.ToDictionary(n => n.RelativePath);

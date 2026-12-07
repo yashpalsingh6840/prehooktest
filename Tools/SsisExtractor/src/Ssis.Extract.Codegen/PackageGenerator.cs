@@ -165,6 +165,9 @@ public static partial class PackageGenerator
         // Docs/AI-Test-Enrichment-Plan.md. Populated via NoteTest right alongside every
         // testFiles.Add(...) below; never a gap, never read by PortfolioDigest.
         var testCoverageNotes = new List<TestCoverageNote>();
+        // Step-level starter tests are emitted before PackageClassEmitter has named its methods; under domain
+        // naming a step method is no longer its SSIS name, so each test's call is rewritten from the inventory.
+        var stepCallFixups = new List<(string RelativePath, string SsisName, string OldMethod)>();
 
         // Found running this generator against a real third-party portfolio
         // (D:\PoC\SSIS_Packages_From_GitHub, `sql-server-samples`' own `DailyETLMain.dtsx`):
@@ -472,7 +475,7 @@ public static partial class PackageGenerator
                     programSteps.Add(programScd);
                     break;
                 case SqlStep sqlStep:
-                    programSteps.Add(ResolveSqlStep(package, sqlStep, ctx.TargetServer, ctx.TargetDatabase, secondaryConnections, files, testFiles, testCoverageNotes, ns, $"{ns}.Mapping", gaps, ReserveStatementIdentifier, willWire));
+                    programSteps.Add(ResolveSqlStep(package, sqlStep, ctx.TargetServer, ctx.TargetDatabase, secondaryConnections, files, testFiles, testCoverageNotes, ns, $"{ns}.Mapping", gaps, ReserveStatementIdentifier, willWire, stepCallFixups));
                     break;
                 case ExpressionStep expressionStep:
                     // Fully-qualified rather than relying on a "using {ns}.Ssis;" in the
@@ -510,6 +513,7 @@ public static partial class PackageGenerator
                     {
                         var fstTestFinal = fstTest with { RelativePath = $"{package.ObjectName}.Tests/{fstTest.RelativePath}" };
                         testFiles.Add(fstTestFinal);
+                        stepCallFixups.Add((fstTestFinal.RelativePath, fileSystemStep.TaskName, SanitizeIdentifier(fileSystemStep.TaskName)));
                         NoteTest(testCoverageNotes, fstTestFinal, "FileSystemTask",
                             "runs against a real temp directory; asserts the destination file exists and its content.");
                     }
@@ -965,9 +969,26 @@ public static partial class PackageGenerator
                 {
                     var loopTestFinal = loopTest with { RelativePath = $"{package.ObjectName}.Tests/{loopTest.RelativePath}" };
                     testFiles.Add(loopTestFinal);
+                    stepCallFixups.Add((loopTestFinal.RelativePath, loopStep.StepName, SanitizeIdentifier(loopStep.StepName)));
                     NoteTest(testCoverageNotes, loopTestFinal, "ForEachLoop",
                         "runs against a temp directory with 2 files; asserts 2 substituted statements in ExecutedSql, in ordinal file order.");
                 }
+            }
+
+            // Domain naming renames step methods; point each step-level test at the method actually emitted.
+            var fixSeen = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var (fixPath, fixSsisName, fixOld) in stepCallFixups)
+            {
+                var fixCandidates = methodInventory.Where(m => m.Kind == "Step" && m.SsisName == fixSsisName).Select(m => m.MethodName).ToList();
+                fixSeen.TryGetValue(fixSsisName, out var fixNth);
+                fixSeen[fixSsisName] = fixNth + 1;
+                // Already the emitted name (ssis mode, or a duplicate-named task disambiguated the same way).
+                if (fixCandidates.Contains(fixOld)) continue;
+                var fixNew = fixNth < fixCandidates.Count ? fixCandidates[fixNth] : fixCandidates.FirstOrDefault();
+                if (fixNew is null) continue;
+                var idx = testFiles.FindIndex(f => f.RelativePath == fixPath);
+                if (idx < 0) continue;
+                testFiles[idx] = testFiles[idx] with { Content = testFiles[idx].Content.Replace($"package.{fixOld}(", $"package.{fixNew}(", StringComparison.Ordinal) };
             }
 
             // Multicast (Phase 2 of the generated-tests plan): one starter test per resolved flow,
@@ -5004,7 +5025,8 @@ public static partial class PackageGenerator
         PackageSpec package, SqlStep sqlStep, string? targetServer, string? targetDatabase,
         Dictionary<string, SecondaryConnectionRequest> secondaryConnections, List<GeneratedFile> files,
         List<GeneratedFile> testFiles, List<TestCoverageNote> testCoverageNotes, string rootNamespace, string mappingNamespace, List<GenerationGap> gaps,
-        Func<string, string> reserveStatementIdentifier, bool willWire)
+        Func<string, string> reserveStatementIdentifier, bool willWire,
+        List<(string RelativePath, string SsisName, string OldMethod)> stepCallFixups)
     {
         // Named, testable statement class (SqlStatementBuilderEmitter) rather than an anonymous
         // string literal embedded in Program.cs -- emitted once here regardless of which of the
@@ -5041,6 +5063,7 @@ public static partial class PackageGenerator
                 var stepTest = SqlStatementTestEmitter.EmitStepTest($"{package.ObjectName}.Tests", rootNamespace, sqlStep.TaskName, identifierBase);
                 var stepTestFinal = stepTest with { RelativePath = $"{package.ObjectName}.Tests/{stepTest.RelativePath}" };
                 testFiles.Add(stepTestFinal);
+                stepCallFixups.Add((stepTestFinal.RelativePath, sqlStep.TaskName, identifierBase));
                 NoteTest(testCoverageNotes, stepTestFinal, "ExecuteSqlStep",
                     "asserts SQL_X(fakeUow, ct) records the statement in uow.ExecutedSql; runs against the shared fake transaction, no real database.");
             }
@@ -5065,6 +5088,7 @@ public static partial class PackageGenerator
             var secondaryTest = SqlStatementTestEmitter.EmitSecondaryConnectionStepTest($"{package.ObjectName}.Tests", rootNamespace, sqlStep.TaskName, identifierBase);
             var secondaryTestFinal = secondaryTest with { RelativePath = $"{package.ObjectName}.Tests/{secondaryTest.RelativePath}" };
             testFiles.Add(secondaryTestFinal);
+            stepCallFixups.Add((secondaryTestFinal.RelativePath, sqlStep.TaskName, identifierBase));
             NoteTest(testCoverageNotes, secondaryTestFinal, "SecondaryConnection",
                 "asserts the step never touches the shared IUnitOfWork; PackageHarness wires a deliberately unreachable secondary server so a real SqlException is what proves it.");
         }
