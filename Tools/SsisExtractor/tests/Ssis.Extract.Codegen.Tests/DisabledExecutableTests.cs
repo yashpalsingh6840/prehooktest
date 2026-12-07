@@ -116,7 +116,7 @@ public class DisabledExecutableTests
         // The base fixture has nothing disabled at all. The derived one reports exactly the
         // ordinary (non-blocking) "this executable is disabled" advisory for the one flow that
         // was switched off -- not the old parallelism advisory this round retired.
-        Assert.Empty(all.Gaps);
+        Assert.Empty(all.Gaps.Where(g => !g.Location.EndsWith(".RerunSafety", StringComparison.Ordinal)));
         var skip = Assert.Single(oneDisabled.Gaps);
         Assert.EndsWith(".Disabled", skip.Location);
         Assert.False(skip.IsBlocking);

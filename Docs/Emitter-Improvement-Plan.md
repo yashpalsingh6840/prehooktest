@@ -1607,7 +1607,7 @@ coverage on all 5 RBC packages.
      - UTC vs local time (GETDATE);
      - integer vs decimal arithmetic;
      - the row-count invariant (rows in = sum of branches + redirected);
-     - transaction mode vs SSIS TransactionOption;
+     - transaction mode vs SSIS TransactionOption, and rerun safety (README table);
      - Lookup strategy vs reference size;
      - no secrets;
      - Linux paths;

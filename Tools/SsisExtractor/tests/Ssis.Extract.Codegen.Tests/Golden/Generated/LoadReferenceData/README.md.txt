@@ -83,6 +83,15 @@ fully generatable without it.
 | 2 | `DFT_LoadDepartmentStepDataFlowTests.cs` | DataFlowTask | reconstructs the flow's real source/transform/sink (Tier-A sample data) and asserts at least one row was bulk-inserted -- proves the whole pipeline composes correctly, not just its isolated pieces. |
 | 3 | `DFT_LoadDesignationStepDataFlowTests.cs` | DataFlowTask | reconstructs the flow's real source/transform/sink (Tier-A sample data) and asserts at least one row was bulk-inserted -- proves the whole pipeline composes correctly, not just its isolated pieces. |
 
+## Rerun safety
+
+Transaction mode: PerTask -- every destination is rerun-safe, so each task commits on its own, as SSIS does.
+
+| Destination | Target | Verdict | Reason |
+|---|---|---|---|
+| OLEDST_Department | [dbo].[Department] | Safe | truncated by 'SQL_TruncateTargets' earlier in this package |
+| OLEDST_Designation | [dbo].[Designation] | Safe | truncated by 'SQL_TruncateTargets' earlier in this package |
+
 ## Where things live
 
 - `TestDoubles/` (in `{Package}.Tests/`) -- `FakeUnitOfWork`/`RecordingNotifier`/

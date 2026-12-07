@@ -18,7 +18,9 @@ public sealed record ReadmeRequest(
     IReadOnlyList<ReadmeFlowSection> Flows,
     IReadOnlyList<GeneratedFile> TestFiles,
     IReadOnlyList<TestCoverageNote> TestCoverageNotes,
-    IReadOnlyList<GenerationGap> Gaps);
+    IReadOnlyList<GenerationGap> Gaps,
+    IReadOnlyList<DestinationRerunSafety>? RerunSafety = null,
+    PackageTransactionMode? TransactionMode = null);
 
 /// <summary>
 /// Emits <c>generate/&lt;Package&gt;/README.md</c> -- the primary token-saving artifact for a
@@ -161,6 +163,24 @@ public static class PackageReadmeEmitter
             Line();
         }
 
+        // P2.2b (D10b): the rerun verdicts and the transaction mode they produced.
+        Line("## Rerun safety");
+        Line();
+        Line(RerunModeLine(request));
+        Line();
+        if (request.RerunSafety is { Count: > 0 } rerun)
+        {
+            Line("| Destination | Target | Verdict | Reason |");
+            Line("|---|---|---|---|");
+            foreach (var r in rerun)
+                Line($"| {EscapeCell(r.DestinationName)} | {EscapeCell(r.Target)} | {(r.Verdict == RerunVerdict.Safe ? "Safe" : "Unsafe")} | {EscapeCell(r.Reason)} |");
+        }
+        else
+        {
+            Line("_No data-flow destinations: nothing here writes data that a rerun could duplicate._");
+        }
+        Line();
+
         Line("## Where things live");
         Line();
         Line("- `TestDoubles/` (in `{Package}.Tests/`) -- `FakeUnitOfWork`/`RecordingNotifier`/");
@@ -187,6 +207,17 @@ public static class PackageReadmeEmitter
         }
 
         return new GeneratedFile("README.md", Rendering.JoinLines(lines));
+    }
+
+    private static string RerunModeLine(ReadmeRequest request)
+    {
+        var mode = request.TransactionMode ?? PackageTransactionMode.PerTask;
+        var anyUnsafe = request.RerunSafety?.Any(r => r.Verdict == RerunVerdict.Unsafe) == true;
+        if (mode == PackageTransactionMode.PerTask)
+            return "Transaction mode: PerTask -- every destination is rerun-safe, so each task commits on its own, as SSIS does.";
+        return anyUnsafe
+            ? "Transaction mode: WholePackage -- at least one destination is not rerun-safe, so a failed run rolls back completely and a rerun cannot duplicate rows."
+            : "Transaction mode: WholePackage -- a TransactionOption=Required executable needs one transaction (SSIS's own setting).";
     }
 
     private static string ConcurrencyNote(IReadOnlyList<ProgramStep> steps, ProgramStep step)

@@ -716,6 +716,10 @@ public sealed record PackagePlan(
     /// <summary>P2.2 (D2): how the generated RunAsync scopes its transaction. See
     /// <see cref="PackageTransactionMode"/>.</summary>
     public PackageTransactionMode TransactionMode { get; init; } = PackageTransactionMode.PerTask;
+
+    /// <summary>P2.2b (D10b): one verdict per SQL/Flat File destination, in execution order, so the
+    /// README "Rerun safety" table and the review packet can read it. See <see cref="RerunSafety"/>.</summary>
+    public IReadOnlyList<DestinationRerunSafety> RerunSafety { get; init; } = [];
 }
 
 /// <summary>P2.2 (D2): <c>WholePackage</c> keeps today's single ambient transaction across the whole
@@ -875,10 +879,30 @@ public static class PackagePlanner
         // P2.2 (D2): resolved last, so any advisory it adds is part of the same gap list.
         var transactionMode = ResolveTransactionMode(package, gaps);
 
+        // P2.2b (D10b): PerTask is demoted to WholePackage when any destination is not rerun-safe.
+        // Append-only destinations keep SSIS semantics (no key-based dedupe) -- they are reported,
+        // and the whole package runs in one transaction so a failed run rolls back completely.
+        var rerunSafety = RerunSafety.Analyze(steps);
+        if (transactionMode == PackageTransactionMode.PerTask && rerunSafety.Any(r => r.Verdict == RerunVerdict.Unsafe))
+        {
+            transactionMode = PackageTransactionMode.WholePackage;
+            var unsafeNames = rerunSafety
+                .Where(r => r.Verdict == RerunVerdict.Unsafe)
+                .Select(r => r.DestinationName)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(n => n, StringComparer.Ordinal);
+            gaps.Add(new GenerationGap($"{package.ObjectName}.RerunSafety",
+                "Per-task commits (SSIS behaviour) would leave partial data after a failed run, and a rerun " +
+                $"would duplicate rows in: {string.Join(", ", unsafeNames)}. Running as one transaction instead " +
+                "(larger transaction log). Set Package:TransactionMode=PerTask to accept SSIS behaviour.",
+                IsBlocking: false));
+        }
+
         return new PackagePlan(preLoadStatements, preLoadFileActions, flows, steps, gaps)
         {
             VariableSeeds = seeds,
             TransactionMode = transactionMode,
+            RerunSafety = rerunSafety,
             FailureHandlers = failureHandlers
                 .OrderBy(h => h.RefId, StringComparer.Ordinal)
                 .ToList(),
@@ -1563,8 +1587,8 @@ public static class PackagePlanner
     /// running the whole package in one transaction is stronger than SSIS's container-scoped one.</summary>
     private static PackageTransactionMode ResolveTransactionMode(PackageSpec package, List<GenerationGap> gaps)
     {
-        // P2.2b: PerTask is demoted to WholePackage for any package that is not rerun-safe (D10b),
-        // not yet built -- the mode below is the P2.2 answer only.
+        // P2.2b: the PerTask -> WholePackage demotion for a rerun-unsafe package is applied by Plan()
+        // (see RerunSafety.Analyze). The mode below is the P2.2 answer only.
         if (IsRequiredTransaction(package.ExecutionSemantics.TransactionOption))
             return PackageTransactionMode.WholePackage;
 

@@ -1180,7 +1180,9 @@ public static partial class PackageGenerator
             Flows: plan.Flows.Select(f => new ReadmeFlowSection(f.TaskName, f.Pipeline)).ToList(),
             TestFiles: testFiles,
             TestCoverageNotes: testCoverageNotes,
-            Gaps: gaps);
+            Gaps: gaps,
+            RerunSafety: plan.RerunSafety,
+            TransactionMode: plan.TransactionMode);
         files.Add(PackageReadmeEmitter.Emit(readmeRequest));
 
         // The test PROJECT file itself is only worth emitting once at least one starter

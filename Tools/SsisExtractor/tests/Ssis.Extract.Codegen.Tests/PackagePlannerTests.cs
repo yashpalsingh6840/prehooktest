@@ -98,7 +98,7 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
-        Assert.Empty(plan.Gaps);
+        Assert.Empty(plan.Gaps.Where(g => !g.Location.EndsWith(".RerunSafety", StringComparison.Ordinal)));
         // The Execute SQL Task lives INSIDE the Sequence Container -- proves nested pre-flow SQL
         // is an ordinary step (emitter rewrite phase 2: nothing is hoisted any more), folded into
         // the same flat Steps list a root-level one would be, and carries its real container path.
@@ -289,7 +289,7 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
-        Assert.Empty(plan.Gaps);
+        Assert.Empty(plan.Gaps.Where(g => !g.Location.EndsWith(".RerunSafety", StringComparison.Ordinal)));
         var flow = Assert.Single(plan.Flows);
         Assert.Equal("DFT_DataConversionDemo", flow.TaskName);
         Assert.Equal("DCONV_Types", flow.DataConversion?.Name);
@@ -305,7 +305,7 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
-        Assert.Empty(plan.Gaps);
+        Assert.Empty(plan.Gaps.Where(g => !g.Location.EndsWith(".RerunSafety", StringComparison.Ordinal)));
         var flow = Assert.Single(plan.Flows);
         Assert.Equal("DFT_CopyMapDemo", flow.TaskName);
         Assert.Equal("CPY_FullName", flow.CopyMap?.Name);
@@ -443,7 +443,7 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
-        Assert.Empty(plan.Gaps);
+        Assert.Empty(plan.Gaps.Where(g => !g.Location.EndsWith(".RerunSafety", StringComparison.Ordinal)));
 
         var setCutoff = Assert.Single(plan.Steps.OfType<ExpressionStep>(), s => s.TaskName == "EXPR_SetCutoff");
         Assert.Equal("User::TargetETLCutoffTime", setCutoff.SsisVariableName);
@@ -473,7 +473,7 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
-        Assert.Empty(plan.Gaps);
+        Assert.Empty(plan.Gaps.Where(g => !g.Location.EndsWith(".RerunSafety", StringComparison.Ordinal)));
 
         var trim = Assert.Single(plan.Steps.OfType<ExpressionStep>(), s => s.TaskName == "EXPR_TrimMilliseconds");
         Assert.Equal("User::TargetETLCutoffTime", trim.SsisVariableName);
@@ -501,7 +501,7 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
-        Assert.Empty(plan.Gaps);
+        Assert.Empty(plan.Gaps.Where(g => !g.Location.EndsWith(".RerunSafety", StringComparison.Ordinal)));
         var flow = Assert.Single(plan.Flows);
         Assert.Equal("DFT_ConditionalSplitDemo", flow.TaskName);
         Assert.NotNull(flow.ConditionalSplit);
@@ -541,7 +541,7 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
-        Assert.Empty(plan.Gaps);
+        Assert.Empty(plan.Gaps.Where(g => !g.Location.EndsWith(".RerunSafety", StringComparison.Ordinal)));
         var flow = Assert.Single(plan.Flows);
         Assert.NotNull(flow.ConditionalSplit);
 
@@ -625,7 +625,7 @@ public class PackagePlannerTests
         // ran them concurrently -- the emitter rewrite's phase 7 now generates real concurrency
         // for that shape too (see PackageStep.Wave), rather than reporting a "flattened to
         // sequential" advisory the way it used to. Neither flat-file flow gaps.
-        Assert.Empty(plan.Gaps);
+        Assert.Empty(plan.Gaps.Where(g => !g.Location.EndsWith(".RerunSafety", StringComparison.Ordinal)));
         Assert.Equal(3, plan.Flows.Count);
 
         var delimitedFlow = Assert.Single(plan.Flows, f => f.TaskName == "DFT_ExportDelimited");
@@ -649,7 +649,7 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
-        Assert.Empty(plan.Gaps);
+        Assert.Empty(plan.Gaps.Where(g => !g.Location.EndsWith(".RerunSafety", StringComparison.Ordinal)));
         var flow = Assert.Single(plan.Flows);
         Assert.NotNull(flow.ConditionalSplit);
         Assert.Equal(2, flow.ConditionalSplit!.Branches.Count);
@@ -682,7 +682,7 @@ public class PackagePlannerTests
         // constraint between them, so SSIS ran them concurrently -- now generated as real
         // concurrency (see PackageStep.Wave) rather than a "flattened to sequential" advisory.
         // No ForEach-Loop-specific gap either.
-        Assert.Empty(plan.Gaps);
+        Assert.Empty(plan.Gaps.Where(g => !g.Location.EndsWith(".RerunSafety", StringComparison.Ordinal)));
         var loopStep = Assert.Single(plan.Steps, s => s is ForEachFileLoopStep);
         var loop = ((ForEachFileLoopStep)loopStep).Loop;
 
@@ -710,7 +710,7 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
-        Assert.Empty(plan.Gaps);
+        Assert.Empty(plan.Gaps.Where(g => !g.Location.EndsWith(".RerunSafety", StringComparison.Ordinal)));
         Assert.Empty(plan.Flows); // deliberately NOT duplicated into plan.Flows -- see PackagePlan.Flows' own doc comment
         var loopStep = Assert.Single(plan.Steps, s => s is ForEachDataFlowLoopStep);
         var loop = ((ForEachDataFlowLoopStep)loopStep).Loop;
@@ -760,7 +760,7 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
-        Assert.Empty(plan.Gaps);
+        Assert.Empty(plan.Gaps.Where(g => !g.Location.EndsWith(".RerunSafety", StringComparison.Ordinal)));
         Assert.Empty(plan.Flows); // deliberately NOT duplicated into plan.Flows -- mirrors ForEachDataFlowLoopStep
         var loopStep = Assert.Single(plan.Steps, s => s is ForLoopStep);
         var loop = ((ForLoopStep)loopStep).Loop;
@@ -790,7 +790,7 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
-        Assert.Empty(plan.Gaps);
+        Assert.Empty(plan.Gaps.Where(g => !g.Location.EndsWith(".RerunSafety", StringComparison.Ordinal)));
         var flow = Assert.Single(plan.Flows);
         Assert.NotNull(flow.Aggregate);
         Assert.Equal("AGG_ByRegion", flow.Aggregate!.Component.Name);
@@ -837,7 +837,7 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
-        Assert.Empty(plan.Gaps);
+        Assert.Empty(plan.Gaps.Where(g => !g.Location.EndsWith(".RerunSafety", StringComparison.Ordinal)));
         var flow = Assert.Single(plan.Flows);
         Assert.NotNull(flow.Aggregate);
         var groupBy = Assert.Single(flow.Aggregate!.GroupByColumns);
@@ -880,7 +880,7 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
-        Assert.Empty(plan.Gaps);
+        Assert.Empty(plan.Gaps.Where(g => !g.Location.EndsWith(".RerunSafety", StringComparison.Ordinal)));
         var flow = Assert.Single(plan.Flows);
         Assert.NotNull(flow.ExcelSource);
         Assert.Equal("Excel Source", flow.ExcelSource!.Name);
@@ -899,7 +899,7 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
-        Assert.Empty(plan.Gaps);
+        Assert.Empty(plan.Gaps.Where(g => !g.Location.EndsWith(".RerunSafety", StringComparison.Ordinal)));
         var flow = Assert.Single(plan.Flows);
         Assert.NotNull(flow.XmlSource);
         Assert.Equal("XML Source", flow.XmlSource!.Name);
@@ -918,7 +918,7 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
-        Assert.Empty(plan.Gaps);
+        Assert.Empty(plan.Gaps.Where(g => !g.Location.EndsWith(".RerunSafety", StringComparison.Ordinal)));
         var flow = Assert.Single(plan.Flows);
         Assert.NotNull(flow.OleDbCommand);
         Assert.Equal("OLECMD_SetFlag", flow.OleDbCommand!.Component.Name);
@@ -1020,7 +1020,7 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
-        Assert.Empty(plan.Gaps);
+        Assert.Empty(plan.Gaps.Where(g => !g.Location.EndsWith(".RerunSafety", StringComparison.Ordinal)));
         var flow = Assert.Single(plan.Flows);
         Assert.NotNull(flow.Multicast);
         Assert.Equal(2, flow.Multicast!.Branches.Count);
@@ -1469,7 +1469,7 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
-        Assert.Empty(plan.Gaps);
+        Assert.Empty(plan.Gaps.Where(g => !g.Location.EndsWith(".RerunSafety", StringComparison.Ordinal)));
         var flow = Assert.Single(plan.Flows);
         Assert.Equal("OLEDST_Target", flow.DestinationComponent.Name);
         Assert.NotNull(flow.ErrorRedirect);
@@ -1793,7 +1793,7 @@ public class PackagePlannerTests
         // The main output's own destination is completely unaffected -- both are generatable
         // from the SAME flow, not a gap.
         Assert.Equal("OLE DB Destination", flow.DestinationComponent.Name);
-        Assert.Empty(plan.Gaps);
+        Assert.Empty(plan.Gaps.Where(g => !g.Location.EndsWith(".RerunSafety", StringComparison.Ordinal)));
     }
 
     [Fact]

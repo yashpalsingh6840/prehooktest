@@ -319,7 +319,7 @@ public class PackageGeneratorTests
         Assert.Contains("await package.DFT_Load(uow, CancellationToken.None);", dataFlowTestFile.Content);
 
         // Only the two unavoidable, non-blocking advisories -- no cross-database gap at all.
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.All(result.Gaps, g => Assert.False(g.IsBlocking));
         Assert.DoesNotContain(result.Gaps, g => g.Reason.Contains("separate source connection is not supported"));
     }
@@ -362,7 +362,7 @@ public class PackageGeneratorTests
         // The only two real gaps: the unavoidable, non-blocking Notification one, and a
         // LocalFileSourceData gap for the CSV source (Docs/Generated-Tests-Plan.md phase 3) --
         // neither related to ExpressionTask at all.
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         var notificationGap = Assert.Single(result.Gaps, g => g.Location == "SyntheticExpressionTask.Notification");
         Assert.False(notificationGap.IsBlocking);
         var localDataGap = Assert.Single(result.Gaps, g => g.Kind == GapKind.LocalFileSourceData);
@@ -465,7 +465,7 @@ public class PackageGeneratorTests
 
         // Two expected gaps: the SqlCommand-mode column-name assumption, and the unavoidable
         // Notification one.
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.Contains(result.Gaps, g => g.Reason.Contains("assumes each result-set column is named/aliased"));
         Assert.Contains(result.Gaps, g => g.Location == "SyntheticOleDbSourceTransform.Notification");
     }
@@ -517,7 +517,7 @@ public class PackageGeneratorTests
 
         // Two expected gaps: the SqlCommand-mode column-name assumption, and the unavoidable
         // Notification one -- same shape as every other SqlCommand-sourced flow's own test.
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.Contains(result.Gaps, g => g.Reason.Contains("assumes each result-set column is named/aliased"));
         Assert.Contains(result.Gaps, g => g.Location == "SyntheticDataConversion.Notification");
     }
@@ -559,7 +559,7 @@ public class PackageGeneratorTests
 
         // Two expected gaps: the SqlCommand-mode column-name assumption, and the unavoidable
         // Notification one -- same shape as every other SqlCommand-sourced flow's own test.
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.Contains(result.Gaps, g => g.Reason.Contains("assumes each result-set column is named/aliased"));
         Assert.Contains(result.Gaps, g => g.Location == "SyntheticCopyMap.Notification");
     }
@@ -604,7 +604,7 @@ public class PackageGeneratorTests
 
         // Two expected gaps: the SqlCommand-mode column-name assumption, and the unavoidable
         // Notification one -- same shape as every other SqlCommand-sourced flow's own test.
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.Contains(result.Gaps, g => g.Reason.Contains("assumes each result-set column is named/aliased"));
         Assert.Contains(result.Gaps, g => g.Location == "SyntheticDataConversionTypes.Notification");
     }
@@ -643,7 +643,7 @@ public class PackageGeneratorTests
         CodeAssertions.AssertNoSyntaxErrors(transformFile.Content);
         CodeAssertions.AssertNoSyntaxErrors(ssisFnFile.Content);
 
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.Contains(result.Gaps, g => g.Reason.Contains("assumes each result-set column is named/aliased"));
         Assert.Contains(result.Gaps, g => g.Location == "SyntheticDataConversionTypes2.Notification");
     }
@@ -724,7 +724,7 @@ public class PackageGeneratorTests
         // gaps for TenureDays, one per branch (Valid/Invalid), both hitting the identical
         // "not attempted" pilot-scope limit the single-destination case already states, since
         // BOTH branches independently reference the same Data-Conversion-produced SignupDate_dt.
-        Assert.Equal(5, result.Gaps.Count);
+        Assert.Equal(6, result.Gaps.Count);
         Assert.Contains(result.Gaps, g => g.Reason.Contains("assumes each result-set column is named/aliased"));
         Assert.Contains(result.Gaps, g => g.Location == "SyntheticDataConversionSplit.Notification");
         Assert.Contains(result.Gaps, g => g.Location == "CSPLIT_ValidityRouter" && g.Reason.Contains("unresolved reference"));
@@ -776,7 +776,7 @@ public class PackageGeneratorTests
 
         // Two expected gaps: the SqlCommand-mode column-name assumption, and the unavoidable
         // Notification one -- same shape as every other SqlCommand-sourced flow's own test.
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.Contains(result.Gaps, g => g.Reason.Contains("assumes each result-set column is named/aliased"));
         Assert.Contains(result.Gaps, g => g.Location == "SyntheticStringToIntCoercion.Notification");
     }
@@ -875,7 +875,7 @@ public class PackageGeneratorTests
         // Only the two unavoidable/non-blocking gaps -- the SqlCommand column-name assumption
         // and Notification. Confirms PortfolioDigest.IsBlockingGap would count this package as
         // fully generatable (0 blocking gaps), not just "produces some files".
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.All(result.Gaps, g => Assert.False(g.IsBlocking));
     }
 
@@ -990,7 +990,7 @@ public class PackageGeneratorTests
         // Two expected gaps: the SqlCommand-mode column-name assumption (same as every
         // AccessMode=2 OLE DB Source, see BuildSqlFlowSource), and the unavoidable Notification
         // one -- both branches and the router all resolved cleanly, no split-specific gap.
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.Contains(result.Gaps, g => g.Reason.Contains("assumes each result-set column is named/aliased"));
         Assert.Contains(result.Gaps, g => g.Location == "SyntheticConditionalSplit.Notification");
     }
@@ -1061,7 +1061,7 @@ public class PackageGeneratorTests
         // Four expected gaps: the SqlCommand-mode column-name assumption on all three OLE DB
         // Sources, and the unavoidable Notification one -- the old parallelism advisory is gone
         // now that real concurrency is generated, and neither flat-file flow reports its own gap.
-        Assert.Equal(4, result.Gaps.Count);
+        Assert.Equal(5, result.Gaps.Count);
         Assert.Equal(3, result.Gaps.Count(g => g.Reason.Contains("assumes each result-set column is named/aliased")));
         Assert.Contains(result.Gaps, g => g.Location == "SyntheticFlatFileDestination.Notification");
     }
@@ -1148,7 +1148,7 @@ public class PackageGeneratorTests
 
         // Only the two unavoidable/non-blocking gaps -- the SqlCommand column-name assumption
         // and Notification.
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.All(result.Gaps, g => Assert.False(g.IsBlocking));
     }
 
@@ -1198,7 +1198,7 @@ public class PackageGeneratorTests
         // resulting SQL, same as the real SSIS package). The old parallelism advisory is gone now
         // that DFT_Load/FEL_SampleFiles run as real concurrency; no ForEach-Loop-specific
         // BLOCKING gap either -- this one is deliberately advisory, not a "fix".
-        Assert.Equal(3, result.Gaps.Count);
+        Assert.Equal(4, result.Gaps.Count);
         Assert.All(result.Gaps, g => Assert.False(g.IsBlocking));
         Assert.Contains(result.Gaps, g => g.Reason.Contains("splices the loop's own variable inside a quoted literal", StringComparison.Ordinal));
     }
@@ -1247,7 +1247,7 @@ public class PackageGeneratorTests
         // this point with NO starter test coverage AND no acknowledgment at all (unlike every
         // other flow shape, which degrades to an honest advisory when it can't test something).
         // No test files exist beyond RunAsyncTests.cs (asserted separately below).
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         var testOracleGap = Assert.Single(result.Gaps, g => g.Kind == GapKind.TestOracle);
         Assert.False(testOracleGap.IsBlocking);
         Assert.Contains("no starter test coverage in this pilot", testOracleGap.Reason);
@@ -1305,7 +1305,7 @@ public class PackageGeneratorTests
         // coverage in this pilot" TestOracle advisory GenerateForEachDataFlowLoop's own identical
         // loop-body shape gets (a For Loop Container has no Tier-A sample file to synthesize
         // either -- the source path is computed per iteration, not a static location).
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         var testOracleGap = Assert.Single(result.Gaps, g => g.Kind == GapKind.TestOracle);
         Assert.False(testOracleGap.IsBlocking);
         Assert.Contains("no starter test coverage in this pilot", testOracleGap.Reason);
@@ -1340,7 +1340,7 @@ public class PackageGeneratorTests
 
         // Only the two unavoidable/non-blocking gaps -- the SqlCommand column-name assumption
         // on the source, and Notification. No numeric-mismatch gap for any of the three columns.
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.All(result.Gaps, g => Assert.False(g.IsBlocking));
     }
 
@@ -1368,7 +1368,7 @@ public class PackageGeneratorTests
 
         // Only the two unavoidable/non-blocking gaps -- the SqlCommand column-name assumption
         // on the source, and Notification. No numeric-mismatch gap for the Val column.
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.All(result.Gaps, g => Assert.False(g.IsBlocking));
     }
 
@@ -1410,7 +1410,7 @@ public class PackageGeneratorTests
 
         // Only the two unavoidable/non-blocking gaps -- the SqlCommand column-name assumption
         // on the source, and Notification.
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.All(result.Gaps, g => Assert.False(g.IsBlocking));
     }
 
@@ -1455,7 +1455,7 @@ public class PackageGeneratorTests
 
         // Only the two unavoidable/non-blocking gaps -- the SqlCommand column-name assumption
         // on the source, and Notification.
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.All(result.Gaps, g => Assert.False(g.IsBlocking));
     }
 
@@ -1495,7 +1495,7 @@ public class PackageGeneratorTests
         // Column needed, and no numeric-type-mismatch gap either, since this fixture's own
         // CustomerID is FLOAT (matching the worksheet's real r8 type exactly, unlike
         // RBC_Demo_ETL's own INT column).
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.Single(result.Gaps, g => g.Location == "SyntheticExcelSource.Notification");
         Assert.Single(result.Gaps, g => g.Kind == GapKind.LocalFileSourceData);
     }
@@ -1534,7 +1534,7 @@ public class PackageGeneratorTests
 
         // The unavoidable, non-blocking Notification gap plus a LocalFileSourceData gap (XML has
         // no Tier-A synthesizer at all, same reason Excel doesn't) -- no Derived Column needed.
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.Single(result.Gaps, g => g.Location == "SyntheticXmlSource.Notification");
         Assert.Single(result.Gaps, g => g.Kind == GapKind.LocalFileSourceData);
     }
@@ -1566,7 +1566,7 @@ public class PackageGeneratorTests
             classFile.Content);
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.Single(result.Gaps, g => g.Location == "SyntheticExcelSourceSqlCommand.Notification");
         Assert.Single(result.Gaps, g => g.Kind == GapKind.LocalFileSourceData);
     }
@@ -1622,7 +1622,7 @@ public class PackageGeneratorTests
             classFile.Content);
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.Single(result.Gaps, g => g.Location == "SyntheticExcelSourceSqlCommandWhere.Notification");
         Assert.Single(result.Gaps, g => g.Kind == GapKind.LocalFileSourceData);
     }
@@ -1662,7 +1662,7 @@ public class PackageGeneratorTests
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 
         // Only the unavoidable non-blocking gaps: the SqlCommand-mode advisory and Notification.
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.Contains(result.Gaps, g => g.Location == "SyntheticOleDbCommand.Notification");
     }
 
@@ -1693,7 +1693,7 @@ public class PackageGeneratorTests
         // (this fixture's post-flow reader) plus its own companion TEST-ORACLE gap
         // (Docs/Generated-Tests-Plan.md phase 3 -- "a filled seam is human logic"), and
         // Notification -- none about RC_RowsLoaded itself.
-        Assert.Equal(4, result.Gaps.Count);
+        Assert.Equal(5, result.Gaps.Count);
         Assert.DoesNotContain(result.Gaps, g => g.Location.Contains("RC_RowsLoaded", StringComparison.Ordinal));
         Assert.Single(result.Gaps, g => g.Kind == GapKind.TestOracle);
     }
@@ -1728,7 +1728,7 @@ public class PackageGeneratorTests
 
         // No numeric-passthrough-coercion gap for the flat file branch's own ID column -- only
         // the unavoidable non-blocking gaps (SqlCommand-mode advisory, Notification).
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.Contains(result.Gaps, g => g.Location == "SyntheticMulticast.Notification");
     }
 
@@ -1770,7 +1770,7 @@ public class PackageGeneratorTests
         // own doc comment for why a Derived-Column-less flow is NOT a gap for this component).
         // Only the two unavoidable non-blocking gaps remain (SqlCommand-mode advisory,
         // Notification).
-        Assert.Equal(2, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.DoesNotContain(result.Gaps, g => g.IsBlocking);
         Assert.Contains(result.Gaps, g => g.Location == "SyntheticPctSampling.Notification");
     }

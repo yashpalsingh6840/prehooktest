@@ -68,6 +68,14 @@ fully generatable without it.
 | — | `FF_SRC_EmployeesSourceTests.cs` | Source-File | enumerates ReadAsync over the emitted Tier-A sample file; asserts row count and the first row's columns. A real-data Integration read needs its own LOCAL-DATA fill. |
 | 2 | `DFT_LoadEmployeesStepDataFlowTests.cs` | DataFlowTask | reconstructs the flow's real source/transform/sink (Tier-A sample data) and asserts at least one row was bulk-inserted -- proves the whole pipeline composes correctly, not just its isolated pieces. |
 
+## Rerun safety
+
+Transaction mode: PerTask -- every destination is rerun-safe, so each task commits on its own, as SSIS does.
+
+| Destination | Target | Verdict | Reason |
+|---|---|---|---|
+| OLEDST_Employee | [dbo].[Employee] | Safe | truncated by 'SQL_TruncateTarget' earlier in this package |
+
 ## Where things live
 
 - `TestDoubles/` (in `{Package}.Tests/`) -- `FakeUnitOfWork`/`RecordingNotifier`/
