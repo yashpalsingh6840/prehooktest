@@ -75,7 +75,7 @@ public class DomainNamingTests
     public void DomainNaming_PackageMembers_LookupThenAggregate_UsesLookupFieldAndSourceNames()
     {
         // P3.4 (F.4 #6): LKP_Country's cache field is _countryLookup under --naming domain. The Lookup
-        // unit field (lKP_CountryCacheUnit) and the cache class have no F.2 rule, so they keep ssis names.
+        // unit field follows the F.6.3 unit class (countryLookupUnit, P3.9a); the cache and unit classes are F.6.3.
         var package = LoadSyntheticFixture("SyntheticLookupThenAggregate.dtsx");
         var domain = PackageGenerator.Generate(package, namespacePrefix: null, naming: NamingComponentBuilder.Build(package));
         var ssis = PackageGenerator.Generate(package, namespacePrefix: null);
@@ -83,8 +83,9 @@ public class DomainNamingTests
         var domainText = domain.Files.Single(f => f.RelativePath == "SyntheticLookupThenAggregate.cs").Content;
         var ssisText = ssis.Files.Single(f => f.RelativePath == "SyntheticLookupThenAggregate.cs").Content;
 
-        Assert.Contains("private ILookupCache<string, LKP_CountryCache.ReferenceRow> _countryLookup = null!;", domainText);
-        Assert.Contains("lKP_CountryCacheUnit = new LKP_Country(_countryLookup);", domainText);
+        // P3.9a (F.6.3): the cache class is CountryLookup and the unit class CountryLookupUnit under domain naming.
+        Assert.Contains("private ILookupCache<string, CountryLookup.ReferenceRow> _countryLookup = null!;", domainText);
+        Assert.Contains("countryLookupUnit = new CountryLookupUnit(_countryLookup);", domainText);
         Assert.Contains("internal async Task LookupAndAggregate(", domainText);
         Assert.Contains("internal IRowSource<SyntheticLookupThenAggregateSourceSqlRow> ReadSyntheticLookupThenAggregateSource(", domainText);
         Assert.Contains("private ILookupCache<string, LKP_CountryCache.ReferenceRow> lKP_CountryCache = null!;", ssisText);
@@ -110,8 +111,13 @@ public class DomainNamingTests
         // P3.3 router or transform site applies here, so the transform file names must match exactly.
         static IEnumerable<string> MappingPaths(IEnumerable<string> paths) =>
             paths.Where(p => p.StartsWith("Mapping/", StringComparison.Ordinal)).OrderBy(p => p, StringComparer.Ordinal);
-        Assert.Equal(
-            MappingPaths(ssis.Files.Select(f => f.RelativePath)),
-            MappingPaths(domainFiles));
+        // P3.9a (F.6.3, F.2): the Lookup cache and unit classes are renamed under domain naming. Every other
+        // Mapping/ path must match the ssis set exactly.
+        var expected = MappingPaths(ssis.Files.Select(f => f.RelativePath))
+            .Select(p => p.Replace("Mapping/LKP_CountryCache.cs", "Mapping/CountryLookup.cs", StringComparison.Ordinal)
+                          .Replace("Mapping/LKP_Country.cs", "Mapping/CountryLookupUnit.cs", StringComparison.Ordinal))
+            .OrderBy(p => p, StringComparer.Ordinal)
+            .ToList();
+        Assert.Equal(expected, MappingPaths(domainFiles).ToList());
     }
 }

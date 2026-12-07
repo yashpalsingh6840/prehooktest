@@ -172,6 +172,38 @@ public sealed class NamingService
     /// <summary>F.4 #37: <c>SCD_DimCustomer</c> gets the unit class <c>DimCustomerScd</c>.</summary>
     public static string ScdUnit(string componentName) => Stripped(componentName) + "Scd";
 
+    /// <summary>F.6.1: the static holder class for a Derived Column, <c>DER_Enrich</c> becomes <c>EnrichDerivation</c>.</summary>
+    public static string DerivationClass(string componentName) => Stripped(componentName) + "Derivation";
+
+    /// <summary>F.6.2: the Merge Join row type, <c>MRG_CustomerContacts</c> becomes <c>CustomerContactsRow</c>.
+    /// The mapper keeps <see cref="MapperName"/> (F.4 #10).</summary>
+    public static string MergeJoinRow(string componentName) => Stripped(componentName) + "Row";
+
+    /// <summary>F.6.3: the Lookup unit class (logic over the cache), <c>LKP_Country</c> becomes <c>CountryLookupUnit</c>.
+    /// The cache class itself keeps <see cref="LookupClass"/> (F.4 #6).</summary>
+    public static string LookupUnit(string componentName) => Stripped(componentName) + "LookupUnit";
+
+    /// <summary>F.6.4: the flat-file destination entity, from the owning Data Flow Task name:
+    /// <c>DFT_ExportCustomers</c> becomes <c>ExportCustomersRecord</c>. Its transform is <c>{Entity}Transform</c>.</summary>
+    public static string FlatFileRecord(string dataFlowName) => Stripped(dataFlowName) + "Record";
+
+    /// <summary>F.6.5 and F.6.6: a Multicast or SCD branch transform, <c>MCAST_FixedRows</c> + output <c>Output 1</c>
+    /// becomes <c>FixedRowsOutput1Transform</c>; <c>SCD_DimCustomer</c> + <c>Changing Attribute Updates</c> becomes
+    /// <c>DimCustomerChangingAttributeUpdatesTransform</c>.</summary>
+    public static string BranchOutputTransform(string componentName, string outputName) =>
+        Stripped(componentName) + Pascal(outputName) + "Transform";
+
+    /// <summary>F.6.7: the Percentage Sampling router is the F.2 stripped name plus <c>Router</c>, so
+    /// <c>PCT_Sample</c> becomes <c>PCTSampleRouter</c>. <c>PCT</c> and <c>MC</c> are NOT in the F.1 prefix list,
+    /// so they survive stripping (deliberate: F.1 is not extended in P3.9a). Adding them is a separate decision.</summary>
+    public static string SamplingRouterName(string componentName) => Stripped(componentName) + "Router";
+
+    /// <summary>F.6 batch rule: resolves unit-name candidates across one package with the F.3 collision rules
+    /// (lowest RefId keeps the bare name; others take the owning Data Flow qualifier, then a numeric suffix).
+    /// Pure and deterministic (ordinal RefId order), so two generations of one package match (D10).</summary>
+    public static IReadOnlyDictionary<string, string> ResolveUnitNames(IEnumerable<(NamingComponent Component, string Candidate)> items) =>
+        ResolveCollisions(items.Select(i => (i.Component, Candidate: Sanitize(i.Candidate))));
+
     // ---------------------------------------------------------------- F.1 stripping and PascalCase
 
     /// <summary>F.1: the stripped, PascalCase name, with no collision handling. Keywords are escaped as <c>@kw</c>.

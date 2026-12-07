@@ -34,7 +34,10 @@ public static class ComponentMapEmitter
         IReadOnlyList<ComponentMethodEntry> methodInventory,
         IReadOnlyList<GeneratedFile> files,
         IReadOnlyList<GeneratedFile> testFiles,
-        IReadOnlyList<GenerationGap> gaps)
+        IReadOnlyList<GenerationGap> gaps,
+        // P3.9a: --naming domain. Null (ssis mode) keeps every name below exactly as before. Non-null maps
+        // the F.6 identifiers (Lookup unit, PctSampling router) back to the components they belong to.
+        NamingService? naming = null)
     {
         // Same single-queue, first-in-order matching PackageReadmeEmitter uses for its own "C# unit"
         // column, so a duplicate default SSIS name resolves to the same entry in both documents.
@@ -63,7 +66,7 @@ public static class ComponentMapEmitter
                 var comp = byId[refId];
                 var seq = order.LevelByRefId[refId];
                 var entry = queues.TryGetValue(comp.Name, out var q) && q.Count > 0 ? q.Dequeue() : null;
-                var resolved = Resolve(comp, entry, flow, files, mappingClassNames, lookups, methodInventory, hasMergeJoin, hasScd);
+                var resolved = Resolve(comp, entry, flow, files, mappingClassNames, lookups, methodInventory, hasMergeJoin, hasScd, naming);
                 var tests = resolved.Identifiers is { Count: > 0 }
                     ? testFiles.Where(t => MatchesAny(TestStem(t.RelativePath), resolved.Identifiers)).Select(t => Path.GetFileName(t.RelativePath)).ToList()
                     : new List<string>();
@@ -93,7 +96,8 @@ public static class ComponentMapEmitter
         Dictionary<string, ComponentMethodEntry> lookups,
         IReadOnlyList<ComponentMethodEntry> methodInventory,
         bool flowHasMergeJoin,
-        bool flowHasScd)
+        bool flowHasScd,
+        NamingService? naming = null)
     {
         var type = comp.ComponentClassId;
 
@@ -109,7 +113,7 @@ public static class ComponentMapEmitter
         // Lookup: the Lookup unit is generated under the component's own sanitized name.
         if (type == "Microsoft.Lookup" && lookups.TryGetValue(comp.Name, out _))
         {
-            var lookupUnit = PackageGenerator.SanitizeIdentifier(comp.Name);
+            var lookupUnit = naming is null ? PackageGenerator.SanitizeIdentifier(comp.Name) : NamingService.LookupUnit(comp.Name); // P3.9a (F.6.3)
             if (mappingClassNames.Contains(lookupUnit)) return new Resolution(lookupUnit, [lookupUnit], null);
         }
 
@@ -151,6 +155,13 @@ public static class ComponentMapEmitter
                 return new Resolution("—", null, "folded (converted inline by the destination transform)");
             case "Microsoft.OLEDBCommand" when flowHasScd:
                 return new Resolution("—", null, "folded (SCD branch command, run inside the SCD step)");
+            case "Microsoft.PctSampling" when naming is not null:
+            {
+                // P3.9a (F.6.7): domain-only. The ssis-mode router name is not mapped here, so ssis output stays identical.
+                var sampling = NamingService.SamplingRouterName(comp.Name);
+                if (mappingClassNames.Contains(sampling)) return new Resolution(sampling, [sampling], null);
+                break;
+            }
             case "Microsoft.ConditionalSplit":
             {
                 var router = PackageGenerator.SanitizeIdentifier(comp.Name) + "Router";

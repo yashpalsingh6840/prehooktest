@@ -67,6 +67,11 @@ public sealed record TransformRequest(
 /// unique class name via <see cref="ReserveName"/> rather than silently colliding.</summary>
 public sealed class ComponentHolderRegistry
 {
+    /// <summary>P3.9a (Appendix F.6). Null keeps ssis names for Derived Column holders (DER_*) and Data
+    /// Conversion holders (DCONV_*); non-null (--naming domain) derives them via F.6.1 and F.2. Set once by
+    /// <c>PackageGenerator.Generate</c>, the registry's only constructor site.</summary>
+    public NamingService? Naming { get; init; }
+
     private readonly HashSet<string> _usedNames = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _reservedNameByRefId = new(StringComparer.Ordinal);
     private readonly HashSet<string> _emittedRefIds = new(StringComparer.Ordinal);
@@ -462,7 +467,7 @@ public static class TransformEmitter
                     // naming table. The method itself keeps the destination's own external column
                     // name (no "Compute" prefix, matching the plan's own worked example --
                     // "DER_Enrich.FullName(row, ctx)").
-                    var ownerClassName = holders.ReserveName(derivedColumn.OwnerComponentRefId, PackageGenerator.SanitizeIdentifier(derivedColumn.OwnerComponentName));
+                    var ownerClassName = holders.ReserveName(derivedColumn.OwnerComponentRefId, holders.Naming is null ? PackageGenerator.SanitizeIdentifier(derivedColumn.OwnerComponentName) : NamingService.DerivationClass(derivedColumn.OwnerComponentName));
                     if (!holderMethodsByRefId.TryGetValue(derivedColumn.OwnerComponentRefId, out var holder))
                         holderMethodsByRefId[derivedColumn.OwnerComponentRefId] = holder = (ownerClassName, []);
                     AddComputeMethod(holder.Lines, destId, returnType, request.RowTypeName, expr, friendlyComment);
@@ -1216,7 +1221,7 @@ public static class TransformEmitter
             return null;
         }
 
-        var className = holders.ReserveName(dataConversion.RefId, PackageGenerator.SanitizeIdentifier(dataConversion.Name));
+        var className = holders.ReserveName(dataConversion.RefId, holders.Naming is null ? PackageGenerator.SanitizeIdentifier(dataConversion.Name) : NamingService.Conversion(dataConversion.Name));
         holders.RecordDirectUnit(dataConversion.RefId, dataConversion.Name, className);
         foreach (var method in methods) holders.RecordMethod(dataConversion.RefId, method.MethodName);
         GeneratedFile? newFile = null;

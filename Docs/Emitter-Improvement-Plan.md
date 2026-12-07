@@ -2411,3 +2411,27 @@ default ("OLE DB Source", "Flat File Source", "OLE DB Destination") or empty, us
 The exact strings depend on the fixture's component names: **read them from the fixture's README
 "Data flow detail" table, apply F.1–F.3, and assert the result.** This is a mechanical application of the
 rules, not a design choice.
+
+### F.6 Rules for identifiers F.1–F.5 did not cover (P3.9a)
+Conservative: each rule reuses F.1's `Stripped` name and adds one role suffix. Nothing here changes an F.1–F.5
+result. `NamingService` implements every rule (`DerivationClass`, `MergeJoinRow`, `LookupUnit`, `FlatFileRecord`,
+`BranchOutputTransform`, `SamplingRouterName`, and the batch `ResolveUnitNames`).
+
+| Kind | Rule | Example |
+|---|---|---|
+| F.6.1 Derived Column static holder class (`DER_*`) | `Stripped` + `Derivation` | `DER_Enrich` → `EnrichDerivation` |
+| F.6.2 Merge Join row type (mapper keeps F.4 #10) | `Stripped` + `Row` | `MRG_CustomerContacts` → `CustomerContactsRow`, mapper `CustomerContactsMapper` |
+| F.6.3 Lookup unit class (cache class keeps F.2) | `Stripped` + `LookupUnit`; cache class = F.2 `Stripped` + `Lookup` | `LKP_Country` → unit `CountryLookupUnit`, cache `CountryLookup` |
+| F.6.4 Flat-file destination entity (its `{Entity}Transform` follows) | `Stripped(DataFlowTask)` + `Record` | `DFT_ExportCustomers` → `ExportCustomersRecord` |
+| F.6.5 Multicast branch transform | `Stripped(Multicast)` + `Pascal(OutputName)` + `Transform` | `MCAST_FixedRows`, output `Output 1` → `FixedRowsOutput1Transform` |
+| F.6.6 SCD branch transform | `Stripped(SCD)` + `Pascal(OutputName)` + `Transform` | `SCD_DimCustomer`, output `Changing Attribute Updates` → `DimCustomerChangingAttributeUpdatesTransform` |
+| F.6.7 PctSampling router | `Stripped` + `Router` | `PCT_Sample` → `PCTSampleRouter`. `PCT` and `MC` are NOT in the F.1 prefix list, so they survive stripping (`MC_Fanout` → `MCFanout...`). Extending F.1 is a separate decision. |
+| F.6.8 Collisions (batch) | F.3 applied by `ResolveUnitNames`: lowest RefId keeps the name; others take their Data Flow qualifier, then `2`, `3`, ... | ordinal RefId order, so the result is independent of input order |
+
+Scope of P3.9a: the static helpers and `ResolveUnitNames` are implemented and unit-tested. Call sites under
+`--naming domain`: F.6.1 and F.6.2 (holder names via `ComponentHolderRegistry.Naming`; F.6.2 at the Merge Join
+generator), F.6.3 (Lookup unit classes, both Lookup flows), F.6.4 (flat-file entity, both sites), F.6.5 (Multicast),
+F.6.6 (SCD branch transforms), F.6.7 (PctSampling router). `component-map.md` maps the F.6.3 Lookup unit and the
+F.6.7 PctSampling router (domain only; ssis mode unchanged). Not yet done: `ResolveUnitNames` is not threaded into
+the per-package generation sites. Each site uses its single-name helper plus the existing emitter-level
+`Reserve`/`ReserveName`, so a cross-DFT collision of two new names in one package is still open.

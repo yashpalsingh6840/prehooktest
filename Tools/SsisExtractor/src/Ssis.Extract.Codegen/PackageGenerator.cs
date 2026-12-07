@@ -268,7 +268,7 @@ public static partial class PackageGenerator
         // doc comment. This is what lets a Derived Column shared upstream of a Conditional Split
         // (or reused across a Union-All-remerge pair of branches) get exactly ONE static holder
         // class, referenced identically from every branch that needs it.
-        var componentHolders = new ComponentHolderRegistry();
+        var componentHolders = new ComponentHolderRegistry { Naming = naming };
         // Entity name -> its own SQL destination component, for a single-destination flow's own
         // ordinary (non-Flat-File) sink -- populated here (where the destination component is
         // still directly in scope) and consumed AFTER PackageClassEmitter.Emit returns, since only
@@ -1295,7 +1295,7 @@ public static partial class PackageGenerator
         // U8 (Docs/Emitter-Improvement-Plan.md): component-map.md -- one row per SSIS component with
         // its C# unit, starter test file(s) and an honest status. Pure read of the same inventory,
         // files and gaps the README just used; it changes no other generated file.
-        var componentMap = ComponentMapEmitter.Emit(package.ObjectName, readmeRequest.Flows, readmeInventory, files, testFiles, gaps);
+        var componentMap = ComponentMapEmitter.Emit(package.ObjectName, readmeRequest.Flows, readmeInventory, files, testFiles, gaps, naming);
         files.Add(componentMap.File);
         componentMapRows = componentMap.Rows;
 
@@ -1431,7 +1431,8 @@ public static partial class PackageGenerator
     private static void HandleLookupFlow(PackageGenContext ctx, DataFlowPlan flow)
     {
         var lookup = flow.Lookup!;
-                    var cacheClassName = SanitizeIdentifier(lookup.Name) + "Cache";
+                    // P3.9a (F.6.8, F.2): under --naming domain the cache class is the F.2 Lookup class.
+                    var cacheClassName = ctx.Naming is null ? SanitizeIdentifier(lookup.Name) + "Cache" : NamingService.LookupClass(lookup.Name);
                     // The join key IS persisted after all -- on the Lookup's own input column, as a
                     // JoinToReferenceColumn custom property (see TryDeriveLookupJoinKey). A confirmed
                     // decision is only the FALLBACK, for a Lookup that genuinely lacks it.
@@ -1506,7 +1507,7 @@ public static partial class PackageGenerator
         var union = flow.Union!;
                     var unionFlow = GenerateUnionFlow(
                         ctx.Package, ctx.Namespace, flow, union, ctx.FileSourceEntries, ctx.Files, ctx.Tables, ctx.FunctionsUsed,
-                        ctx.PrimaryKeysByDestination, ctx.Gaps, ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams, ctx.Storage);
+                        ctx.PrimaryKeysByDestination, ctx.Gaps, ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams, ctx.Storage, ctx.Naming);
                     if (unionFlow is not null) ctx.WiredFlows[flow] = unionFlow;
                     if (unionFlow is not null) EmitUnionOrderUnit(ctx, union);
                     // U1: a union into a flat-file destination registers its sink exactly as the
@@ -1687,7 +1688,7 @@ public static partial class PackageGenerator
                 var isFlatFileDestination = flow.DestinationComponent.ComponentClassId == "Microsoft.FlatFileDestination";
 
                 var entityName = isFlatFileDestination
-                    ? SanitizeIdentifier(flow.TaskName)
+                    ? (ctx.Naming is null ? SanitizeIdentifier(flow.TaskName) : NamingService.FlatFileRecord(flow.TaskName)) // P3.9a (F.6.4)
                     : TryResolveEntityName(flow.TaskName, flow.DestinationComponent, ctx.Gaps);
                 if (entityName is null) return;
 
@@ -2320,8 +2321,9 @@ public static partial class PackageGenerator
         var leftRowTypeNamespace = leftSource is CsvFlowSource or FixedWidthFlowSource ? $"{ns}.Csv" : $"{ns}.Sql";
         var rightRowTypeNamespace = rightSource is CsvFlowSource or FixedWidthFlowSource ? $"{ns}.Csv" : $"{ns}.Sql";
 
-        var rowTypeName = baseName + "Row";
-        var mapperClassName = baseName + "Mapper";
+        // P3.9a (F.6.2, F.4 #10): under --naming domain the row type and mapper derive from the Merge Join component.
+        var rowTypeName = naming is null ? baseName + "Row" : NamingService.MergeJoinRow(mergeJoin.Component.Name);
+        var mapperClassName = naming is null ? baseName + "Mapper" : NamingService.MapperName(mergeJoin.Component.Name);
         var mergeJoinResult = MergeJoinEmitter.Emit(
             $"{ns}.Mapping", $"{ns}.Sql", $"{ns}.Ssis", rowTypeName, mapperClassName,
             leftRowTypeNamespace, leftRowTypeName, rightRowTypeNamespace, rightRowTypeName, mergeJoin);
@@ -2453,7 +2455,7 @@ public static partial class PackageGenerator
         List<FileSourceEntryRequest> fileSourceEntries, List<GeneratedFile> files, List<DbContextEmitter.TableSpec> tables, HashSet<string> functionsUsed,
         Dictionary<string, PrimaryKeyCandidateSpec> primaryKeysByDestination, List<GenerationGap> gaps,
         ref string? authMode, ref string? userId, ref string? targetServer, ref string? targetDatabase,
-        bool emitSeams, StorageMode storage = StorageMode.Local)
+        bool emitSeams, StorageMode storage = StorageMode.Local, NamingService? naming = null)
     {
         // Same isFlatFileDestination branching the single-destination path already has -- both
         // real probe fixtures for THIS round (gap-audit Phase 3.6) are Flat File destinations
@@ -2462,7 +2464,7 @@ public static partial class PackageGenerator
         // round already established), so this path must support it, not just OLE DB/ADO NET.
         var isFlatFileDestination = flow.DestinationComponent.ComponentClassId == "Microsoft.FlatFileDestination";
         var entityName = isFlatFileDestination
-            ? SanitizeIdentifier(flow.TaskName)
+            ? (naming is null ? SanitizeIdentifier(flow.TaskName) : NamingService.FlatFileRecord(flow.TaskName)) // P3.9a (F.6.4)
             : TryResolveEntityName(flow.TaskName, flow.DestinationComponent, gaps);
         if (entityName is null) return null;
 
@@ -2874,7 +2876,8 @@ public static partial class PackageGenerator
             // the entity-derived "{Entity}Transform"/"{Entity}{OutputName}Transform" this used to
             // be. A Multicast's own branch OutputNames are distinct by construction, so this is
             // always unique within one Multicast with no entityNameCounts check needed.
-            var branchTransformClassName = $"{SanitizeIdentifier(multicast.Component.Name)}_{SanitizeIdentifier(branch.OutputName)}";
+            // P3.9a (F.6.5): under --naming domain: stripped Multicast name plus the output name plus Transform.
+            var branchTransformClassName = naming is null ? $"{SanitizeIdentifier(multicast.Component.Name)}_{SanitizeIdentifier(branch.OutputName)}" : NamingService.BranchOutputTransform(multicast.Component.Name, branch.OutputName);
 
             FlowSinkSpec? sink = null;
             if (emittedDestinationRefIds.Add(branchDestination.RefId))
@@ -3036,7 +3039,8 @@ public static partial class PackageGenerator
         var (rowTypeName, programSource) = sourceResult.Value;
         var rowTypeNamespace = programSource is CsvFlowSource or FixedWidthFlowSource ? $"{ns}.Csv" : programSource is ExcelFlowSource ? $"{ns}.Excel" : programSource is XmlFlowSource ? $"{ns}.Xml" : $"{ns}.Sql";
 
-        var routerClassName = SanitizeIdentifier(pctSampling.Component.Name) + "SamplingRouter";
+        // P3.9a (F.6.7): under --naming domain the router takes the F.2 stripped name plus Router.
+        var routerClassName = naming is null ? SanitizeIdentifier(pctSampling.Component.Name) + "SamplingRouter" : NamingService.SamplingRouterName(pctSampling.Component.Name);
         var routerResult = PctSamplingRouterEmitter.Emit($"{ns}.Mapping", routerClassName, rowTypeNamespace, rowTypeName,
             pctSampling.Component.PctSampling?.SamplingValue ?? 0, pctSampling.Component.PctSampling?.SamplingSeed ?? 0);
         files.Add(routerResult.Files[0]);
@@ -3414,7 +3418,8 @@ public static partial class PackageGenerator
                 // Named after the SCD component and its own output, matching the 1-to-1
                 // component-to-function convention Multicast's own branch transforms already use --
                 // an SCD's output names are distinct by construction, so no collision counting.
-                transformClassName = $"{SanitizeIdentifier(scd.Component.Name)}_{SanitizeIdentifier(branchPlan.Branch.OutputName)}";
+                // P3.9a (F.6.6): under --naming domain: stripped SCD name plus the output name plus Transform.
+                transformClassName = naming is null ? $"{SanitizeIdentifier(scd.Component.Name)}_{SanitizeIdentifier(branchPlan.Branch.OutputName)}" : NamingService.BranchOutputTransform(scd.Component.Name, branchPlan.Branch.OutputName);
 
                 if (emittedDestinationRefIds.Add(destination.RefId))
                 {
@@ -3925,7 +3930,7 @@ public static partial class PackageGenerator
 
         // U5 (plan Wave U): the Lookup as a unit over its injected cache, built over this flow's own
         // input row type (the same type IsMatch/Match take at the no-match filter and the transform).
-        var lookupUnitClassName = SanitizeIdentifier(lookup.Name);
+        var lookupUnitClassName = naming is null ? SanitizeIdentifier(lookup.Name) : NamingService.LookupUnit(lookup.Name); // P3.9a (F.6.3)
         var lookupInputRowNamespace = rowTypeName.EndsWith("CsvRow", StringComparison.Ordinal) ? $"{ns}.Csv" : $"{ns}.Sql";
         var lookupJoinProperty = SanitizeIdentifier(joinKey.InputColumn);
         files.Add(LookupUnitEmitter.Emit($"{ns}.Mapping", lookupUnitClassName, cacheClassName, keyType.ClrTypeName,
@@ -4209,7 +4214,7 @@ public static partial class PackageGenerator
         var (sourceRowTypeName, innerSource) = sourceResult.Value;
         // U5 (plan Wave U): the composite's own Lookup unit, over its input row type (sourceRowTypeName),
         // the same type the Aggregate's LookupFilter IsMatch takes.
-        var compositeUnitClassName = SanitizeIdentifier(lookup.Name);
+        var compositeUnitClassName = naming is null ? SanitizeIdentifier(lookup.Name) : NamingService.LookupUnit(lookup.Name); // P3.9a (F.6.3)
         var compositeInputRowNamespace = sourceRowTypeName.EndsWith("CsvRow", StringComparison.Ordinal) ? $"{ns}.Csv" : $"{ns}.Sql";
         files.Add(LookupUnitEmitter.Emit($"{ns}.Mapping", compositeUnitClassName, cacheClassName, keyType.ClrTypeName,
             compositeInputRowNamespace, sourceRowTypeName, SanitizeIdentifier(joinKey.InputColumn)));
