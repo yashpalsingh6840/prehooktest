@@ -151,6 +151,25 @@ public static partial class PackageGenerator
     /// package never had any equivalent of, on the strength of nothing but "maybe someone
     /// configures it later." Opt in via `ssisx generate --notifications` once real recipients/SMTP
     /// settings actually exist.</param>
+    /// <summary>P3.9b (Appendix F.6.4 + F.3): under --naming domain a Multicast's Flat File branches are named
+    /// <c>{Stripped DFT}Record</c>. One Multicast can fan out to more than one distinct Flat File Destination, which
+    /// would collide on that name, so distinct destinations take ascending suffixes in RefId order (F.3 step 2).
+    /// Duplicate RefIds (two branches converging on one destination) keep a single name. Keyed by destination RefId.</summary>
+    internal static Dictionary<string, string> ResolveDomainFlatFileRecordNames(string taskName, IEnumerable<string> flatFileDestinationRefIds)
+    {
+        var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        var baseName = NamingService.FlatFileRecord(taskName);
+        var taken = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var refId in flatFileDestinationRefIds.Distinct(StringComparer.Ordinal).OrderBy(r => r, StringComparer.Ordinal))
+        {
+            var candidate = baseName;
+            var suffix = 1;
+            while (!taken.Add(candidate))
+                candidate = baseName + (++suffix).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            names[refId] = candidate;
+        }
+        return names;
+    }
     public static PackageGenerateResult Generate(PackageSpec package, string? namespacePrefix, GapDecisions? decisions = null, bool emitSeams = false, bool skipTests = false, bool includeNotifications = false, StorageMode storage = StorageMode.Local, NamingService? naming = null, string framework = "net10.0")
     {
         decisions ??= GapDecisions.None;
@@ -2828,6 +2847,11 @@ public static partial class PackageGenerator
 
         // Phase A: validate every branch and resolve its entity name, without emitting anything
         // yet -- same convergence-detection shape as GenerateConditionalSplitFlow's own Phase A.
+        // P3.9b (F.6.4 + F.3): under --naming domain every Flat File branch is named after the Data Flow Task.
+        var domainFlatFileNames = naming is null
+            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            : ResolveDomainFlatFileRecordNames(flow.TaskName, liveBranches.Select(b => b.Destination!)
+                .Where(d => d.ComponentClassId == "Microsoft.FlatFileDestination").Select(d => d.RefId));
         var entityNames = new List<string>();
         var branchIsFlatFile = new List<bool>();
         foreach (var branch in liveBranches)
@@ -2850,7 +2874,7 @@ public static partial class PackageGenerator
             // relies on. Transform class naming itself no longer depends on entity-name collision
             // counting -- see branchTransformClassName's own comment below.
             var entityName = isFlatFile
-                ? SanitizeIdentifier(flow.TaskName) + SanitizeIdentifier(branchDestination.Name)
+                ? (naming is null ? SanitizeIdentifier(flow.TaskName) + SanitizeIdentifier(branchDestination.Name) : domainFlatFileNames[branchDestination.RefId])
                 : TryResolveEntityName(flow.TaskName, branchDestination, gaps);
             if (entityName is null) return null;
             entityNames.Add(entityName);

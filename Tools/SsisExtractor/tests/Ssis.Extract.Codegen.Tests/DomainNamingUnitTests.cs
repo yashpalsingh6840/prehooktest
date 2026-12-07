@@ -103,4 +103,30 @@ public class DomainNamingUnitTests
         Assert.DoesNotContain("LoadedAtUtcDerivation.cs", ssis);
         Assert.Contains("DER_LoadedAtUtc.cs", ssis);
     }
-}
+
+    [Fact]
+    public void DomainNaming_MulticastFlatFileBranch_UsesFlatFileRecordName()
+    {
+        var package = LoadSyntheticFixture("SyntheticMulticast.dtsx");
+        var domain = FilesOf(package, domain: true);
+        var ssis = FilesOf(package, domain: false);
+
+        Assert.Contains("FixedWidthImportRecord.cs", domain);
+        Assert.DoesNotContain("FixedWidthImportRecord.cs", ssis);
+    }
+
+    [Fact]
+    public void ResolveDomainFlatFileRecordNames_DistinctDestinations_TakeAscendingSuffixesInRefIdOrder()
+    {
+        var names = PackageGenerator.ResolveDomainFlatFileRecordNames("DFT_ExportCustomers", ["b", "a", "a"]);
+
+        Assert.Equal(2, names.Count);
+        Assert.Equal("ExportCustomersRecord", names["a"]);
+        Assert.Equal("ExportCustomersRecord2", names["b"]);
+    }
+
+    [Fact]
+    public void ResolveDomainFlatFileRecordNames_NoDestinations_ReturnsEmpty()
+    {
+        Assert.Empty(PackageGenerator.ResolveDomainFlatFileRecordNames("DFT_ExportCustomers", []));
+    }}
