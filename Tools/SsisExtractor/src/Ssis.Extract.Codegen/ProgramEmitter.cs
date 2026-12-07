@@ -570,6 +570,10 @@ public sealed record ProgramRequest(
     /// `ssisx generate --notifications` once real recipients/SMTP settings actually exist to
     /// configure.</summary>
     public bool IncludeNotifications { get; init; }
+
+    /// <summary>P3.4: the batch naming service for <c>--naming domain</c> (null in ssis mode). Only the
+    /// package-class member names read it, through the Appendix F static helpers.</summary>
+    public NamingService? Naming { get; init; }
 }
 
 /// <summary>

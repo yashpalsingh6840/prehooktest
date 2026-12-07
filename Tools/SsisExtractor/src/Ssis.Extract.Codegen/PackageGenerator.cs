@@ -584,6 +584,7 @@ public static partial class PackageGenerator
                 FailureHandlers = plan.FailureHandlers,
                 IncludeNotifications = includeNotifications,
                 UseS3Storage = storage == StorageMode.S3,
+                Naming = naming,
             };
             Merge(files, gaps, ProgramEmitter.Emit(programRequest));
             Merge(files, gaps, PackageClassEmitter.Emit(programRequest, out methodInventory, out var supportsFakeHappyPath, out var usesLookupPreload, out var firstWaveIsConcurrent));
@@ -1471,7 +1472,8 @@ public static partial class PackageGenerator
     /// per Sort component. Production keeps Comparer&lt;TKey&gt;.Default; the unit mirrors it for direct testing.</summary>
     private static void EmitSortOrderUnit(PackageGenContext ctx, SortKeyPlan sort)
     {
-        var unitName = OrderUnitEmitter.SortUnitClassName(sort.Sort.Name);
+        // P3.4: F.2 unit class (stripped + SortOrder) under --naming domain; ssis name otherwise.
+        var unitName = ctx.Naming is null ? OrderUnitEmitter.SortUnitClassName(sort.Sort.Name) : NamingService.SortOrder(sort.Sort.Name);
         var keyClrType = sort.KeyClrType.ClrTypeName;
         if (ctx.ComponentHolders.ShouldEmit(sort.Sort.RefId))
         {
@@ -3386,7 +3388,8 @@ public static partial class PackageGenerator
         // U7 (plan Wave U): the business-key selector, and the attribute selector whenever no attribute
         // expression reaches ctx (a GETUTCDATE() Derived Column translates to ctx.LoadedAtUtc, which a unit
         // cannot see -- that selector then stays inline in the step, exactly as before this chunk).
-        var scdUnitClassName = CommandScdUnitEmitter.ScdUnitClassName(scd.Component.Name);
+        // P3.4: F.2 unit class (stripped + Scd) under --naming domain; ssis name otherwise.
+        var scdUnitClassName = naming is null ? CommandScdUnitEmitter.ScdUnitClassName(scd.Component.Name) : NamingService.ScdUnit(scd.Component.Name);
         var scdAttributeExpressions = scd.Attributes.Select(a => attributeExpressionsByName[a.ColumnName]).ToList();
         var scdAttributesInUnit = scdAttributeExpressions.All(e => !e.Contains("ctx.", StringComparison.Ordinal));
         var scdKeyProperties = scd.BusinessKeyColumns.Select(c => SanitizeIdentifier(c)).ToList();
@@ -3486,7 +3489,8 @@ public static partial class PackageGenerator
             : $"{ns}.Csv";
         // U7 (plan Wave U): the SQL text and the parameter selector as a unit, so a starter test can check both
         // without a database. The step calls the unit; its text is what the step used to inline.
-        var commandUnitClassName = CommandScdUnitEmitter.OleDbCommandUnitClassName(commandPlan.Component.Name);
+        // P3.4: F.2 unit class (stripped + Command) under --naming domain; ssis name otherwise.
+        var commandUnitClassName = naming is null ? CommandScdUnitEmitter.OleDbCommandUnitClassName(commandPlan.Component.Name) : NamingService.CommandUnit(commandPlan.Component.Name);
         var commandParameterProperties = commandPlan.ParameterColumnNames.Select(p => SanitizeIdentifier(p)).ToList();
         var commandParameterTypes = commandPlan.ParameterColumnNames
             .Select((p, i) => (commandParameterProperties[i], resolvedSource.Columns.First(c => c.PipelineColumnName == p).Type!.ClrTypeName))

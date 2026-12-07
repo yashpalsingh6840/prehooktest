@@ -53,6 +53,44 @@ public class DomainNamingTests
     }
 
     [Fact]
+    public void DomainNaming_PackageMembers_ConditionalSplitRemerge_UsesSourceAndDestinationMethodNames()
+    {
+        // P3.4 (Appendix F.2/F.5): source method Read+<table noun>, destination Write+<entity>, DFT step
+        // stripped. The ssis names are asserted too, so the test proves the flag actually changes them.
+        var package = LoadSyntheticFixture("SyntheticConditionalSplitRemerge.dtsx");
+        var domain = PackageGenerator.Generate(package, namespacePrefix: null, naming: NamingComponentBuilder.Build(package));
+        var ssis = PackageGenerator.Generate(package, namespacePrefix: null);
+
+        var domainText = domain.Files.Single(f => f.RelativePath == "SyntheticConditionalSplitRemerge.cs").Content;
+        var ssisText = ssis.Files.Single(f => f.RelativePath == "SyntheticConditionalSplitRemerge.cs").Content;
+
+        Assert.Contains("internal async Task ConditionalSplitRemergeDemo(", domainText);
+        Assert.Contains("internal IRowSource<SyntheticRemergeInputSqlRow> ReadSyntheticRemergeInput(", domainText);
+        Assert.Contains("internal IBulkSink<SyntheticRemergeTarget> WriteSyntheticRemergeTarget(", domainText);
+        Assert.Contains("internal async Task DFT_ConditionalSplitRemergeDemo(", ssisText);
+        Assert.Contains("internal IBulkSink<SyntheticRemergeTarget> OLEDBDestination(", ssisText);
+    }
+
+    [Fact]
+    public void DomainNaming_PackageMembers_LookupThenAggregate_UsesLookupFieldAndSourceNames()
+    {
+        // P3.4 (F.4 #6): LKP_Country's cache field is _countryLookup under --naming domain. The Lookup
+        // unit field (lKP_CountryCacheUnit) and the cache class have no F.2 rule, so they keep ssis names.
+        var package = LoadSyntheticFixture("SyntheticLookupThenAggregate.dtsx");
+        var domain = PackageGenerator.Generate(package, namespacePrefix: null, naming: NamingComponentBuilder.Build(package));
+        var ssis = PackageGenerator.Generate(package, namespacePrefix: null);
+
+        var domainText = domain.Files.Single(f => f.RelativePath == "SyntheticLookupThenAggregate.cs").Content;
+        var ssisText = ssis.Files.Single(f => f.RelativePath == "SyntheticLookupThenAggregate.cs").Content;
+
+        Assert.Contains("private ILookupCache<string, LKP_CountryCache.ReferenceRow> _countryLookup = null!;", domainText);
+        Assert.Contains("lKP_CountryCacheUnit = new LKP_Country(_countryLookup);", domainText);
+        Assert.Contains("internal async Task LookupAndAggregate(", domainText);
+        Assert.Contains("internal IRowSource<SyntheticLookupThenAggregateSourceSqlRow> ReadSyntheticLookupThenAggregateSource(", domainText);
+        Assert.Contains("private ILookupCache<string, LKP_CountryCache.ReferenceRow> lKP_CountryCache = null!;", ssisText);
+        Assert.Contains("internal async Task DFT_LookupAndAggregate(", ssisText);
+    }
+    [Fact]
     public void DomainNaming_TransformsAndRouters_LookupThenAggregate_HasNoSplitRouterOrBranchTransform()
     {
         // This fixture has a Multicast and an Aggregate but no Conditional Split. Appendix F gives no

@@ -262,11 +262,36 @@ public static class PackageClassEmitter
             return name;
         }
 
+        // P3.4: Appendix F member names under --naming domain. Each helper returns null when its rule
+        // does not apply (or the mode is ssis), so the caller keeps the ssis name. Reserve() above still
+        // makes every result unique within the package class.
+        string? DomainTaskName(string componentName)
+        {
+            if (request.Naming is null) return null;
+            var stripped = NamingService.Stripped(componentName).TrimStart('@');
+            return stripped.Length == 0 ? null : PackageGenerator.SanitizeIdentifier(stripped);
+        }
+        string DomainDestinationName(string componentName, string entityName)
+        {
+            var stripped = NamingService.Stripped(componentName).TrimStart('@');
+            return PackageGenerator.SanitizeIdentifier("Write" + (stripped.Length == 0 ? entityName : stripped));
+        }
+        string? DomainSourceName(FlowSourceSpec source)
+        {
+            if (request.Naming is null) return null;
+            if (source is not (CsvFlowSource or ExcelFlowSource or XmlFlowSource or FixedWidthFlowSource or SqlFlowSource)) return null;
+            var stripped = NamingService.Stripped(source.ComponentName).TrimStart('@');
+            if (stripped.Length > 0) return PackageGenerator.SanitizeIdentifier("Read" + stripped);
+            if (source is SqlFlowSource sql && NamingService.SqlCommandSingleTable(sql.CommandText) is { } table)
+                return PackageGenerator.SanitizeIdentifier("Read" + NamingService.Pascal(table));
+            return null;
+        }
+
         // Lookup cache fields -- reserved up front (before any step/container claims a name) so
         // every reference to a lookup's own field, wherever it's used, can go through this map.
         var lookups = flows.Where(f => f.Lookup is not null).Select(f => f.Lookup!)
             .DistinctBy(l => l.VariableName).ToList();
-        var lookupFieldNames = lookups.ToDictionary(l => l.VariableName, l => Reserve(l.VariableName));
+        var lookupFieldNames = lookups.ToDictionary(l => l.VariableName, l => Reserve(request.Naming is null ? l.VariableName : NamingService.LookupField(l.LookupName)));
         // U5: the Lookup unit (IsMatch/Match over the cache field above), one field per Lookup.
         var lookupUnitFieldNames = lookups.ToDictionary(l => l.VariableName, l => Reserve(l.VariableName + "Unit"));
         // U5: one inventory entry per Lookup cache, carrying its preload, so the starter RunAsync test
@@ -597,7 +622,7 @@ public static class PackageClassEmitter
             // A component's own SSIS object name is free text ("OLE DB Source" -- the exact
             // schema default nobody renames, per PackageGenerator.SanitizeIdentifier's own doc
             // comment) and not necessarily a valid C# identifier.
-            var name = Reserve(PackageGenerator.SanitizeIdentifier(source.ComponentName));
+            var name = Reserve(DomainSourceName(source) ?? PackageGenerator.SanitizeIdentifier(source.ComponentName));
             var needsUow = SourceNeedsUow(source);
             var signature = MethodSignatures.ForSource(name, rowTypeName, needsUow, concreteReturnTypeName);
             // Phase 6.9: a direct (non-secondary-connection) SQL source or an Excel source gets a
@@ -691,12 +716,12 @@ public static class PackageClassEmitter
         {
             if (sink is RedirectingSqlFlowSink redirect)
             {
-                var primaryName = Reserve(PackageGenerator.SanitizeIdentifier(redirect.PrimaryComponentName));
+                var primaryName = Reserve(request.Naming is null ? PackageGenerator.SanitizeIdentifier(redirect.PrimaryComponentName) : DomainDestinationName(redirect.PrimaryComponentName, entityName));
                 var primarySignature = MethodSignatures.ForSink(primaryName, entityName);
                 componentMethods.OpenBlock(primarySignature);
                 componentMethods.Line($"return new RedirectingSqlSink<{entityName}, {redirect.ErrorEntityName}>(");
                 componentMethods.Indent();
-                var errorName = Reserve(PackageGenerator.SanitizeIdentifier(redirect.ErrorComponentName));
+                var errorName = Reserve(request.Naming is null ? PackageGenerator.SanitizeIdentifier(redirect.ErrorComponentName) : DomainDestinationName(redirect.ErrorComponentName, redirect.ErrorEntityName));
                 componentMethods.Line($"{errorName}(), {redirect.ErrorMapClassName}.Map, Log<RedirectingSqlSink<{entityName}, {redirect.ErrorEntityName}>>());");
                 componentMethods.Dedent();
                 componentMethods.CloseBlock();
@@ -715,7 +740,7 @@ public static class PackageClassEmitter
 
             var isSqlSink = sink is SqlFlowSink;
             if (isSqlSink && sqlSinkMethodByComponent.TryGetValue(sink.ComponentName, out var existingName)) return existingName;
-            var name = Reserve(PackageGenerator.SanitizeIdentifier(sink.ComponentName));
+            var name = Reserve(request.Naming is null ? PackageGenerator.SanitizeIdentifier(sink.ComponentName) : DomainDestinationName(sink.ComponentName, entityName));
             var signature = MethodSignatures.ForSink(name, entityName);
             componentMethods.OpenBlock(signature);
             EmitSinkConstruction(componentMethods, entityName, sink, "return ");
@@ -741,7 +766,7 @@ public static class PackageClassEmitter
             // sanitizes an entity/component name everywhere else in this emitter; the raw name is
             // still used, unsanitized, wherever this step's own runtime label string is emitted
             // (Str(flow.StepName) etc., below) -- only the IDENTIFIER position needs this.
-            var methodName = Reserve(PackageGenerator.SanitizeIdentifier(StepDisplayName(step)));
+            var methodName = Reserve(DomainTaskName(StepDisplayName(step)) ?? PackageGenerator.SanitizeIdentifier(StepDisplayName(step)));
             var signature = MethodSignatures.ForStepOrContainer(methodName);
             methods.OpenBlock(signature);
 
@@ -1106,7 +1131,7 @@ public static class PackageClassEmitter
                         if (child is StepNode csn) EmitGuardedCall(body, csn.Step, childName);
                         else body.Line($"await {childName}(uow, ct);");
                     }
-                    var name = Reserve(PackageGenerator.SanitizeIdentifier(cn.Name));
+                    var name = Reserve(DomainTaskName(cn.Name) ?? PackageGenerator.SanitizeIdentifier(cn.Name));
                     var signature = MethodSignatures.ForStepOrContainer(name);
                     methods.OpenBlock(signature);
                     foreach (var line in body.Lines) methods.RawLine(line);
