@@ -1400,12 +1400,15 @@ public class PackageGeneratorTests
         Assert.Contains("internal async Task DFT_Aggregate(IUnitOfWork uow, CancellationToken ct)", classFile.Content);
         Assert.Contains("var source = AGG_ByRegion(uow);", classFile.Content);
         Assert.Contains(
-            "return new AggregateRowSource<AGG_ByRegionSourceSqlRow, string, SyntheticAggregateTargetAggregateRow>(",
+            "return new AccumulatingAggregateRowSource<AGG_ByRegionSourceSqlRow, string, SyntheticAggregateTargetAccumulator, SyntheticAggregateTargetAggregateRow>(",
             classFile.Content);
         // The key selector and projection are internal static helpers the starter test calls.
         Assert.Contains("AGG_ByRegion_GroupKey,", classFile.Content);
         Assert.Contains("return row.Region;", classFile.Content);
-        Assert.Contains("CustomerCount = rows.Count(r => r.CustomerID != null)", classFile.Content);
+        var countAccumulator = Assert.Single(result.Files, f => f.RelativePath == "Mapping/SyntheticAggregateTargetAccumulator.cs");
+        Assert.Contains("_f0.Add(row.CustomerID);", countAccumulator.Content);
+        Assert.Contains("CustomerCount = checked((long)_f0.Value),", countAccumulator.Content);
+        CodeAssertions.AssertNoSyntaxErrors(countAccumulator.Content);
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 
         // Only the two unavoidable/non-blocking gaps -- the SqlCommand column-name assumption
@@ -1445,12 +1448,20 @@ public class PackageGeneratorTests
         Assert.Contains("SumAmount = row.SumAmount,", transform.Content);
 
         var classFile = Assert.Single(result.Files, f => f.RelativePath == "SyntheticAggregateFunctions.cs");
-        Assert.Contains("TotalRows = rows.Count,", classFile.Content);
-        Assert.Contains("DistinctAmounts = rows.Select(r => r.Amount).Where(v => v != null).Distinct().Count(),", classFile.Content);
-        Assert.Contains("SumAmount = rows.All(r => r.Amount == null) ? null : rows.Sum(r => r.Amount),", classFile.Content);
-        Assert.Contains("AverageAmount = rows.Average(r => r.Amount),", classFile.Content);
-        Assert.Contains("MinAmount = rows.Min(r => r.Amount),", classFile.Content);
-        Assert.Contains("MaxAmount = rows.Max(r => r.Amount)", classFile.Content);
+        var accumulator = Assert.Single(result.Files, f => f.RelativePath == "Mapping/SyntheticAggregateFunctionsTargetAccumulator.cs");
+        Assert.Contains("private readonly CountAll _f0 = new();", accumulator.Content);
+        Assert.Contains("private readonly CountDistinct<double> _f1 = new();", accumulator.Content);
+        Assert.Contains("private readonly Sum<double> _f2 = new();", accumulator.Content);
+        Assert.Contains("private readonly AverageDouble<double> _f3 = new();", accumulator.Content);
+        Assert.Contains("private readonly Min<double> _f4 = new();", accumulator.Content);
+        Assert.Contains("private readonly Max<double> _f5 = new();", accumulator.Content);
+        Assert.Contains("TotalRows = checked((long)_f0.Value),", accumulator.Content);
+        Assert.Contains("DistinctAmounts = checked((long)_f1.Value),", accumulator.Content);
+        Assert.Contains("SumAmount = checked((double?)_f2.Value),", accumulator.Content);
+        Assert.Contains("AverageAmount = checked((double?)_f3.Value),", accumulator.Content);
+        Assert.Contains("MinAmount = checked((double?)_f4.Value),", accumulator.Content);
+        Assert.Contains("MaxAmount = checked((double?)_f5.Value),", accumulator.Content);
+        CodeAssertions.AssertNoSyntaxErrors(accumulator.Content);
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 
         // Only the two unavoidable/non-blocking gaps -- the SqlCommand column-name assumption

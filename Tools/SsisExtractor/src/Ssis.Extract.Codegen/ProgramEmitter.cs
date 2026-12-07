@@ -91,7 +91,7 @@ public sealed record UnionFlowSource(
 /// mapping -- 1=Count, 2=CountAll, 3=CountDistinct, 4=Sum, 5=Average, 6=Minimum, 7=Maximum).
 /// <see cref="SourcePropertyName"/> is null exactly for a column-less CountAll (2). Built
 /// speculatively 2026-08-30 (Count only), widened 2026-09-02 (gap-audit Phase 3.3).</summary>
-public sealed record AggregateFunctionFieldSpec(string OutputPropertyName, string? SourcePropertyName, int AggregationTypeRaw);
+public sealed record AggregateFunctionFieldSpec(string OutputPropertyName, string? SourcePropertyName, int AggregationTypeRaw, string? SourceClrType = null, string? OutputClrType = null);
 
 /// <summary>When an Aggregate's own GroupBy value is a Lookup-copied reference column (RBC_Demo_
 /// ETL's own DFT_LookupAndAggregate: GroupBy Region, copied from LKP_Country's own reference

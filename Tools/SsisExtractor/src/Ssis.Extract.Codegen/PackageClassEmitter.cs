@@ -279,40 +279,6 @@ public static class PackageClassEmitter
         string? aggregateHelperBase = null;
         string? mergeJoinHelperBase = null;
 
-        void EmitAggregateInitializerBody(CodeWriter w, AggregateFlowSource agg, bool isCompositeKey)
-        {
-            if (isCompositeKey)
-                foreach (var g in agg.GroupByColumns)
-                {
-                    var id = PackageGenerator.SanitizeIdentifier(g.OutputPropertyName);
-                    w.Line($"{id} = key.{id},");
-                }
-            else
-                w.Line($"{PackageGenerator.SanitizeIdentifier(agg.GroupByColumns[0].OutputPropertyName)} = key,");
-            for (var i = 0; i < agg.Functions.Count; i++)
-            {
-                var fn = agg.Functions[i];
-                var comma = i < agg.Functions.Count - 1 ? "," : "";
-                w.Line($"{PackageGenerator.SanitizeIdentifier(fn.OutputPropertyName)} = {EmitAggregateFunctionExpression(fn)}{comma}");
-            }
-        }
-
-        string EmitAggregateFunctionExpression(AggregateFunctionFieldSpec fn)
-        {
-            var src = fn.SourcePropertyName is null ? null : PackageGenerator.SanitizeIdentifier(fn.SourcePropertyName);
-            return fn.AggregationTypeRaw switch
-            {
-                1 => $"rows.Count(r => r.{src} != null)",
-                2 => "rows.Count",
-                3 => $"rows.Select(r => r.{src}).Where(v => v != null).Distinct().Count()",
-                4 => $"rows.All(r => r.{src} == null) ? null : rows.Sum(r => r.{src})",
-                5 => $"rows.Average(r => r.{src})",
-                6 => $"rows.Min(r => r.{src})",
-                7 => $"rows.Max(r => r.{src})",
-                _ => throw new InvalidOperationException($"unsupported AggregationType {fn.AggregationTypeRaw} reached PackageClassEmitter -- PackagePlanner should have rejected this"),
-            };
-        }
-
         // P2.1: a destination with a known component name reads its own fast-load settings through
         // the generated Destination(name) helper; a sink with no name stays on the shared default.
         string BulkOptionsExpr(string? destinationName) =>
@@ -487,28 +453,24 @@ public static class PackageClassEmitter
                         : isCompositeKey
                             ? $"({string.Join(", ", agg.GroupByColumns.Select(g => $"row.{PackageGenerator.SanitizeIdentifier(g.OutputPropertyName)}"))})"
                             : $"row.{PackageGenerator.SanitizeIdentifier(agg.GroupByColumns[0].OutputPropertyName)}";
-                    w.Line($"{assignPrefix}new AggregateRowSource<{agg.SourceRowTypeName}, {keyClrType}, {rowTypeName}>(");
+                    var accumulatorName = AggregateAccumulatorEmitter.ClassNameFor(rowTypeName);
+                    w.Line($"{assignPrefix}new AccumulatingAggregateRowSource<{agg.SourceRowTypeName}, {keyClrType}, {accumulatorName}, {rowTypeName}>(");
                     w.Indent();
                     w.Line($"{Str(agg.ComponentName)},");
                     w.Line("BuildAggregateSource(),");
                     if (aggregateHelperBase is { } helperBase && agg.LookupKey is null)
                     {
-                        // The key selector and projection live in internal static methods (emitted
-                        // right after this source method, see EmitSourceMethod) so a test can call
-                        // the PRODUCTION logic instead of re-implementing it.
+                        // The key selector lives in an internal static method (emitted right after this
+                        // source method, see EmitSourceMethod) so a test can call the production logic.
                         w.Line($"{helperBase}_GroupKey,");
-                        w.Line($"{helperBase}_Project);");
                     }
                     else
                     {
                         w.Line($"row => {keySelector},");
-                        w.Line($"(key, rows) => new {rowTypeName}");
-                        w.Line("{");
-                        w.Indent();
-                        EmitAggregateInitializerBody(w, agg, isCompositeKey);
-                        w.Dedent();
-                        w.Line("});");
                     }
+                    w.Line($"() => new {accumulatorName}(),");
+                    w.Line("(acc, r) => { acc.Add(r); return acc; },");
+                    w.Line("(key, acc) => acc.ToRow(key));");
                     w.Dedent();
                     break;
                 }
@@ -646,15 +608,6 @@ public static class PackageClassEmitter
                     : $"row.{PackageGenerator.SanitizeIdentifier(plainAggregate.GroupByColumns[0].OutputPropertyName)}";
                 componentMethods.OpenBlock($"internal static {keyClr} {name}_GroupKey({plainAggregate.SourceRowTypeName} row)");
                 componentMethods.Line($"return {keyExpr};");
-                componentMethods.CloseBlock();
-                componentMethods.Blank();
-                componentMethods.OpenBlock($"internal static {rowTypeName} {name}_Project({keyClr} key, IReadOnlyList<{plainAggregate.SourceRowTypeName}> rows)");
-                componentMethods.Line($"return new {rowTypeName}");
-                componentMethods.Line("{");
-                componentMethods.Indent();
-                EmitAggregateInitializerBody(componentMethods, plainAggregate, isComposite);
-                componentMethods.Dedent();
-                componentMethods.Line("};");
                 componentMethods.CloseBlock();
                 componentMethods.Blank();
             }

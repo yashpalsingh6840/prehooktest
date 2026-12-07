@@ -1002,9 +1002,7 @@ public static partial class PackageGenerator
                 var aggTest = ComponentTestEmitter.EmitAggregateSourceTest(
                     $"{package.ObjectName}.Tests", ns, candidate.SourceRowTypeNamespace, candidate.SourceRowTypeName,
                     candidate.AggregateRowTypeNamespace, candidate.AggregateRowTypeName, candidate.ComponentName,
-                    candidate.GroupByPropertyName, candidate.GroupByKeyClrType, candidate.Functions,
-                    PackageClassEmitter.ClassName(package.ObjectName),
-                    methodInventory.FirstOrDefault(m => m.Kind == "Source" && m.SsisName == candidate.ComponentName)?.MethodName);
+                    candidate.GroupByPropertyName, candidate.GroupByKeyClrType, candidate.Functions);
                 if (aggTest is not null)
                 {
                     var aggTestFinal = aggTest with { RelativePath = $"{package.ObjectName}.Tests/{aggTest.RelativePath}" };
@@ -3915,8 +3913,9 @@ public static partial class PackageGenerator
         Merge(files, gaps, AggregateRowEmitter.Emit($"{ns}.Sql", aggregateRowTypeName, aggregate));
 
         var functions = aggregate.Functions
-            .Select(f => new AggregateFunctionFieldSpec(f.OutputColumnName, f.SourceColumnName, f.AggregationTypeRaw))
+            .Select(f => new AggregateFunctionFieldSpec(f.OutputColumnName, f.SourceColumnName, f.AggregationTypeRaw, f.SourceClrType, f.OutputClrType))
             .ToList();
+        Merge(files, gaps, AggregateAccumulatorEmitter.Emit(ns, RowTypeNamespaceFor(innerSource, ns), aggregate.Component.Name, aggregateRowTypeName, sourceRowTypeName, groupByFields, functions));
         var aggregateSource = new AggregateFlowSource(aggregate.Component.Name, innerSource, sourceRowTypeName,
             groupByFields, functions, lookupKey, lookupFilter);
 

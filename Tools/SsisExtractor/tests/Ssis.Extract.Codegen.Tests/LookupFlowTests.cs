@@ -85,7 +85,9 @@ public class LookupFlowTests
         // "Region" only exists via the Lookup's own copied reference column.
         Assert.Contains("row => lKP_CountryCache[row.Country].Region,", classFile);
         // The Count column is untouched -- CustomerID is a plain raw column, no lookup involved.
-        Assert.Contains("CustomerCount = rows.Count(r => r.CustomerID != null)", classFile);
+        var composedAccumulator = result.Files.Single(f => f.RelativePath == "Mapping/SyntheticLookupThenAggregateTargetAccumulator.cs").Content;
+        Assert.Contains("_f0.Add(row.CustomerID);", composedAccumulator);
+        Assert.Contains("CustomerCount = checked((long)_f0.Value),", composedAccumulator);
 
         // The transform is constructed with NO argument -- unlike the plain single-output Lookup
         // shape, the cache is already fully consumed upstream by AggregateFlowSource itself, so a

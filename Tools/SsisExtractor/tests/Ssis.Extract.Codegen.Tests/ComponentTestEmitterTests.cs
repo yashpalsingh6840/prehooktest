@@ -369,13 +369,12 @@ public class ComponentTestEmitterTests
             "AGG_ByRegion", "Region", "string", functions);
 
         Assert.NotNull(file);
-        Assert.Contains("new SourceRow { Region = \"GroupA\", CustomerID = \"Sample\" },", file!.Content);
-        Assert.Contains("new SourceRow { Region = \"GroupA\", CustomerID = null },", file.Content);
-        Assert.Contains("new SourceRow { Region = \"GroupB\", CustomerID = \"Sample\" },", file.Content);
-        Assert.Contains("row => row.Region", file.Content);
-        Assert.Contains("CustomerCount = groupedRows.Count(r => r.CustomerID != null)", file.Content);
-        Assert.Contains("Assert.Equal(2, groupA.CustomerCount);", file.Content);
-        Assert.Contains("Assert.Equal(1, groupB.CustomerCount);", file.Content);
+        Assert.Contains("groupA.Add(new SourceRow { Region = \"GroupA\", CustomerID = \"Sample\" });", file!.Content);
+        Assert.Contains("groupA.Add(new SourceRow { Region = \"GroupA\", CustomerID = null });", file.Content);
+        Assert.Contains("groupB.Add(new SourceRow { Region = \"GroupB\", CustomerID = \"Sample\" });", file.Content);
+        Assert.Contains("var groupARow = groupA.ToRow(\"GroupA\");", file.Content);
+        Assert.Contains("Assert.Equal(2, groupARow.CustomerCount);", file.Content);
+        Assert.Contains("Assert.Equal(1, groupBRow.CustomerCount);", file.Content);
     }
 
     [Fact]

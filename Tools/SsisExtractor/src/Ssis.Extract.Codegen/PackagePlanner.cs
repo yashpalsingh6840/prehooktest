@@ -207,7 +207,7 @@ public sealed record OleDbCommandPlan(
 /// managed CLR enum for this native COM property, confirmed by reflection, see
 /// <c>AggregatePayload</c>'s own doc comment) so <see cref="Ssis.Extract.Codegen.ProgramEmitter"/>
 /// knows which LINQ aggregation to emit.</summary>
-public sealed record AggregateFunctionSpec(string OutputColumnName, string? SourceColumnName, int AggregationTypeRaw);
+public sealed record AggregateFunctionSpec(string OutputColumnName, string? SourceColumnName, int AggregationTypeRaw, string? SourceClrType = null, string? OutputClrType = null);
 
 /// <summary>One GroupBy column, resolved back to its own real source column via lineage --
 /// widened from a single column to a list (closing DWH_DimGeolocation's real 3-column GroupBy,
@@ -3207,10 +3207,59 @@ public static class PackagePlanner
                     $"Aggregate '{component.Name}': column '{col.OutputColumnName}' has no resolvable source column -- not supported"));
                 return null;
             }
-            functions.Add(new AggregateFunctionSpec(col.OutputColumnName, source, rawType));
+            var sourceClrType = source is null ? null : AggregateSourceClrType(component, source);
+            var outputClrType = AggregateOutputClrType(component, col.OutputColumnName, rawType);
+            if (outputClrType is null)
+            {
+                gaps.Add(new GenerationGap(taskName,
+                    $"Aggregate '{component.Name}': output column '{col.OutputColumnName}' has no resolvable CLR type -- not supported"));
+                return null;
+            }
+            if (rawType is >= 3 and <= 7)
+            {
+                // P2.3: the accumulator's own generic helper must accept the source CLR type.
+                var allowed = rawType is 4 or 5 ? NumericAggregateClrTypes : rawType is 6 or 7 ? OrderableAggregateClrTypes : null;
+                if (sourceClrType is null || (allowed is not null && !allowed.Contains(sourceClrType)))
+                {
+                    gaps.Add(new GenerationGap(taskName,
+                        $"Aggregate '{component.Name}': column '{col.OutputColumnName}' (AggregationType={rawType}) reads a source whose CLR type '{sourceClrType ?? "(unresolved)"}' is not supported by this aggregation -- not supported"));
+                    return null;
+                }
+            }
+            functions.Add(new AggregateFunctionSpec(col.OutputColumnName, source, rawType, sourceClrType, outputClrType));
         }
 
         return new AggregatePlan(component, resolvedGroupByColumns, functions);
+    }
+
+    /// <summary>CLR types an accumulator's Sum/Average (P2.3) accepts -- the numeric
+    /// <c>Etl.Core.Data.Sum&lt;T&gt;</c>/<c>AverageDouble&lt;T&gt;</c> constraint.</summary>
+    internal static readonly HashSet<string> NumericAggregateClrTypes = new(new[] { "int", "long", "short", "byte", "sbyte", "float", "double", "decimal" });
+
+    /// <summary>CLR types an accumulator's Min/Max (P2.3) accepts: the numerics plus the ordered
+    /// non-numeric types (string is routed to MinRef/MaxRef by the emitter).</summary>
+    internal static readonly HashSet<string> OrderableAggregateClrTypes = new(new[] { "int", "long", "short", "byte", "sbyte", "float", "double", "decimal", "string", "DateTime", "DateOnly" });
+
+    /// <summary>The CLR type of the buffer column an Aggregate reads (its own input column's cached
+    /// upstream type), or null when unmapped. Name-matched on the Aggregate's own input columns.</summary>
+    private static string? AggregateSourceClrType(PipelineComponentSpec component, string sourceColumnName)
+    {
+        var input = component.Inputs.SelectMany(i => i.Columns).FirstOrDefault(c => c.CachedName == sourceColumnName);
+        if (input?.CachedDataType is null) return null;
+        return SsisPipelineTypeMap.Resolve(CsvRowEmitter.ToPipelineTypeKey(input.CachedDataType))?.ClrTypeName;
+    }
+
+    /// <summary>The CLR type of an Aggregate output property, exactly as <see cref="AggregateRowEmitter"/>
+    /// declares it (nullable for Sum/Average/Min/Max, never for a non-string-nullable Count), or null.</summary>
+    private static string? AggregateOutputClrType(PipelineComponentSpec component, string outputColumnName, int rawType)
+    {
+        var output = component.Outputs.FirstOrDefault(o => o.IsErrorOut != true);
+        var column = output?.Columns.FirstOrDefault(c => c.Name == outputColumnName);
+        if (column?.DataType is null) return null;
+        var clr = SsisPipelineTypeMap.Resolve(column.DataType)?.ClrTypeName;
+        if (clr is null) return null;
+        var nullable = clr != "string" && AggregateRowEmitter.NullableAggregationTypes.Contains(rawType);
+        return nullable ? clr + "?" : clr;
     }
 
     /// <summary>Resolves one <c>Microsoft.OLEDBCommand</c> component into an <see cref="OleDbCommandPlan"/>
