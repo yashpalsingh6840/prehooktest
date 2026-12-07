@@ -37,7 +37,7 @@ source/sink method's own row-mapping logic consumes it, not a separate row here.
 | Seq | Component | Type | What it does | C# unit |
 |---|---|---|---|---|
 | 1 | FF_SRC_Employees | Microsoft.FlatFileSource | Reads flat file via `CM_EmployeesCsv` | `FF_SRC_Employees` |
-| 2 | DER_MergeColumns | Microsoft.DerivedColumn | FullName <- (DT_WSTR,101)(FirstName + " " + LastName); Location <- (DT_WSTR,60)(City + ", " + State); EmployeeKey <- (DT_WSTR,20)(UPPER(SUBSTRING(Department,1,3)) + "-…; LoadedAtUtc <- GETUTCDATE() | — |
+| 2 | DER_MergeColumns | Microsoft.DerivedColumn | FullName <- (DT_WSTR,101)(FirstName + " " + LastName); Location <- (DT_WSTR,60)(City + ", " + State); EmployeeKey <- (DT_WSTR,20)(UPPER(SUBSTRING(Department,1,3)) + "-…; LoadedAtUtc <- GETUTCDATE() | `DER_MergeColumns` |
 | 3 | OLEDST_Employee | Microsoft.OLEDBDestination | Writes `[dbo].[Employee]` via `CM_TargetDb` (fast load) | `OLEDST_Employee` |
 
 ## Data flow sources and sinks
@@ -62,6 +62,7 @@ fully generatable without it.
 | Seq | Test | Kind | What's already asserted |
 |---|---|---|---|
 | — | `EmployeeTransformTests.cs` | Transform | asserts each output column for one representative row; does not exercise NULL/boundary inputs beyond the chosen representative value. |
+| — | `DER_MergeColumnsTests.cs` | Transform | asserts each output column for one representative row; does not exercise NULL/boundary inputs beyond the chosen representative value. |
 | 1 | `SQL_TruncateTargetStatementTests.cs` | StatementText | asserts the built SQL text only; never executes it. |
 | 1 | `SQL_TruncateTargetStepTests.cs` | ExecuteSqlStep | asserts SQL_X(fakeUow, ct) records the statement in uow.ExecutedSql; runs against the shared fake transaction, no real database. |
 | — | `RunAsyncTests.cs` | RunAsync | asserts the failure path (a fake throws on a chosen step -> rollback, failure handlers ran, notifier saw failure) and, when every source is file-based, the happy path (step count/order, per-branch transactions); does not vary input data beyond the fixed sample/rows. |

@@ -37,7 +37,11 @@ public sealed record TransformTestRequest(
     // shared) DerivedColumns list would disagree with what EntityEmitter/SqlRowEmitter actually
     // made nullable for a branch. Used only to decide which referenced column, if any, a NULL
     // input row may safely be built for -- see "Pilot scope" below.
-    IReadOnlySet<string>? NullableColumnNames = null);
+    IReadOnlySet<string>? NullableColumnNames = null,
+    // U3 (Wave U): the registry the transform emitter shared with this package, so this emitter only
+    // references Derived Column / Data Conversion holder classes that were actually emitted. Null
+    // (direct unit tests) keeps the pre-U3 output: no holder-level starter tests.
+    ComponentHolderRegistry? Holders = null);
 
 /// <summary>
 /// Scaffolds ONE starter xUnit test class per Data Flow Task transform, asserting the exact
@@ -224,6 +228,14 @@ public static class TransformTestEmitter
 
         const string fixedLoadedAtUtc = "new DateTime(2020, 6, 15, 12, 0, 0, DateTimeKind.Utc)";
         var assertions = new List<string>();
+        // U3 (Wave U): direct calls to a Derived Column's own static holder method, one per computed
+        // column whose expected value this emitter already asserts through the transform.
+        var directDerCases = new List<(PipelineComponentSpec Owner, string Method, string Literal)>();
+        void AddDirectDerCase(string columnName, string destId, string literal)
+        {
+            var owner = derivedColumns.FirstOrDefault(dc => dc.Outputs.Any(o => o.Columns.Any(c => c.Name == columnName && c.Expression is not null)));
+            if (owner is not null) directDerCases.Add((owner, destId, literal));
+        }
         // Second row for the coercion columns: the OTHER midpoint (3.5 -> 4), so the pair 2.5/3.5
         // together pins ties-to-even against truncation and against away-from-zero rounding.
         var altOverrides = new List<(string Id, string Literal)>();
@@ -260,6 +272,7 @@ public static class TransformTestEmitter
                 {
                     assertions.Add($"        // {derivedCol.Name} <- {friendly}");
                     assertions.Add($"        Assert.Equal({fixedLoadedAtUtc}, result.{destId});");
+                    AddDirectDerCase(derivedCol.Name, destId, fixedLoadedAtUtc);
                     continue;
                 }
 
@@ -359,6 +372,7 @@ public static class TransformTestEmitter
 
                 assertions.Add($"        // {derivedCol.Name} <- {friendly}");
                 assertions.Add($"        Assert.Equal({literal}, result.{destId});");
+                AddDirectDerCase(derivedCol.Name, destId, literal);
 
                 // Phase 6.7: a NULL-input row (below, after the loop) is only safe to build for a
                 // column whose referenced name is BOTH in NullableColumnNames (the authoritative
@@ -575,14 +589,15 @@ public static class TransformTestEmitter
             }
         }
 
+        var rowInitLines = rowLiteralOrder.Select(name => $"            {name} = {rowLiterals[name]},").ToList();
+        var u3Files = BuildU3Files(request, directDerCases, fixedLoadedAtUtc, rowInitLines);
+
         if (assertions.Count == 0 && extraFacts.Count == 0)
         {
             gaps.Add(new GenerationGap(request.EntityName,
                 "no starter test generated -- every column fell outside this pilot's scope. See the other gaps reported for this entity.", IsBlocking: false));
-            return new EmitResult([], gaps);
+            return new EmitResult(u3Files, gaps);
         }
-
-        var rowInitLines = rowLiteralOrder.Select(name => $"            {name} = {rowLiterals[name]},").ToList();
 
         var lines = new List<string>
         {
@@ -635,7 +650,130 @@ public static class TransformTestEmitter
 
         lines.Add("}");
 
-        return new EmitResult([new GeneratedFile($"{request.TransformClassName}Tests.cs", Rendering.JoinLines(lines))], gaps);
+        var files = new List<GeneratedFile> { new GeneratedFile($"{request.TransformClassName}Tests.cs", Rendering.JoinLines(lines)) };
+        files.AddRange(u3Files);
+        return new EmitResult(files, gaps);
+    }
+
+    /// <summary>U3 (Wave U): the direct-call starter tests for every Data Conversion holder and
+    /// Derived Column holder this flow's transform actually references. Each file is emitted only when
+    /// its holder class is known to exist (<see cref="ComponentHolderRegistry.IsEmitted"/>) and only once
+    /// per package (<see cref="ComponentHolderRegistry.ShouldEmitTests"/>).</summary>
+    private static List<GeneratedFile> BuildU3Files(TransformTestRequest request,
+        List<(PipelineComponentSpec Owner, string Method, string Literal)> directDerCases,
+        string fixedLoadedAtUtc, List<string> rowInitLines)
+    {
+        var files = new List<GeneratedFile>();
+        var holders = request.Holders;
+        if (holders is null) return files;
+        var lineage = LineageBuilder.Build(request.Pipeline);
+
+        foreach (var dataConversion in request.DataConversions ?? [])
+        {
+            var methods = TransformEmitter.ComputeDataConvertMethods(request.Pipeline, dataConversion, lineage);
+            if (methods.Count == 0 || !holders.IsEmitted(dataConversion.RefId) || !holders.ShouldEmitTests(dataConversion.RefId)) continue;
+            var className = holders.ReserveName(dataConversion.RefId, PackageGenerator.SanitizeIdentifier(dataConversion.Name));
+            files.Add(new GeneratedFile($"{className}Tests.cs", Rendering.JoinLines(BuildDataConvertTests(request, className, methods))));
+        }
+
+        foreach (var group in directDerCases.GroupBy(c => c.Owner.RefId, StringComparer.Ordinal))
+        {
+            var owner = group.First().Owner;
+            var cases = group.Where(c => holders.HasMethod(owner.RefId, c.Method)).DistinctBy(c => c.Method).ToList();
+            if (cases.Count == 0 || !holders.IsEmitted(owner.RefId) || !holders.ShouldEmitTests(owner.RefId)) continue;
+            var className = holders.ReserveName(owner.RefId, PackageGenerator.SanitizeIdentifier(owner.Name));
+            files.Add(new GeneratedFile($"{className}Tests.cs", Rendering.JoinLines(BuildDerDirectTests(request, className, cases, fixedLoadedAtUtc, rowInitLines))));
+        }
+        return files;
+    }
+
+    private static List<string> TestFileHeader(TransformTestRequest request, string className, bool usesContext, string[] extraUsings)
+    {
+        var lines = new List<string>
+        {
+            "// <auto-generated>",
+            $"// Generated by `ssisx generate` -- starter unit tests for the static holder class {className}.",
+            "// Each test calls the holder method directly. Regenerating this file discards hand edits;",
+            "// move those into a second file instead.",
+            "// </auto-generated>",
+            "using System;",
+        };
+        if (usesContext) lines.Add("using Etl.Core.Abstractions;");
+        lines.Add($"using {request.RowTypeNamespace};");
+        lines.Add($"using {request.MappingNamespace};");
+        foreach (var extra in extraUsings) lines.Add(extra);
+        lines.Add("using Xunit;");
+        lines.Add("");
+        lines.Add($"namespace {request.TestNamespace};");
+        lines.Add("");
+        lines.Add($"public class {className}Tests");
+        lines.Add("{");
+        return lines;
+    }
+
+    private static List<string> BuildDataConvertTests(TransformTestRequest request, string className, IReadOnlyList<TransformEmitter.DataConvertMethod> methods)
+    {
+        var lines = TestFileHeader(request, className, usesContext: false, extraUsings: []);
+        var first = true;
+        void Fact(string prop, string name, string value, string assertion)
+        {
+            if (!first) lines.Add("");
+            first = false;
+            lines.Add("    [Fact]");
+            lines.Add($"    public void {name}()");
+            lines.Add("    {");
+            lines.Add($"        var row = new {request.RowTypeName} {{ {prop} = {value} }};");
+            lines.Add($"        {assertion}");
+            lines.Add("    }");
+        }
+        foreach (var method in methods)
+        {
+            var prop = PackageGenerator.SanitizeIdentifier(method.RawSourceName);
+            var call = $"{className}.{method.MethodName}(row)";
+            var isText = method.Conversion.TargetDataType?.ToLowerInvariant() is "wstr" or "str";
+            if (isText)
+            {
+                if (method.Conversion.Length is not { } width) continue;
+                var fits = new string('A', width);
+                var over = new string('A', width + 1);
+                Fact(prop, $"{method.MethodName}_KeepsTextThatFitsItsDeclaredWidth", $"\"{fits}\"", $"Assert.Equal(\"{fits}\", {call});");
+                Fact(prop, $"{method.MethodName}_TruncatesTextOneCharacterOverItsDeclaredWidth", $"\"{over}\"", $"Assert.Equal(\"{fits}\", {call});");
+            }
+            else if (RepresentativeDataConversion(method.Conversion.TargetDataType, method.Conversion.Length) is { } rep)
+            {
+                Fact(prop, $"{method.MethodName}_ParsesValidText", rep.RawLiteral, $"Assert.Equal({rep.ExpectedLiteral}, {call});");
+                Fact(prop, $"{method.MethodName}_InvalidTextIsNull", "\"not-a-value\"", $"Assert.Null({call});");
+            }
+            else continue;
+            Fact(prop, $"{method.MethodName}_NullStaysNull", "null!", $"Assert.Null({call});");
+        }
+        lines.Add("}");
+        return lines;
+    }
+
+    private static List<string> BuildDerDirectTests(TransformTestRequest request, string className,
+        IReadOnlyList<(PipelineComponentSpec Owner, string Method, string Literal)> cases,
+        string fixedLoadedAtUtc, List<string> rowInitLines)
+    {
+        var lines = TestFileHeader(request, className, usesContext: true, extraUsings: []);
+        var first = true;
+        foreach (var (_, method, literal) in cases)
+        {
+            if (!first) lines.Add("");
+            first = false;
+            lines.Add("    [Fact]");
+            lines.Add($"    public void {method}_MatchesTheOracle()");
+            lines.Add("    {");
+            lines.Add($"        var row = new {request.RowTypeName}");
+            lines.Add("        {");
+            lines.AddRange(rowInitLines);
+            lines.Add("        };");
+            lines.Add($"        var ctx = new RowContext(RowNumber: 1, LoadedAtUtc: {fixedLoadedAtUtc}, SourceName: {Literal(className)});");
+            lines.Add($"        Assert.Equal({literal}, {className}.{method}(row, ctx));");
+            lines.Add("    }");
+        }
+        lines.Add("}");
+        return lines;
     }
 
     /// <summary>One representative literal per CLR type this pilot's row/entity properties can

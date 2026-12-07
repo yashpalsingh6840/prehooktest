@@ -106,9 +106,11 @@ public static class PackageReadmeEmitter
             // Matched by SSIS component name, in methodInventory order (which follows the same flow order
             // this loop uses). Two components sharing one default name (e.g. several "OLE DB Source")
             // are assigned their methods in that same order, so a duplicate name resolves positionally.
-            var unitQueues = request.MethodInventory.Where(e => e.Kind is "Source" or "Sink")
+            var unitQueues = request.MethodInventory.Where(e => e.Kind is "Source" or "Sink" or "Holder")
                 .GroupBy(e => e.SsisName, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => new Queue<string>(g.Select(e => e.MethodName)), StringComparer.Ordinal);
+            // U3: a folded component has no class of its own; every other unit is a backticked class name.
+            static string UnitText(string unit) => unit == "folded" ? "folded" : $"`{unit}`";
             foreach (var flow in request.Flows)
             {
                 Line($"### {flow.TaskName}");
@@ -120,7 +122,7 @@ public static class PackageReadmeEmitter
                 foreach (var refId in order.OrderedComponentRefIds)
                 {
                     var comp = byId[refId];
-                    var unit = unitQueues.TryGetValue(comp.Name, out var queue) && queue.Count > 0 ? $"`{queue.Dequeue()}`" : "—";
+                    var unit = unitQueues.TryGetValue(comp.Name, out var queue) && queue.Count > 0 ? UnitText(queue.Dequeue()) : "—";
                     Line($"| {order.LevelByRefId[refId]} | {EscapeCell(comp.Name)} | {EscapeCell(comp.ComponentClassId)} | {EscapeCell(ComponentInsight.Describe(comp))} | {unit} |");
                 }
                 Line();

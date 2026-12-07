@@ -1201,7 +1201,7 @@ public static partial class PackageGenerator
         var readmeRequest = new ReadmeRequest(
             PackageName: package.ObjectName,
             Steps: programSteps,
-            MethodInventory: methodInventory,
+            MethodInventory: methodInventory.Concat(ctx.ComponentHolders.Units.Select(unit => new ComponentMethodEntry("Holder", unit.SsisName, unit.Unit, string.Empty))).ToList(),
             Flows: plan.Flows.Select(f => new ReadmeFlowSection(f.TaskName, f.Pipeline)).ToList(),
             TestFiles: testFiles,
             TestCoverageNotes: testCoverageNotes,
@@ -1665,6 +1665,7 @@ public static partial class PackageGenerator
                 // widen this call site; only the gate here.
                 {
                     var testResult = TransformTestEmitter.Emit(new TransformTestRequest(
+                        Holders: ctx.ComponentHolders,
                         TestNamespace: $"{ctx.Package.ObjectName}.Tests",
                         TransformClassName: transformClassName,
                         MappingNamespace: $"{ctx.Namespace}.Mapping",
@@ -2418,7 +2419,7 @@ public static partial class PackageGenerator
         }
 
         var routerClassName = SanitizeIdentifier(split.Component.Name) + "Router";
-        var routerResult = RouterEmitter.Emit($"{ns}.Mapping", routerClassName, rowTypeNamespace, rowTypeName, $"{ns}.Ssis", split, flow.Pipeline, flow.DataConversion, flow.CopyMap);
+        var routerResult = RouterEmitter.Emit($"{ns}.Mapping", routerClassName, rowTypeNamespace, rowTypeName, $"{ns}.Ssis", split, flow.Pipeline, flow.DataConversion, flow.CopyMap, componentHolders);
         if (routerResult.Result.Files.Count == 0)
         {
             gaps.AddRange(routerResult.Result.Gaps);
@@ -2504,6 +2505,7 @@ public static partial class PackageGenerator
             // branchFiles/branchTables above (never added to testFiles directly), since a later
             // branch in this same loop can still fail the whole flow.
             var branchTestResult = TransformTestEmitter.Emit(new TransformTestRequest(
+                Holders: componentHolders,
                 TestNamespace: $"{package.ObjectName}.Tests",
                 TransformClassName: branchTransformClassName,
                 MappingNamespace: $"{ns}.Mapping",
@@ -2712,6 +2714,7 @@ public static partial class PackageGenerator
             // just above -- each branch can still carry its own distinct per-branch Derived
             // Column even when its destination converges with another branch's).
             var branchTestResult = TransformTestEmitter.Emit(new TransformTestRequest(
+                Holders: componentHolders,
                 TestNamespace: $"{package.ObjectName}.Tests",
                 TransformClassName: branchTransformClassName,
                 MappingNamespace: $"{ns}.Mapping",
@@ -2907,6 +2910,7 @@ public static partial class PackageGenerator
             if (transformResult.Result.Files.Count == 0) return null; // TransformEmitter already recorded why
 
             var branchTestResult = TransformTestEmitter.Emit(new TransformTestRequest(
+                Holders: componentHolders,
                 TestNamespace: $"{package.ObjectName}.Tests",
                 TransformClassName: branchTransformClassName,
                 MappingNamespace: $"{ns}.Mapping",
@@ -3242,6 +3246,7 @@ public static partial class PackageGenerator
                 if (transformResult.Result.Files.Count == 0) return null; // TransformEmitter already recorded why
 
                 var branchTestResult = TransformTestEmitter.Emit(new TransformTestRequest(
+                    Holders: componentHolders,
                     TestNamespace: $"{package.ObjectName}.Tests",
                     TransformClassName: transformClassName,
                     MappingNamespace: $"{ns}.Mapping",

@@ -38,7 +38,7 @@ source/sink method's own row-mapping logic consumes it, not a separate row here.
 | Seq | Component | Type | What it does | C# unit |
 |---|---|---|---|---|
 | 1 | FF_SRC_Department | Microsoft.FlatFileSource | Reads flat file via `CM_DepartmentCsv` | `FF_SRC_Department` |
-| 2 | DER_DepartmentKey | Microsoft.DerivedColumn | DepartmentKey <- (DT_WSTR,25)(UPPER(DepartmentCode) + "-" + (DT_WST…; LoadedAtUtc <- GETUTCDATE() | — |
+| 2 | DER_DepartmentKey | Microsoft.DerivedColumn | DepartmentKey <- (DT_WSTR,25)(UPPER(DepartmentCode) + "-" + (DT_WST…; LoadedAtUtc <- GETUTCDATE() | `DER_DepartmentKey` |
 | 3 | OLEDST_Department | Microsoft.OLEDBDestination | Writes `[dbo].[Department]` via `CM_TargetDb` (fast load) | `OLEDST_Department` |
 
 ### DFT_LoadDesignation
@@ -46,7 +46,7 @@ source/sink method's own row-mapping logic consumes it, not a separate row here.
 | Seq | Component | Type | What it does | C# unit |
 |---|---|---|---|---|
 | 1 | FF_SRC_Designation | Microsoft.FlatFileSource | Reads flat file via `CM_DesignationCsv` | `FF_SRC_Designation` |
-| 2 | DER_DesignationKey | Microsoft.DerivedColumn | DesignationKey <- (DT_WSTR,25)(UPPER(DesignationCode) + "-" + (DT_WS…; LoadedAtUtc <- GETUTCDATE() | — |
+| 2 | DER_DesignationKey | Microsoft.DerivedColumn | DesignationKey <- (DT_WSTR,25)(UPPER(DesignationCode) + "-" + (DT_WS…; LoadedAtUtc <- GETUTCDATE() | `DER_DesignationKey` |
 | 3 | OLEDST_Designation | Microsoft.OLEDBDestination | Writes `[dbo].[Designation]` via `CM_TargetDb` (fast load) | `OLEDST_Designation` |
 
 ## Data flow sources and sinks
@@ -73,7 +73,9 @@ fully generatable without it.
 | Seq | Test | Kind | What's already asserted |
 |---|---|---|---|
 | — | `DepartmentTransformTests.cs` | Transform | asserts each output column for one representative row; does not exercise NULL/boundary inputs beyond the chosen representative value. |
+| — | `DER_DepartmentKeyTests.cs` | Transform | asserts each output column for one representative row; does not exercise NULL/boundary inputs beyond the chosen representative value. |
 | — | `DesignationTransformTests.cs` | Transform | asserts each output column for one representative row; does not exercise NULL/boundary inputs beyond the chosen representative value. |
+| — | `DER_DesignationKeyTests.cs` | Transform | asserts each output column for one representative row; does not exercise NULL/boundary inputs beyond the chosen representative value. |
 | 1 | `SQL_TruncateTargetsStatementTests.cs` | StatementText | asserts the built SQL text only; never executes it. |
 | 1 | `SQL_TruncateTargetsStepTests.cs` | ExecuteSqlStep | asserts SQL_X(fakeUow, ct) records the statement in uow.ExecutedSql; runs against the shared fake transaction, no real database. |
 | — | `RunAsyncTests.cs` | RunAsync | asserts the failure path (a fake throws on a chosen step -> rollback, failure handlers ran, notifier saw failure) and, when every source is file-based, the happy path (step count/order, per-branch transactions); does not vary input data beyond the fixed sample/rows. |

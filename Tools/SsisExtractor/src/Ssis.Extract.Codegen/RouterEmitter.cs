@@ -31,7 +31,8 @@ public static class RouterEmitter
     public static RouterEmitResult Emit(
         string ns, string routerClassName, string rowTypeNamespace, string rowTypeName, string ssisFnNamespace,
         ConditionalSplitPlan split, PipelineSpec? pipeline = null, PipelineComponentSpec? dataConversion = null,
-        PipelineComponentSpec? copyMap = null)
+        PipelineComponentSpec? copyMap = null,
+        ComponentHolderRegistry? holders = null)
     {
         var splitComponent = split.Component;
         if (splitComponent.Inputs.Count != 1)
@@ -41,6 +42,27 @@ public static class RouterEmitter
         }
 
         var references = ResolveReferences(splitComponent, pipeline, dataConversion, copyMap);
+
+        // U3 (Wave U): a Data Conversion column a condition references calls its component's own static
+        // holder method instead of inlining the SsisFn wrapper (see TransformEmitter.PlanDataConvertHolder).
+        var holderFiles = new List<GeneratedFile>();
+        var holderFunctions = new HashSet<string>();
+        if (holders is not null && dataConversion is not null && pipeline is not null)
+        {
+            var routerLineage = LineageBuilder.Build(pipeline);
+            if (TransformEmitter.PlanDataConvertHolder(holders, pipeline, dataConversion, routerLineage, ns,
+                    rowTypeNamespace, rowTypeName, ssisFnNamespace) is { } plan)
+            {
+                if (plan.NewFile is { } planFile) holderFiles.Add(planFile);
+                foreach (var inputColumn in splitComponent.Inputs[0].Columns)
+                {
+                    var method = plan.Methods.FirstOrDefault(m => m.OutputColumnName == inputColumn.CachedName);
+                    if (method is null || !references.TryGetValue(inputColumn.CachedName, out var inline)) continue;
+                    references[inputColumn.CachedName] = new ColumnReference($"{plan.ClassName}.{method.MethodName}(row)", inline.Type, IsNullable: true);
+                    TransformEmitter.CollectSsisFunctions(method.Expression, holderFunctions);
+                }
+            }
+        }
 
         // split.Branches[^1] is always the default (no condition of its own, see
         // PackagePlanner.PlanConditionalSplit); every earlier entry is a case, already in
@@ -99,8 +121,9 @@ public static class RouterEmitter
         lines.Add("    }");
         lines.Add("}");
 
+        functionsUsed.UnionWith(holderFunctions);
         return new RouterEmitResult(
-            new EmitResult([new GeneratedFile($"Mapping/{routerClassName}.cs", Rendering.JoinLines(lines))], []),
+            new EmitResult([.. holderFiles, new GeneratedFile($"Mapping/{routerClassName}.cs", Rendering.JoinLines(lines))], []),
             functionsUsed);
     }
 

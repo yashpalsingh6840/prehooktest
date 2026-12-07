@@ -70,6 +70,10 @@ public sealed class ComponentHolderRegistry
     private readonly HashSet<string> _usedNames = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _reservedNameByRefId = new(StringComparer.Ordinal);
     private readonly HashSet<string> _emittedRefIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _emittedTestRefIds = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HashSet<string>> _methodsByRefId = new(StringComparer.Ordinal);
+    private readonly List<(string SsisName, string Unit)> _units = [];
+    private readonly Dictionary<string, int> _unitIndexByRefId = new(StringComparer.Ordinal);
 
     /// <summary>Returns this component's own reserved static-class name, deterministically the
     /// same on every call for the same <paramref name="refId"/> -- the first caller to ask picks
@@ -94,6 +98,48 @@ public sealed class ComponentHolderRegistry
     /// re-emitting it: <see cref="ReserveName"/> already guarantees they compute the identical
     /// call site regardless.</summary>
     public bool ShouldEmit(string refId) => _emittedRefIds.Add(refId);
+
+    /// <summary>True once a holder file for <paramref name="refId"/> has been emitted by any flow
+    /// in the package (U3, Wave U). Test emitters check this before referencing a holder class.</summary>
+    public bool IsEmitted(string refId) => _emittedRefIds.Contains(refId);
+
+    /// <summary>First caller only: gates a holder's own starter-test file (U3). Kept separate from
+    /// <see cref="ShouldEmit"/> so the holder file and its test file can be decided independently.</summary>
+    public bool ShouldEmitTests(string refId) => _emittedTestRefIds.Add(refId);
+
+    /// <summary>Records that a holder class carries a public static method named
+    /// <paramref name="methodName"/> (U3). Test emitters only call methods recorded here.</summary>
+    public void RecordMethod(string refId, string methodName)
+    {
+        if (!_methodsByRefId.TryGetValue(refId, out var set)) _methodsByRefId[refId] = set = new HashSet<string>(StringComparer.Ordinal);
+        set.Add(methodName);
+    }
+
+    public bool HasMethod(string refId, string methodName) =>
+        _methodsByRefId.TryGetValue(refId, out var set) && set.Contains(methodName);
+
+    /// <summary>README "C# unit" entry (U3): the class that holds this component's methods. A direct
+    /// class name always replaces an earlier folded entry for the same component.</summary>
+    public void RecordDirectUnit(string refId, string ssisName, string className)
+    {
+        if (_unitIndexByRefId.TryGetValue(refId, out var index)) _units[index] = (ssisName, className);
+        else
+        {
+            _unitIndexByRefId[refId] = _units.Count;
+            _units.Add((ssisName, className));
+        }
+    }
+
+    /// <summary>README "C# unit" entry (U3) for a component whose converted columns all fold into an
+    /// inline expression: no class of its own. Never overwrites a direct entry.</summary>
+    public void RecordFoldedUnit(string refId, string ssisName)
+    {
+        if (_unitIndexByRefId.ContainsKey(refId)) return;
+        _unitIndexByRefId[refId] = _units.Count;
+        _units.Add((ssisName, "folded"));
+    }
+
+    public IReadOnlyList<(string SsisName, string Unit)> Units => _units;
 }
 
 /// <summary>
@@ -177,6 +223,14 @@ public static class TransformEmitter
         // comment) -- keyed separately here, same shape as convertedByName above, but resolved
         // via TranslateCopyMap (a plain passthrough, no SsisFn.* wrapper) rather than
         // TranslateDataConversion.
+        // U3 (Wave U): output column name -> the Data Conversion component that produces it, so a
+        // direct column can be routed to that component's own static holder class.
+        var convertedOwnerByName = new Dictionary<string, PipelineComponentSpec>(StringComparer.Ordinal);
+        foreach (var dataConversion in request.DataConversions ?? [])
+            foreach (var column in dataConversion.DataConvert?.Columns ?? [])
+                convertedOwnerByName.TryAdd(column.OutputColumnName, dataConversion);
+        var pendingDataConvertFiles = new List<GeneratedFile>();
+
         var copiedByName = new Dictionary<string, CopyMapColumnSpec>();
         foreach (var copyMap in request.CopyMaps ?? [])
         {
@@ -409,6 +463,8 @@ public static class TransformEmitter
                     if (!holderMethodsByRefId.TryGetValue(derivedColumn.OwnerComponentRefId, out var holder))
                         holderMethodsByRefId[derivedColumn.OwnerComponentRefId] = holder = (ownerClassName, []);
                     AddComputeMethod(holder.Lines, destId, returnType, request.RowTypeName, expr, friendlyComment);
+                    holders.RecordMethod(derivedColumn.OwnerComponentRefId, destId);
+                    holders.RecordDirectUnit(derivedColumn.OwnerComponentRefId, derivedColumn.OwnerComponentName, ownerClassName);
                     assignments.Add($"        {destId} = {ownerClassName}.{destId}(row, ctx),");
                 }
                 else
@@ -420,6 +476,21 @@ public static class TransformEmitter
             }
             else if (convertedByName.TryGetValue(column.PipelineColumnName, out var conversion))
             {
+                // U3 (Wave U): a direct Data Conversion column is a call to its own component's static
+                // holder method (Mapping/<DCONV>.cs), not an inline SsisFn wrapper. A folded column (its
+                // source is a Derived Column) has no method and falls through to the inline path below.
+                if (request.Holders is { } dcHolders
+                    && convertedOwnerByName.TryGetValue(column.PipelineColumnName, out var dcOwner)
+                    && PlanDataConvertHolder(dcHolders, request.Pipeline, dcOwner, lineage, request.MappingNamespace,
+                        request.RowTypeNamespace, request.RowTypeName, request.SsisFnNamespace) is { } dcPlan
+                    && dcPlan.Methods.FirstOrDefault(m => m.OutputColumnName == column.PipelineColumnName) is { } dcMethod)
+                {
+                    if (dcPlan.NewFile is { } newDcFile) pendingDataConvertFiles.Add(newDcFile);
+                    CollectSsisFunctions(dcMethod.Expression, functionsUsed);
+                    assignments.Add($"        {destId} = {dcPlan.ClassName}.{dcMethod.MethodName}(row),");
+                    continue;
+                }
+
                 var converted = TranslateDataConversion(conversion, column.PipelineColumnName, lineage);
 
                 // TranslateDataConversion always resolves the "DataConversion" lineage edge to
@@ -743,6 +814,7 @@ public static class TransformEmitter
             }
         }
 
+        files.AddRange(pendingDataConvertFiles);
         var lines = BuildFile(request, assignments, functionsUsed, seams, computeMethods, scriptComponentLocals, scriptComponentRecords);
         files.Add(new GeneratedFile($"Mapping/{request.TransformClassName}.cs", Rendering.JoinLines(lines)));
         return new TransformEmitResult(new EmitResult(files, gaps), functionsUsed);
@@ -1069,6 +1141,109 @@ public static class TransformEmitter
             return new NotTranslatable($"Copy Column column '{outputColumnName}' has no resolvable source column");
 
         return new TranslatedOk($"row.{PackageGenerator.SanitizeIdentifier(edge.FromColumnName)}");
+    }
+
+    /// <summary>One converted column of a Data Conversion component as a static holder method (U3,
+    /// Wave U). <see cref="OutputColumnName"/> is the raw SSIS name the transform matches on;
+    /// <see cref="MethodName"/> is its sanitized C# identifier.</summary>
+    internal sealed record DataConvertMethod(string OutputColumnName, string MethodName, string ReturnType,
+        string RawSourceName, DataConversionColumnSpec Conversion, string Expression);
+
+    /// <summary>What a caller needs to use a Data Conversion's holder class (U3): its reserved class
+    /// name, the methods it can call, and the holder file -- non-null only on the first call that
+    /// emits it (<see cref="ComponentHolderRegistry.ShouldEmit"/>).</summary>
+    internal sealed record DataConvertHolderPlan(string ClassName, IReadOnlyList<DataConvertMethod> Methods, GeneratedFile? NewFile);
+
+    /// <summary>The CLR return type of each target type's SsisFn.ToNullable*/ToWstr helper (U3). Null
+    /// for a target type WrapDataConversion does not translate.</summary>
+    internal static string? DataConvertReturnClrType(string? targetDataType) =>
+        targetDataType?.ToLowerInvariant() switch
+        {
+            "i4" => "int?",
+            "i2" => "short?",
+            "i8" => "long?",
+            "r8" => "double?",
+            "bool" => "bool?",
+            "dbdate" => "DateOnly?",
+            "dbtimestamp" => "DateTime?",
+            "wstr" or "str" => "string?",
+            _ => null,
+        };
+
+    /// <summary>Every converted column of one Data Conversion component that can be a holder method
+    /// (U3). Depends only on the component and the whole pipeline -- never on a destination -- so the
+    /// holder file is complete whichever flow emits it first. A column whose source is a Derived
+    /// Column output is folded (no method); so is any column WrapDataConversion cannot translate.</summary>
+    internal static List<DataConvertMethod> ComputeDataConvertMethods(PipelineSpec pipeline, PipelineComponentSpec dataConversion, LineageSpec lineage)
+    {
+        var computedNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var component in pipeline.Components)
+            foreach (var output in component.Outputs)
+                foreach (var col in output.Columns.Where(c => c.Expression is not null))
+                    computedNames.Add(col.Name);
+
+        var methods = new List<DataConvertMethod>();
+        foreach (var col in dataConversion.DataConvert?.Columns ?? [])
+        {
+            var edge = lineage.Edges.FirstOrDefault(e => e.Kind == "DataConversion" && e.ToColumnName == col.OutputColumnName);
+            if (edge is null || computedNames.Contains(edge.FromColumnName)) continue;
+            if (DataConvertReturnClrType(col.TargetDataType) is not { } returnType) continue;
+            if (WrapDataConversion(col, $"row.{PackageGenerator.SanitizeIdentifier(edge.FromColumnName)}") is not TranslatedOk wrapped) continue;
+            methods.Add(new DataConvertMethod(col.OutputColumnName, PackageGenerator.SanitizeIdentifier(col.OutputColumnName),
+                returnType, edge.FromColumnName, col, wrapped.CSharpExpression));
+        }
+        return methods;
+    }
+
+    /// <summary>Plans one Data Conversion component's holder class (U3): reserves its name, records
+    /// its methods and README unit, and builds the holder file the first time it is needed. Null when
+    /// no column can be a method (every column folded or untranslatable).</summary>
+    internal static DataConvertHolderPlan? PlanDataConvertHolder(ComponentHolderRegistry holders, PipelineSpec pipeline,
+        PipelineComponentSpec dataConversion, LineageSpec lineage, string mappingNamespace,
+        string rowTypeNamespace, string rowTypeName, string ssisFnNamespace)
+    {
+        var methods = ComputeDataConvertMethods(pipeline, dataConversion, lineage);
+        if (methods.Count == 0)
+        {
+            if ((dataConversion.DataConvert?.Columns.Count ?? 0) > 0)
+                holders.RecordFoldedUnit(dataConversion.RefId, dataConversion.Name);
+            return null;
+        }
+
+        var className = holders.ReserveName(dataConversion.RefId, PackageGenerator.SanitizeIdentifier(dataConversion.Name));
+        holders.RecordDirectUnit(dataConversion.RefId, dataConversion.Name, className);
+        foreach (var method in methods) holders.RecordMethod(dataConversion.RefId, method.MethodName);
+        GeneratedFile? newFile = null;
+        if (holders.ShouldEmit(dataConversion.RefId))
+        {
+            var lines = BuildDataConvertHolderFile(mappingNamespace, className, rowTypeNamespace, rowTypeName, ssisFnNamespace, methods);
+            newFile = new GeneratedFile($"Mapping/{className}.cs", Rendering.JoinLines(lines));
+        }
+        return new DataConvertHolderPlan(className, methods, newFile);
+    }
+
+    private static List<string> BuildDataConvertHolderFile(string mappingNamespace, string className, string rowTypeNamespace,
+        string rowTypeName, string ssisFnNamespace, IReadOnlyList<DataConvertMethod> methods)
+    {
+        var lines = new List<string>
+        {
+            $"using {rowTypeNamespace};",
+            $"using {ssisFnNamespace};",
+            "",
+            $"namespace {mappingNamespace};",
+            "",
+            "// One static method per converted column of the Data Conversion component this class is named",
+            "// after. Each is exactly the SsisFn.ToNullable*/ToWstr call the inline expression used to be.",
+            $"internal static class {className}",
+            "{",
+        };
+        foreach (var method in methods)
+        {
+            lines.Add($"    // {method.OutputColumnName}: Data Conversion to {method.Conversion.TargetDataType} from {method.RawSourceName}");
+            lines.Add($"    public static {method.ReturnType} {method.MethodName}({rowTypeName} row) => {method.Expression};");
+        }
+        lines.Add("}");
+        return lines;
     }
 
     private static TranslatedExpression WrapDataConversion(DataConversionColumnSpec conversion, string sourceRef) =>

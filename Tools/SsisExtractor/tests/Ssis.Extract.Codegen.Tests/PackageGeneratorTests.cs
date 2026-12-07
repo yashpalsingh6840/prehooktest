@@ -500,8 +500,8 @@ public class PackageGeneratorTests
         Assert.Contains("reader.IsDBNull(reader.GetOrdinal(\"CustomerIdText\")) ? null : reader.GetFieldValue<string>(reader.GetOrdinal(\"CustomerIdText\"))", readerFile.Content);
 
         var transformFile = Assert.Single(result.Files, f => f.RelativePath == "Mapping/SyntheticDataConversionTargetTransform.cs");
-        Assert.Contains("CustomerId_i4 = SsisFn.ToNullableI4(row.CustomerIdText),", transformFile.Content);
-        Assert.Contains("SignupDate_dt = SsisFn.ToNullableDate(row.SignupDateText),", transformFile.Content);
+        Assert.Contains("CustomerId_i4 = DCONV_Types.CustomerId_i4(row),", transformFile.Content);
+        Assert.Contains("SignupDate_dt = DCONV_Types.SignupDate_dt(row),", transformFile.Content);
 
         var ssisFnFile = Assert.Single(result.Files, f => f.RelativePath == "Ssis/SsisFn.cs");
         Assert.Contains("public static int? ToNullableI4(string? value) =>", ssisFnFile.Content);
@@ -587,11 +587,11 @@ public class PackageGeneratorTests
         Assert.Contains("public bool? ValBool { get; set; }", entityFile.Content);
 
         var transformFile = Assert.Single(result.Files, f => f.RelativePath == "Mapping/SyntheticDataConversionTypesTargetTransform.cs");
-        Assert.Contains("ValR8 = SsisFn.ToNullableR8(row.R8Text),", transformFile.Content);
+        Assert.Contains("ValR8 = DCONV_Types.ValR8(row),", transformFile.Content);
         // Truncates to the declared target width (10) -- the one genuinely different failure
         // mode among the three, not a NULL-on-failure shape.
-        Assert.Contains("ValWstr = SsisFn.ToWstr(row.WstrText, 10),", transformFile.Content);
-        Assert.Contains("ValBool = SsisFn.ToNullableBool(row.BoolText),", transformFile.Content);
+        Assert.Contains("ValWstr = DCONV_Types.ValWstr(row),", transformFile.Content);
+        Assert.Contains("ValBool = DCONV_Types.ValBool(row),", transformFile.Content);
 
         var ssisFnFile = Assert.Single(result.Files, f => f.RelativePath == "Ssis/SsisFn.cs");
         Assert.Contains("public static double? ToNullableR8(string? value) =>", ssisFnFile.Content);
@@ -630,9 +630,9 @@ public class PackageGeneratorTests
         Assert.Contains("public DateTime? Val_dt { get; set; }", entityFile.Content);
 
         var transformFile = Assert.Single(result.Files, f => f.RelativePath == "Mapping/SyntheticDataConversionTypes2TargetTransform.cs");
-        Assert.Contains("Val_i2 = SsisFn.ToNullableI2(row.I2Text),", transformFile.Content);
-        Assert.Contains("Val_i8 = SsisFn.ToNullableI8(row.I8Text),", transformFile.Content);
-        Assert.Contains("Val_dt = SsisFn.ToNullableDateTime(row.TimestampText),", transformFile.Content);
+        Assert.Contains("Val_i2 = DCONV_Types2.Val_i2(row),", transformFile.Content);
+        Assert.Contains("Val_i8 = DCONV_Types2.Val_i8(row),", transformFile.Content);
+        Assert.Contains("Val_dt = DCONV_Types2.Val_dt(row),", transformFile.Content);
 
         var ssisFnFile = Assert.Single(result.Files, f => f.RelativePath == "Ssis/SsisFn.cs");
         Assert.Contains("public static short? ToNullableI2(string? value) =>", ssisFnFile.Content);
@@ -668,10 +668,10 @@ public class PackageGeneratorTests
         var result = PackageGenerator.Generate(package, namespacePrefix: null);
 
         var routerFile = Assert.Single(result.Files, f => f.RelativePath == "Mapping/CSPLIT_ValidityRouter.cs");
-        Assert.Contains("!((SsisFn.ToNullableI4(row.CustomerIdText) is null))", routerFile.Content);
+        Assert.Contains("!((DCONV_Types.CustomerId_i4(row) is null))", routerFile.Content);
 
         var validTransformFile = Assert.Single(result.Files, f => f.RelativePath == "Mapping/CSPLIT_Validity_Valid.cs");
-        Assert.Contains("SignupDate_dt = SsisFn.ToNullableDate(row.SignupDateText),", validTransformFile.Content);
+        Assert.Contains("SignupDate_dt = DCONV_Types.SignupDate_dt(row),", validTransformFile.Content);
         // TenureDays is a genuine Derived Column output, so it's now its own named, callable
         // function on a static holder class named after the real SSIS component (DER_InvalidTenure
         // -- both branches resolve to the SAME real component here, so both correctly reference
@@ -689,7 +689,7 @@ public class PackageGeneratorTests
         CodeAssertions.AssertNoSyntaxErrors(tenureHolder.Content);
 
         var invalidTransformFile = Assert.Single(result.Files, f => f.RelativePath == "Mapping/CSPLIT_Validity_Invalid.cs");
-        Assert.Contains("SignupDate_dt = SsisFn.ToNullableDate(row.SignupDateText),", invalidTransformFile.Content);
+        Assert.Contains("SignupDate_dt = DCONV_Types.SignupDate_dt(row),", invalidTransformFile.Content);
         Assert.Contains("TenureDays = DER_InvalidTenure.TenureDays(row, ctx),", invalidTransformFile.Content);
 
         var entityFile = Assert.Single(result.Files, f => f.RelativePath == "Model/SyntheticDataConversionSplitTarget.cs");
