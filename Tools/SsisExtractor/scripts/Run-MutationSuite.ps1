@@ -58,7 +58,10 @@ param(
     [string]$EtlCorePath = (Join-Path $PSScriptRoot "..\..\Etl.Core"),
     [string]$RbcInputPath = "D:\PoC\SSIS_Packages\SSIS_From_Sandeep\RBC_Demo_ETL\RBC_Demo_ETL",
     [string]$LeInputPath = "D:\PoC\SSIS_Packages\SSIS\LoadEmployees.dtsx",
-    [switch]$SkipGenerate
+    [switch]$SkipGenerate,
+    # ssis (default) or domain: which --naming mode to generate with. In domain mode the SSIS-named
+    # mutation target files below are translated through $DomainFileNames.
+    [ValidateSet('ssis','domain')][string]$Naming = 'ssis'
 )
 $ErrorActionPreference = 'Stop'
 
@@ -79,15 +82,26 @@ if (-not $SkipGenerate) {
 
     $fixturesDir = Join-Path $PSScriptRoot "..\tests\Ssis.Extract.Tests\Fixtures"
 
-    & $SsisxExe generate --input $LeInputPath --out $leOut --etl-core $EtlCorePath | Out-Null
-    & $SsisxExe generate --input $RbcInputPath --out $rbcOut --recursive --etl-core $EtlCorePath | Out-Null
-    & $SsisxExe generate --input (Join-Path $fixturesDir "SyntheticAggregate.dtsx") --out $aggOut --etl-core $EtlCorePath | Out-Null
-    & $SsisxExe generate --input (Join-Path $fixturesDir "SyntheticLookupSingle.dtsx") --out $lkpOut --etl-core $EtlCorePath | Out-Null
+    & $SsisxExe generate --input $LeInputPath --out $leOut --etl-core $EtlCorePath --naming $Naming | Out-Null
+    & $SsisxExe generate --input $RbcInputPath --out $rbcOut --recursive --etl-core $EtlCorePath --naming $Naming | Out-Null
+    & $SsisxExe generate --input (Join-Path $fixturesDir "SyntheticAggregate.dtsx") --out $aggOut --etl-core $EtlCorePath --naming $Naming | Out-Null
+    & $SsisxExe generate --input (Join-Path $fixturesDir "SyntheticLookupSingle.dtsx") --out $lkpOut --etl-core $EtlCorePath --naming $Naming | Out-Null
 
     Write-Host "Generation done."
 }
 
-function P([string]$rel) { Join-Path $GenerateRoot $rel }
+# Domain naming renames these generated files (found via each package's component-map.md).
+$DomainFileNames = @{
+    'DER_MergeColumns.cs' = 'MergeColumnsDerivation.cs'
+    'DER_Enrich.cs' = 'EnrichDerivation.cs'
+    'CSPLIT_ByCountryRouter.cs' = 'ByCountryRouter.cs'
+    'CSPLIT_ValidityRouter.cs' = 'ValidityRouter.cs'
+    'MRG_CustomerContactsMapper.cs' = 'CustomerContactsMapper.cs'
+}
+function P([string]$rel) {
+    if ($Naming -eq 'domain') { foreach ($k in $DomainFileNames.Keys) { if ($rel.EndsWith("\$k")) { $rel = $rel.Substring(0, $rel.Length - $k.Length) + $DomainFileNames[$k] } } }
+    Join-Path $GenerateRoot $rel
+}
 
 # --- The 18-mutation table -------------------------------------------------------------------
 # ExpectedKillToday reflects the plan's own baseline (4/18: SUBSTRING, drop-Salary, TRUNCATE,
