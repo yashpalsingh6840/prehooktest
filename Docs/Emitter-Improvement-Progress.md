@@ -52,3 +52,6 @@ Open: P0.1 STOPPED; P2.6 step C deferred; P2.5 batched first-duplicate ordering;
 
 ## Wave U gate
 Tests: Codegen 569, Cli 57, Svk 14, Extract/Expr pass, Etl.Core 261, LoadEmployees 11, LoadReferenceData 7. RBC 222 files, 48 gaps, build 0 errors; Package 18, Advanced 18, Exports 16, Legacy 11, Transforms 53 green. Own-code coverage: Package 86.7, Advanced 70.0, Exports 70.0, Legacy 92.9, Transforms 83.1. Mutation 14/18 (survivors M-substring3to4, R2-validityGtToGe, R3-dropTrim, R8-narrowI8ToI4ToZero; F1, F2 killed; F2 row pattern updated for lookup.Match(row)). Determinism DETERMINISTIC (354 files).
+
+## Wave 3
+| P3.1 | DONE | wave3 | NamingServiceTests 39/39 (covers 40 F.4 cases), build 0/0 | Decisions: F.4 cases win over F.1/F.2 prose: no Run prefix on SQL task methods; single-word keyword -> @keyword; collisions qualify all but lowest RefId, numeric suffix only within same DFT; batch API NamingService(IEnumerable<NamingComponent>) |
