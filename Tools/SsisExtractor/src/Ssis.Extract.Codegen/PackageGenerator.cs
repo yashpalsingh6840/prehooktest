@@ -151,7 +151,7 @@ public static partial class PackageGenerator
     /// package never had any equivalent of, on the strength of nothing but "maybe someone
     /// configures it later." Opt in via `ssisx generate --notifications` once real recipients/SMTP
     /// settings actually exist.</param>
-    public static PackageGenerateResult Generate(PackageSpec package, string? namespacePrefix, GapDecisions? decisions = null, bool emitSeams = false, bool skipTests = false, bool includeNotifications = false, StorageMode storage = StorageMode.Local)
+    public static PackageGenerateResult Generate(PackageSpec package, string? namespacePrefix, GapDecisions? decisions = null, bool emitSeams = false, bool skipTests = false, bool includeNotifications = false, StorageMode storage = StorageMode.Local, NamingService? naming = null)
     {
         decisions ??= GapDecisions.None;
         var ns = namespacePrefix is null ? package.ObjectName : $"{namespacePrefix}.{package.ObjectName}";
@@ -310,6 +310,7 @@ public static partial class PackageGenerator
             Namespace = ns,
             EmitSeams = emitSeams,
             Storage = storage,
+            Naming = naming,
             Decisions = decisions,
             PrimaryKeysByDestination = primaryKeysByDestination,
             Files = files,
@@ -396,7 +397,7 @@ public static partial class PackageGenerator
         foreach (var dataFlowLoopStep in plan.Steps.OfType<ForEachDataFlowLoopStep>())
         {
             var programLoop = GenerateForEachDataFlowLoop(
-                package, ns, dataFlowLoopStep.Loop, files, tables, functionsUsed,
+                package, ns, naming, dataFlowLoopStep.Loop, files, tables, functionsUsed,
                 primaryKeysByDestination, fileSourceEntries, gaps, ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, emitSeams,
                 componentHolders);
             if (programLoop is not null) wiredDataFlowLoops[dataFlowLoopStep.Loop] = programLoop;
@@ -407,7 +408,7 @@ public static partial class PackageGenerator
         foreach (var forLoopStep in plan.Steps.OfType<ForLoopStep>())
         {
             var programForLoop = GenerateForLoop(
-                package, ns, forLoopStep.Loop, files, tables, functionsUsed,
+                package, ns, naming, forLoopStep.Loop, files, tables, functionsUsed,
                 primaryKeysByDestination, gaps, ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, emitSeams,
                 componentHolders);
             if (programForLoop is not null) wiredForLoops[forLoopStep.Loop] = programForLoop;
@@ -1397,7 +1398,7 @@ public static partial class PackageGenerator
                     if (joinKey is { } resolvedJoinKey)
                     {
                         var lookupFlow = GenerateLookupFlow(
-                            ctx.Package, ctx.Namespace, flow, lookup, cacheClassName, resolvedJoinKey, ctx.FileSourceEntries, ctx.Files, ctx.Tables,
+                            ctx.Package, ctx.Namespace, ctx.Naming, flow, lookup, cacheClassName, resolvedJoinKey, ctx.FileSourceEntries, ctx.Files, ctx.Tables,
                             ctx.FunctionsUsed, ctx.PrimaryKeysByDestination, ctx.Gaps,
                             ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams,
                             ctx.AggregateSourceTestCandidates, ctx.CsvSampleCandidates, ctx.ComponentHolders, ctx.SecondaryConnections,
@@ -1428,7 +1429,7 @@ public static partial class PackageGenerator
     {
         var split = flow.ConditionalSplit!;
                     var splitStep = GenerateConditionalSplitFlow(
-                        ctx.Package, ctx.Namespace, flow, split, ctx.FileSourceEntries, ctx.Files, ctx.TestFiles, ctx.TestCoverageNotes, ctx.Tables, ctx.FunctionsUsed,
+                        ctx.Package, ctx.Namespace, ctx.Naming, flow, split, ctx.FileSourceEntries, ctx.Files, ctx.TestFiles, ctx.TestCoverageNotes, ctx.Tables, ctx.FunctionsUsed,
                         ctx.PrimaryKeysByDestination, ctx.Gaps, ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams,
                         ctx.CsvSampleCandidates, ctx.ComponentHolders, ctx.Storage);
                     if (splitStep is not null) ctx.WiredSplits[flow] = splitStep;
@@ -1439,7 +1440,7 @@ public static partial class PackageGenerator
     {
         var mergeJoin = flow.MergeJoin!;
                     var mergeJoinFlow = GenerateMergeJoinFlow(
-                        ctx.Package, ctx.Namespace, flow, mergeJoin, ctx.FileSourceEntries, ctx.Files, ctx.TestFiles, ctx.TestCoverageNotes, ctx.Tables, ctx.FunctionsUsed,
+                        ctx.Package, ctx.Namespace, ctx.Naming, flow, mergeJoin, ctx.FileSourceEntries, ctx.Files, ctx.TestFiles, ctx.TestCoverageNotes, ctx.Tables, ctx.FunctionsUsed,
                         ctx.PrimaryKeysByDestination, ctx.Gaps, ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams,
                         ctx.CsvSampleCandidates, ctx.MergeJoinMapperTestCandidates);
                     if (mergeJoinFlow is not null) ctx.WiredFlows[flow] = mergeJoinFlow;
@@ -1508,7 +1509,7 @@ public static partial class PackageGenerator
     {
         var multicast = flow.Multicast!;
                     var multicastStep = GenerateMulticastFlow(
-                        ctx.Package, ctx.Namespace, flow, multicast, ctx.FileSourceEntries, ctx.Files, ctx.TestFiles, ctx.TestCoverageNotes, ctx.Tables, ctx.FunctionsUsed,
+                        ctx.Package, ctx.Namespace, ctx.Naming, flow, multicast, ctx.FileSourceEntries, ctx.Files, ctx.TestFiles, ctx.TestCoverageNotes, ctx.Tables, ctx.FunctionsUsed,
                         ctx.PrimaryKeysByDestination, ctx.Gaps, ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams,
                         ctx.MulticastTestCandidates, ctx.CsvSampleCandidates, ctx.ComponentHolders, ctx.Storage);
                     if (multicastStep is not null) ctx.WiredMulticasts[flow] = multicastStep;
@@ -1523,7 +1524,7 @@ public static partial class PackageGenerator
     {
         var scdPlan = flow.Scd!;
                     var scdStep = GenerateScdFlow(
-                        ctx.Package, ctx.Namespace, flow, scdPlan, ctx.FileSourceEntries, ctx.Files, ctx.TestFiles, ctx.TestCoverageNotes, ctx.Tables, ctx.FunctionsUsed,
+                        ctx.Package, ctx.Namespace, ctx.Naming, flow, scdPlan, ctx.FileSourceEntries, ctx.Files, ctx.TestFiles, ctx.TestCoverageNotes, ctx.Tables, ctx.FunctionsUsed,
                         ctx.PrimaryKeysByDestination, ctx.Gaps, ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams,
                         ctx.CsvSampleCandidates, ctx.ComponentHolders, ctx.SecondaryConnections);
                     if (scdStep is not null) ctx.WiredScds[flow] = scdStep;
@@ -1540,7 +1541,7 @@ public static partial class PackageGenerator
     {
         var pctSampling = flow.PctSampling!;
                     var pctSamplingStep = GeneratePctSamplingFlow(
-                        ctx.Package, ctx.Namespace, flow, pctSampling, ctx.FileSourceEntries, ctx.Files, ctx.TestFiles, ctx.TestCoverageNotes, ctx.Tables, ctx.FunctionsUsed,
+                        ctx.Package, ctx.Namespace, ctx.Naming, flow, pctSampling, ctx.FileSourceEntries, ctx.Files, ctx.TestFiles, ctx.TestCoverageNotes, ctx.Tables, ctx.FunctionsUsed,
                         ctx.PrimaryKeysByDestination, ctx.Gaps, ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams,
                         ctx.CsvSampleCandidates, ctx.ComponentHolders);
                     if (pctSamplingStep is not null) ctx.WiredSplits[flow] = pctSamplingStep;
@@ -1555,7 +1556,7 @@ public static partial class PackageGenerator
     {
         var oleDbCommandPlan = flow.OleDbCommand!;
                     var oleDbCommandStep = GenerateOleDbCommandFlow(
-                        ctx.Package, ctx.Namespace, flow, oleDbCommandPlan, ctx.FileSourceEntries, ctx.Files, ctx.Gaps,
+                        ctx.Package, ctx.Namespace, ctx.Naming, flow, oleDbCommandPlan, ctx.FileSourceEntries, ctx.Files, ctx.Gaps,
                         ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams,
                         ctx.OleDbCommandTestCandidates, ctx.CsvSampleCandidates, ctx.ComponentHolders, ctx.TestFiles);
                     if (oleDbCommandStep is not null) ctx.WiredOleDbCommands[flow] = oleDbCommandStep;
@@ -1619,7 +1620,7 @@ public static partial class PackageGenerator
 
         var aggregate = flow.Aggregate!;
                     var aggregateFlow = GenerateAggregateFlow(
-                        ctx.Package, ctx.Namespace, flow, aggregate, ctx.FileSourceEntries, ctx.Files, ctx.Tables, ctx.FunctionsUsed,
+                        ctx.Package, ctx.Namespace, ctx.Naming, flow, aggregate, ctx.FileSourceEntries, ctx.Files, ctx.Tables, ctx.FunctionsUsed,
                         ctx.PrimaryKeysByDestination, ctx.Gaps, ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams,
                         ctx.AggregateSourceTestCandidates);
                     if (aggregateFlow is not null) ctx.WiredFlows[flow] = aggregateFlow;
@@ -1652,7 +1653,7 @@ public static partial class PackageGenerator
 
                 var nullableColumnNames = ResolveNullableColumnNames(flow);
 
-                var sourceResult = ResolveFlowSource(ctx.Package, ctx.Namespace, entityName, flow, flow.DestinationComponent, ctx.FileSourceEntries, ctx.Files, ctx.Gaps, nullableColumnNames, ctx.CsvSampleCandidates, ctx.SecondaryConnections);
+                var sourceResult = ResolveFlowSource(ctx.Package, ctx.Namespace, ctx.Naming, entityName, flow, flow.DestinationComponent, ctx.FileSourceEntries, ctx.Files, ctx.Gaps, nullableColumnNames, ctx.CsvSampleCandidates, ctx.SecondaryConnections);
                 if (sourceResult is null) return; // ResolveFlowSource already added the reason
                 var (rowTypeName, programSource) = sourceResult.Value;
 
@@ -1898,6 +1899,14 @@ public static partial class PackageGenerator
     private static ConnectionManagerSpec? FindConnectionManager(PackageSpec package, string name) =>
         package.ConnectionManagers.FirstOrDefault(cm => cm.ObjectName == name);
 
+    /// <summary>
+    /// P3.2 (Docs/Emitter-Improvement-Plan.md, Appendix F.2): the domain row-type name for a source
+    /// component when <c>--naming domain</c> resolved one, or null (ssis mode, or a component the naming
+    /// builder has no F.2 rule for) so the caller falls back to its existing name.
+    /// </summary>
+    private static string? DomainRowType(NamingService? naming, PipelineComponentSpec? component) =>
+        component is null ? null : naming?.RowTypeName(component.RefId);
+
     /// <summary>"Lookup Customer" -> "LookupCustomer" -- a component's own display name is
     /// free text a designer author can type anything into (spaces, punctuation), unlike
     /// entityName (always derived from a table's OpenRowset, already alphanumeric). Strips
@@ -2089,7 +2098,7 @@ public static partial class PackageGenerator
     /// only branches are Flat File Destinations) -- BuildSqlFlowSource skips the check entirely
     /// in that case, the same reasoning already established for a Flat File Destination.</summary>
     private static (string RowTypeName, FlowSourceSpec Source)? ResolveFlowSource(
-        PackageSpec package, string ns, string rowTypeBaseName, DataFlowPlan flow, PipelineComponentSpec? destinationForSqlCheck,
+        PackageSpec package, string ns, NamingService? naming, string rowTypeBaseName, DataFlowPlan flow, PipelineComponentSpec? destinationForSqlCheck,
         List<FileSourceEntryRequest> fileSourceEntries, List<GeneratedFile> files, List<GenerationGap> gaps,
         IReadOnlySet<string>? nullableColumnNames = null, List<CsvSampleCandidate>? csvSampleCandidates = null,
         Dictionary<string, SecondaryConnectionRequest>? secondaryConnections = null)
@@ -2097,7 +2106,7 @@ public static partial class PackageGenerator
         if (flow.FlatFileSource is { } flatFileSource && flatFileSource.FlatFileSource?.ConnectionName is { } csvCmName
             && FindConnectionManager(package, csvCmName) is { } csvConnectionManager)
         {
-            var rowTypeName = rowTypeBaseName + "CsvRow";
+            var rowTypeName = DomainRowType(naming, flatFileSource) ?? rowTypeBaseName + "CsvRow";
             var fileSourceKey = rowTypeBaseName;
             var format = csvConnectionManager.FlatFileFormat;
 
@@ -2128,7 +2137,7 @@ public static partial class PackageGenerator
             var sqlSource = BuildSqlFlowSource(package, flow.TaskName, oleDbSource, destinationForSqlCheck, gaps, secondaryConnections: secondaryConnections);
             if (sqlSource is null) return null; // BuildSqlFlowSource already added the reason
 
-            var rowTypeName = rowTypeBaseName + "SqlRow";
+            var rowTypeName = DomainRowType(naming, oleDbSource) ?? rowTypeBaseName + "SqlRow";
             Merge(files, gaps, SqlRowEmitter.Emit($"{ns}.Sql", rowTypeName, oleDbSource, nullableColumnNames));
             Merge(files, gaps, SqlRowReaderEmitter.Emit($"{ns}.Sql", rowTypeName, oleDbSource, nullableColumnNames));
 
@@ -2140,7 +2149,7 @@ public static partial class PackageGenerator
             var excelFlowSource = BuildExcelFlowSource(package, flow.TaskName, excelSource, fileSourceEntries, gaps);
             if (excelFlowSource is null) return null; // BuildExcelFlowSource already added the reason
 
-            var rowTypeName = rowTypeBaseName + "ExcelRow";
+            var rowTypeName = DomainRowType(naming, excelSource) ?? rowTypeBaseName + "ExcelRow";
             Merge(files, gaps, ExcelRowEmitter.Emit($"{ns}.Excel", rowTypeName, excelSource));
             Merge(files, gaps, ExcelRowReaderEmitter.Emit($"{ns}.Excel", rowTypeName, excelSource));
 
@@ -2152,7 +2161,7 @@ public static partial class PackageGenerator
             var xmlFlowSource = BuildXmlFlowSource(flow.TaskName, xmlSource, fileSourceEntries, gaps);
             if (xmlFlowSource is null) return null; // BuildXmlFlowSource already added the reason
 
-            var rowTypeName = rowTypeBaseName + "XmlRow";
+            var rowTypeName = DomainRowType(naming, xmlSource) ?? rowTypeBaseName + "XmlRow";
             Merge(files, gaps, XmlRowEmitter.Emit($"{ns}.Xml", rowTypeName, xmlSource));
             Merge(files, gaps, XmlRowReaderEmitter.Emit($"{ns}.Xml", rowTypeName, xmlSource));
 
@@ -2168,14 +2177,14 @@ public static partial class PackageGenerator
     /// own two sides are never stored on a <see cref="DataFlowPlan"/> itself, since a
     /// single-destination flow only ever has one).</summary>
     private static (string RowTypeName, FlowSourceSpec Source)? ResolveMergeJoinSideSource(
-        PackageSpec package, string ns, string rowTypeBaseName, PipelineComponentSpec sourceComponent,
+        PackageSpec package, string ns, NamingService? naming, string rowTypeBaseName, PipelineComponentSpec sourceComponent,
         PipelineComponentSpec destinationForSqlCheck, List<FileSourceEntryRequest> fileSourceEntries,
         List<GeneratedFile> files, List<GenerationGap> gaps, List<CsvSampleCandidate>? csvSampleCandidates = null)
     {
         if (sourceComponent.ComponentClassId == "Microsoft.FlatFileSource" && sourceComponent.FlatFileSource?.ConnectionName is { } csvCmName
             && FindConnectionManager(package, csvCmName) is { } csvConnectionManager)
         {
-            var rowTypeName = rowTypeBaseName + "CsvRow";
+            var rowTypeName = DomainRowType(naming, sourceComponent) ?? rowTypeBaseName + "CsvRow";
             var fileSourceKey = rowTypeBaseName;
             var format = csvConnectionManager.FlatFileFormat;
 
@@ -2200,7 +2209,7 @@ public static partial class PackageGenerator
             var sqlSource = BuildSqlFlowSource(package, sourceComponent.Name, sourceComponent, destinationForSqlCheck, gaps);
             if (sqlSource is null) return null; // BuildSqlFlowSource already added the reason
 
-            var rowTypeName = rowTypeBaseName + "SqlRow";
+            var rowTypeName = DomainRowType(naming, sourceComponent) ?? rowTypeBaseName + "SqlRow";
             Merge(files, gaps, SqlRowEmitter.Emit($"{ns}.Sql", rowTypeName, sourceComponent));
             Merge(files, gaps, SqlRowReaderEmitter.Emit($"{ns}.Sql", rowTypeName, sourceComponent));
 
@@ -2220,7 +2229,7 @@ public static partial class PackageGenerator
     /// EntityEmitter/TransformEmitter code paths need no changes at all to consume it.
     /// </summary>
     private static ProgramFlowSpec? GenerateMergeJoinFlow(
-        PackageSpec package, string ns, DataFlowPlan flow, MergeJoinPlan mergeJoin,
+        PackageSpec package, string ns, NamingService? naming, DataFlowPlan flow, MergeJoinPlan mergeJoin,
         List<FileSourceEntryRequest> fileSourceEntries, List<GeneratedFile> files, List<GeneratedFile> testFiles,
         List<TestCoverageNote> testCoverageNotes,
         List<DbContextEmitter.TableSpec> tables, HashSet<string> functionsUsed, Dictionary<string, PrimaryKeyCandidateSpec> primaryKeysByDestination,
@@ -2238,9 +2247,9 @@ public static partial class PackageGenerator
         }
 
         var baseName = SanitizeIdentifier(mergeJoin.Component.Name);
-        var leftResult = ResolveMergeJoinSideSource(package, ns, baseName + "Left", mergeJoin.Left.SourceComponent, flow.DestinationComponent, fileSourceEntries, files, gaps, csvSampleCandidates);
+        var leftResult = ResolveMergeJoinSideSource(package, ns, naming, baseName + "Left", mergeJoin.Left.SourceComponent, flow.DestinationComponent, fileSourceEntries, files, gaps, csvSampleCandidates);
         if (leftResult is null) return null;
-        var rightResult = ResolveMergeJoinSideSource(package, ns, baseName + "Right", mergeJoin.Right.SourceComponent, flow.DestinationComponent, fileSourceEntries, files, gaps, csvSampleCandidates);
+        var rightResult = ResolveMergeJoinSideSource(package, ns, naming, baseName + "Right", mergeJoin.Right.SourceComponent, flow.DestinationComponent, fileSourceEntries, files, gaps, csvSampleCandidates);
         if (rightResult is null) return null;
         var (leftRowTypeName, leftSource) = leftResult.Value;
         var (rightRowTypeName, rightSource) = rightResult.Value;
@@ -2448,7 +2457,7 @@ public static partial class PackageGenerator
     /// "half-wired" the way a partially-wired Program.cs would be.
     /// </summary>
     private static ProgramConditionalSplitStep? GenerateConditionalSplitFlow(
-        PackageSpec package, string ns, DataFlowPlan flow, ConditionalSplitPlan split,
+        PackageSpec package, string ns, NamingService? naming, DataFlowPlan flow, ConditionalSplitPlan split,
         List<FileSourceEntryRequest> fileSourceEntries, List<GeneratedFile> files, List<GeneratedFile> testFiles,
         List<TestCoverageNote> testCoverageNotes,
         List<DbContextEmitter.TableSpec> tables, HashSet<string> functionsUsed,
@@ -2472,7 +2481,7 @@ public static partial class PackageGenerator
         // SqlNullValueException on ID=2's NULL SignupDateText, not by a unit test.
         var nullableColumnNames = ResolveNullableColumnNames(flow);
 
-        var sourceResult = ResolveFlowSource(package, ns, flowBaseName, flow, defaultDestination, fileSourceEntries, files, gaps, nullableColumnNames, csvSampleCandidates);
+        var sourceResult = ResolveFlowSource(package, ns, naming, flowBaseName, flow, defaultDestination, fileSourceEntries, files, gaps, nullableColumnNames, csvSampleCandidates);
         if (sourceResult is null) return null;
         var (rowTypeName, programSource) = sourceResult.Value;
         var rowTypeNamespace = programSource is CsvFlowSource or FixedWidthFlowSource ? $"{ns}.Csv" : programSource is ExcelFlowSource ? $"{ns}.Excel" : programSource is XmlFlowSource ? $"{ns}.Xml" : $"{ns}.Sql";
@@ -2652,7 +2661,7 @@ public static partial class PackageGenerator
     /// evidenced Conditional Split ever needed this, so that method's own branches are still
     /// assumed uniformly SQL-sunk).</summary>
     private static ProgramMulticastStep? GenerateMulticastFlow(
-        PackageSpec package, string ns, DataFlowPlan flow, MulticastPlan multicast,
+        PackageSpec package, string ns, NamingService? naming, DataFlowPlan flow, MulticastPlan multicast,
         List<FileSourceEntryRequest> fileSourceEntries, List<GeneratedFile> files, List<GeneratedFile> testFiles,
         List<TestCoverageNote> testCoverageNotes,
         List<DbContextEmitter.TableSpec> tables, HashSet<string> functionsUsed,
@@ -2689,7 +2698,7 @@ public static partial class PackageGenerator
         // there is no SQL destination anywhere in this flow to compare the source's connection
         // against, the same reasoning BuildSqlFlowSource's own null-destinationComponent case
         // documents for an OLE DB Command flow.
-        var sourceResult = ResolveFlowSource(package, ns, flowBaseName, flow,
+        var sourceResult = ResolveFlowSource(package, ns, naming, flowBaseName, flow,
             defaultIsFlatFile ? null : defaultDestination, fileSourceEntries, files, gaps, nullableColumnNames, csvSampleCandidates);
         if (sourceResult is null) return null;
         var (rowTypeName, programSource) = sourceResult.Value;
@@ -2886,7 +2895,7 @@ public static partial class PackageGenerator
     /// direct-copy restriction -- a random row split with no other transform is exactly this
     /// component's real, intended behaviour, not an unevidenced shape to guess at.</summary>
     private static ProgramConditionalSplitStep? GeneratePctSamplingFlow(
-        PackageSpec package, string ns, DataFlowPlan flow, PctSamplingPlan pctSampling,
+        PackageSpec package, string ns, NamingService? naming, DataFlowPlan flow, PctSamplingPlan pctSampling,
         List<FileSourceEntryRequest> fileSourceEntries, List<GeneratedFile> files, List<GeneratedFile> testFiles,
         List<TestCoverageNote> testCoverageNotes,
         List<DbContextEmitter.TableSpec> tables, HashSet<string> functionsUsed,
@@ -2902,7 +2911,7 @@ public static partial class PackageGenerator
 
         var nullableColumnNames = ResolveNullableColumnNames(flow);
 
-        var sourceResult = ResolveFlowSource(package, ns, flowBaseName, flow, defaultDestination, fileSourceEntries, files, gaps, nullableColumnNames, csvSampleCandidates);
+        var sourceResult = ResolveFlowSource(package, ns, naming, flowBaseName, flow, defaultDestination, fileSourceEntries, files, gaps, nullableColumnNames, csvSampleCandidates);
         if (sourceResult is null) return null;
         var (rowTypeName, programSource) = sourceResult.Value;
         var rowTypeNamespace = programSource is CsvFlowSource or FixedWidthFlowSource ? $"{ns}.Csv" : programSource is ExcelFlowSource ? $"{ns}.Excel" : programSource is XmlFlowSource ? $"{ns}.Xml" : $"{ns}.Sql";
@@ -3068,7 +3077,7 @@ public static partial class PackageGenerator
     /// expression (<c>SET [EndDate] = GETDATE() WHERE [EmpId] = ?</c>) is fully supported today.</para>
     /// </summary>
     private static ProgramScdStep? GenerateScdFlow(
-        PackageSpec package, string ns, DataFlowPlan flow, ScdPlan scd,
+        PackageSpec package, string ns, NamingService? naming, DataFlowPlan flow, ScdPlan scd,
         List<FileSourceEntryRequest> fileSourceEntries, List<GeneratedFile> files, List<GeneratedFile> testFiles,
         List<TestCoverageNote> testCoverageNotes,
         List<DbContextEmitter.TableSpec> tables, HashSet<string> functionsUsed,
@@ -3119,7 +3128,7 @@ public static partial class PackageGenerator
 
         var flowBaseName = SanitizeIdentifier(flow.TaskName);
         var nullableColumnNames = ResolveNullableColumnNames(flow);
-        var sourceResult = ResolveFlowSource(package, ns, flowBaseName, flow,
+        var sourceResult = ResolveFlowSource(package, ns, naming, flowBaseName, flow,
             firstSqlDestination, fileSourceEntries, files, gaps, nullableColumnNames, csvSampleCandidates, secondaryConnections);
         if (sourceResult is null) return null; // ResolveFlowSource already added the reason
         var (rowTypeName, programSource) = sourceResult.Value;
@@ -3409,7 +3418,7 @@ public static partial class PackageGenerator
     /// destination here to compare against, so this is the one remaining place a second,
     /// untracked connection could otherwise slip through unnoticed.</summary>
     private static ProgramOleDbCommandStep? GenerateOleDbCommandFlow(
-        PackageSpec package, string ns, DataFlowPlan flow, OleDbCommandPlan commandPlan,
+        PackageSpec package, string ns, NamingService? naming, DataFlowPlan flow, OleDbCommandPlan commandPlan,
         List<FileSourceEntryRequest> fileSourceEntries, List<GeneratedFile> files, List<GenerationGap> gaps,
         ref string? authMode, ref string? userId, ref string? targetServer, ref string? targetDatabase,
         bool emitSeams, List<OleDbCommandTestCandidate>? testCandidates = null, List<CsvSampleCandidate>? csvSampleCandidates = null,
@@ -3434,7 +3443,7 @@ public static partial class PackageGenerator
         }
 
         var flowBaseName = SanitizeIdentifier(flow.TaskName);
-        var sourceResult = ResolveFlowSource(package, ns, flowBaseName, flow, destinationForSqlCheck: null, fileSourceEntries, files, gaps, csvSampleCandidates: csvSampleCandidates);
+        var sourceResult = ResolveFlowSource(package, ns, naming, flowBaseName, flow, destinationForSqlCheck: null, fileSourceEntries, files, gaps, csvSampleCandidates: csvSampleCandidates);
         if (sourceResult is null) return null; // ResolveFlowSource already added the reason
         var (rowTypeName, programSource) = sourceResult.Value;
 
@@ -3581,7 +3590,7 @@ public static partial class PackageGenerator
     }
 
     private static ProgramFlowSpec? GenerateLookupFlow(
-        PackageSpec package, string ns, DataFlowPlan flow, PipelineComponentSpec lookup, string cacheClassName,
+        PackageSpec package, string ns, NamingService? naming, DataFlowPlan flow, PipelineComponentSpec lookup, string cacheClassName,
         (string InputColumn, string ReferenceColumn) joinKey,
         List<FileSourceEntryRequest> fileSourceEntries, List<GeneratedFile> files, List<DbContextEmitter.TableSpec> tables,
         HashSet<string> functionsUsed, Dictionary<string, PrimaryKeyCandidateSpec> primaryKeysByDestination, List<GenerationGap> gaps,
@@ -3762,7 +3771,7 @@ public static partial class PackageGenerator
 
             if (flow.Aggregate is { } aggregatePlan)
             {
-                return GenerateLookupThenAggregateFlow(package, ns, flow, lookup, cacheClassName, joinKey, keyType,
+                return GenerateLookupThenAggregateFlow(package, ns, naming, flow, lookup, cacheClassName, joinKey, keyType,
                     outputToReference, aggregatePlan, entityName, fileSourceEntries, files, tables, functionsUsed,
                     primaryKeysByDestination, gaps, ref authMode, ref userId, ref targetServer, ref targetDatabase, emitSeams,
                     testCandidates, csvSampleCandidates, lookupTransformTestCandidates);
@@ -3788,7 +3797,7 @@ public static partial class PackageGenerator
         }
 
         var nullableColumnNames = ResolveNullableColumnNames(flow);
-        var sourceResult = ResolveFlowSource(package, ns, entityName, flow, flow.DestinationComponent, fileSourceEntries, files, gaps, nullableColumnNames, csvSampleCandidates, secondaryConnections);
+        var sourceResult = ResolveFlowSource(package, ns, naming, entityName, flow, flow.DestinationComponent, fileSourceEntries, files, gaps, nullableColumnNames, csvSampleCandidates, secondaryConnections);
         if (sourceResult is null) return null; // ResolveFlowSource already added the reason
         var (rowTypeName, rawProgramSource) = sourceResult.Value;
 
@@ -3909,7 +3918,7 @@ public static partial class PackageGenerator
         value.Length == 0 ? value : char.ToLowerInvariant(value[0]) + value[1..];
 
     private static ProgramFlowSpec? GenerateAggregateFlow(
-        PackageSpec package, string ns, DataFlowPlan flow, AggregatePlan aggregate,
+        PackageSpec package, string ns, NamingService? naming, DataFlowPlan flow, AggregatePlan aggregate,
         List<FileSourceEntryRequest> fileSourceEntries, List<GeneratedFile> files, List<DbContextEmitter.TableSpec> tables,
         HashSet<string> functionsUsed, Dictionary<string, PrimaryKeyCandidateSpec> primaryKeysByDestination, List<GenerationGap> gaps,
         ref string? authMode, ref string? userId, ref string? targetServer, ref string? targetDatabase,
@@ -3962,7 +3971,7 @@ public static partial class PackageGenerator
             aggregate.Functions.Select(f => f.SourceColumnName).Where(n => n is not null)!);
 
         var sourceRowBaseName = SanitizeIdentifier(aggregate.Component.Name) + "Source";
-        var sourceResult = ResolveFlowSource(package, ns, sourceRowBaseName, flow, flow.DestinationComponent, fileSourceEntries, files, gaps, sourceNullableColumnNames);
+        var sourceResult = ResolveFlowSource(package, ns, naming, sourceRowBaseName, flow, flow.DestinationComponent, fileSourceEntries, files, gaps, sourceNullableColumnNames);
         if (sourceResult is null) return null; // ResolveFlowSource already added the reason
         var (sourceRowTypeName, innerSource) = sourceResult.Value;
 
@@ -4017,7 +4026,7 @@ public static partial class PackageGenerator
     /// <see cref="AggregateFlowSource.LookupFilter"/>'s own doc comment.
     /// </summary>
     private static ProgramFlowSpec? GenerateLookupThenAggregateFlow(
-        PackageSpec package, string ns, DataFlowPlan flow, PipelineComponentSpec lookup, string cacheClassName,
+        PackageSpec package, string ns, NamingService? naming, DataFlowPlan flow, PipelineComponentSpec lookup, string cacheClassName,
         (string InputColumn, string ReferenceColumn) joinKey, SsisPipelineType keyType,
         Dictionary<string, string> outputToReference, AggregatePlan aggregate, string entityName,
         List<FileSourceEntryRequest> fileSourceEntries, List<GeneratedFile> files, List<DbContextEmitter.TableSpec> tables,
@@ -4073,7 +4082,7 @@ public static partial class PackageGenerator
         var sourceNullableColumnNames = new HashSet<string>(
             aggregate.Functions.Select(f => f.SourceColumnName).Where(n => n is not null)!);
         var sourceRowBaseName = SanitizeIdentifier(aggregate.Component.Name) + "Source";
-        var sourceResult = ResolveFlowSource(package, ns, sourceRowBaseName, flow, flow.DestinationComponent, fileSourceEntries, files, gaps, sourceNullableColumnNames, csvSampleCandidates);
+        var sourceResult = ResolveFlowSource(package, ns, naming, sourceRowBaseName, flow, flow.DestinationComponent, fileSourceEntries, files, gaps, sourceNullableColumnNames, csvSampleCandidates);
         if (sourceResult is null) return null; // ResolveFlowSource already added the reason
         var (sourceRowTypeName, innerSource) = sourceResult.Value;
         // U5 (plan Wave U): the composite's own Lookup unit, over its input row type (sourceRowTypeName),
@@ -5148,7 +5157,7 @@ public static partial class PackageGenerator
     /// <see cref="PackagePlanner.ForEachFileDataFlowPlan.FilePathExpression"/>'s C# translation.
     /// </summary>
     private static ProgramForEachDataFlowLoopStep? GenerateForEachDataFlowLoop(
-        PackageSpec package, string ns, ForEachFileDataFlowPlan loop,
+        PackageSpec package, string ns, NamingService? naming, ForEachFileDataFlowPlan loop,
         List<GeneratedFile> files, List<DbContextEmitter.TableSpec> tables, HashSet<string> functionsUsed,
         Dictionary<string, PrimaryKeyCandidateSpec> primaryKeysByDestination,
         List<FileSourceEntryRequest> fileSourceEntries, List<GenerationGap> gaps,
@@ -5199,7 +5208,7 @@ public static partial class PackageGenerator
 
         var nullableColumnNames = ResolveNullableColumnNames(flow);
 
-        var rowTypeName = entityName + "CsvRow";
+        var rowTypeName = DomainRowType(naming, flow.FlatFileSource) ?? entityName + "CsvRow";
         Merge(files, gaps, CsvRowEmitter.Emit($"{ns}.Csv", rowTypeName, csvConnectionManager, flow.FlatFileSource));
         Merge(files, gaps, ClassMapEmitter.Emit($"{ns}.Csv", rowTypeName, csvConnectionManager));
 
@@ -5272,7 +5281,7 @@ public static partial class PackageGenerator
     /// <c>Etl.Core.Pipeline.ForLoopStep{TRow,TEntity}</c>'s own doc comment for why.
     /// </summary>
     private static ProgramForLoopStep? GenerateForLoop(
-        PackageSpec package, string ns, ForLoopPlan loop,
+        PackageSpec package, string ns, NamingService? naming, ForLoopPlan loop,
         List<GeneratedFile> files, List<DbContextEmitter.TableSpec> tables, HashSet<string> functionsUsed,
         Dictionary<string, PrimaryKeyCandidateSpec> primaryKeysByDestination,
         List<GenerationGap> gaps,
@@ -5327,7 +5336,7 @@ public static partial class PackageGenerator
 
         var nullableColumnNames = ResolveNullableColumnNames(flow);
 
-        var rowTypeName = entityName + "CsvRow";
+        var rowTypeName = DomainRowType(naming, flow.FlatFileSource) ?? entityName + "CsvRow";
         Merge(files, gaps, CsvRowEmitter.Emit($"{ns}.Csv", rowTypeName, csvConnectionManager, flow.FlatFileSource));
         Merge(files, gaps, ClassMapEmitter.Emit($"{ns}.Csv", rowTypeName, csvConnectionManager));
 

@@ -124,6 +124,33 @@ public sealed class NamingService
     /// <summary>F.4 #10: the mapper for <c>MRG_CustomerContacts</c> is <c>CustomerContactsMapper</c>.</summary>
     public static string MapperName(string componentName) => Stripped(componentName) + "Mapper";
 
+    /// <summary>
+    /// P3.2 (F.2 Row type, noun from a SqlCommand): the single table a SQL statement reads, when it
+    /// reads exactly one. Returns null when the statement has zero or several FROM keywords, a JOIN,
+    /// or any parenthesis (a subquery or function call); the caller then falls back to its ssis name.
+    /// Schema and brackets are stripped, so <c>SELECT ID FROM [dbo].[X] WHERE ...</c> gives <c>X</c>.
+    /// </summary>
+    public static string? SqlCommandSingleTable(string? sql)
+    {
+        if (string.IsNullOrWhiteSpace(sql)) return null;
+        if (sql.Contains('(') || FromKeyword.Matches(sql).Count != 1 || JoinKeyword.IsMatch(sql)) return null;
+        var match = FromTable.Match(sql);
+        if (!match.Success) return null;
+        var table = match.Groups["table"].Value.Replace("[", "").Replace("]", "");
+        return table.Length == 0 ? null : table;
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex FromKeyword =
+        new(@"\bFROM\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static readonly System.Text.RegularExpressions.Regex JoinKeyword =
+        new(@"\bJOIN\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    // At most two qualifiers (db.schema.table, schema.table, table); the table is the last segment. A segment
+    // is either bracketed (may contain spaces, e.g. [Customer Export Log]) or a bare word.
+    private static readonly System.Text.RegularExpressions.Regex FromTable =
+        new(@"\bFROM\s+(?:(?:\[[^\]]+\]|\w+)\.){0,2}(?<table>\[[^\]]+\]|\w+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
     /// <summary>F.4 #36: <c>OLECMD_SetFlag</c> gets the unit class <c>SetFlagCommand</c>.</summary>
     public static string CommandUnit(string componentName) => Stripped(componentName) + "Command";
 

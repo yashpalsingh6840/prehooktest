@@ -47,6 +47,10 @@ internal sealed class PackageGenContext
     public required string Namespace { get; init; }
     public required bool EmitSeams { get; init; }
     public StorageMode Storage { get; init; } = StorageMode.Local;
+
+    /// <summary>P3.2: the batch naming service for <c>--naming domain</c>, or null in ssis mode (every
+    /// migrated site then falls back to its existing name via <c>?? existing</c>).</summary>
+    public NamingService? Naming { get; init; }
     public required GapDecisions Decisions { get; init; }
     public required Dictionary<string, PrimaryKeyCandidateSpec> PrimaryKeysByDestination { get; init; }
 

@@ -64,6 +64,8 @@ internal static class GenerateCommand
         var framework = "net10.0";
         // local stays the default -- omitting --storage changes nothing for an existing caller.
         var storage = StorageMode.Local;
+        // P3.2 (Docs/Emitter-Improvement-Plan.md): ssis stays the default -- omitting --naming changes nothing.
+        var namingMode = "ssis";
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -113,6 +115,15 @@ internal static class GenerateCommand
                             return 2;
                         }
                         framework = fw;
+                        break;
+                    case "--naming":
+                        var nm = RequireValue(args, ref i, "--naming");
+                        if (nm.Equals("ssis", StringComparison.Ordinal) || nm.Equals("domain", StringComparison.Ordinal)) namingMode = nm;
+                        else
+                        {
+                            Console.Error.WriteLine($"error: --naming '{nm}' is not supported. Supported values: ssis, domain.");
+                            return 2;
+                        }
                         break;
                     case "--storage":
                         var st = RequireValue(args, ref i, "--storage");
@@ -217,7 +228,10 @@ internal static class GenerateCommand
             PackageGenerateResult result;
             try
             {
-                result = PackageGenerator.Generate(package, namespacePrefix, decisions, seams, skipTests, includeNotifications, storage);
+                // P3.2: --naming domain builds the batch naming service per package; ssis (default)
+                // passes null, so every migrated site keeps its existing name and output is unchanged.
+                var naming = namingMode == "domain" ? Ssis.Extract.Codegen.NamingComponentBuilder.Build(package) : null;
+                result = PackageGenerator.Generate(package, namespacePrefix, decisions, seams, skipTests, includeNotifications, storage, naming);
                 Console.WriteLine($"  {SummaryLine(result, stopwatch.ElapsedMilliseconds)}");
                 foreach (var unwiredLine in UnwiredLines(result))
                     Console.WriteLine($"  {unwiredLine}");
