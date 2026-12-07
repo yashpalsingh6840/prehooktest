@@ -1407,6 +1407,11 @@ public static partial class PackageGenerator
                         ctx.Package, ctx.Namespace, flow, union, ctx.FileSourceEntries, ctx.Files, ctx.Tables, ctx.FunctionsUsed,
                         ctx.PrimaryKeysByDestination, ctx.Gaps, ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams, ctx.Storage);
                     if (unionFlow is not null) ctx.WiredFlows[flow] = unionFlow;
+                    // U1: a union into a flat-file destination registers its sink exactly as the
+                    // single-destination path does, so the harness configures the sink's file entry (its
+                    // happy-path RunAsync test writes through it) and its own Sink-FlatFile starter test exists.
+                    if (unionFlow?.Sink is FlatFileFlowSink unionSink)
+                        ctx.FlatFileSinkCandidates.Add(new FlatFileSinkCandidate(unionSink, unionFlow.EntityName, flow.DestinationComponent));
                     return;
     }
 

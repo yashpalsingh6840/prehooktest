@@ -2004,7 +2004,7 @@ public class PackageGeneratorTests
         var classFile = Assert.Single(result.Files, f => f.RelativePath == "SyntheticMergeInterleaveProbe.cs");
         Assert.Contains("var source = MRG_Interleave(uow);", classFile.Content);
         Assert.Contains(
-            "return new MergeInterleaveRowSource<MRG_InterleaveRow, int>(\"MRG_Interleave\", BuildSide0(), BuildSide1(), row => row.ID, Comparer<int>.Default);",
+            "return new MergeInterleaveRowSource<MRG_InterleaveRow, int>(\"MRG_Interleave\", OLEDBSourceLeft(uow), OLEDBSourceRight(uow), row => row.ID, Comparer<int>.Default);",
             classFile.Content);
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 
@@ -2037,7 +2037,7 @@ public class PackageGeneratorTests
         var classFile = Assert.Single(result.Files, f => f.RelativePath == "SyntheticUnionTwoSources.cs");
         Assert.Contains("var source = UNION_TwoSources(uow);", classFile.Content);
         Assert.Contains(
-            "return new ConcatenatingRowSource<UNION_TwoSourcesRow>(\"UNION_TwoSources\", [BuildSide0(), BuildSide1()]);",
+            "return new ConcatenatingRowSource<UNION_TwoSourcesRow>(\"UNION_TwoSources\", [OLEDBSourceLeft(uow), OLEDBSourceRight(uow)]);",
             classFile.Content);
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 

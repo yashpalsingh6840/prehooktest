@@ -101,19 +101,27 @@ public static class PackageReadmeEmitter
             Line("A component folded straight into a transform (Derived Column, Data Conversion, Sort,");
             Line("Union All, Row Count) has no generated method of its own -- it contributes to whichever");
             Line("source/sink method's own row-mapping logic consumes it, not a separate row here.");
+            Line("\"C# unit\" names that source/sink method (`—` when the component has none of its own).");
             Line();
+            // Matched by SSIS component name, in methodInventory order (which follows the same flow order
+            // this loop uses). Two components sharing one default name (e.g. several "OLE DB Source")
+            // are assigned their methods in that same order, so a duplicate name resolves positionally.
+            var unitQueues = request.MethodInventory.Where(e => e.Kind is "Source" or "Sink")
+                .GroupBy(e => e.SsisName, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => new Queue<string>(g.Select(e => e.MethodName)), StringComparer.Ordinal);
             foreach (var flow in request.Flows)
             {
                 Line($"### {flow.TaskName}");
                 Line();
                 var order = PipelineFlowOrder.Compute(flow.Pipeline);
                 var byId = flow.Pipeline.Components.ToDictionary(c => c.RefId);
-                Line("| Seq | Component | Type | What it does |");
-                Line("|---|---|---|---|");
+                Line("| Seq | Component | Type | What it does | C# unit |");
+                Line("|---|---|---|---|---|");
                 foreach (var refId in order.OrderedComponentRefIds)
                 {
                     var comp = byId[refId];
-                    Line($"| {order.LevelByRefId[refId]} | {EscapeCell(comp.Name)} | {EscapeCell(comp.ComponentClassId)} | {EscapeCell(ComponentInsight.Describe(comp))} |");
+                    var unit = unitQueues.TryGetValue(comp.Name, out var queue) && queue.Count > 0 ? $"`{queue.Dequeue()}`" : "—";
+                    Line($"| {order.LevelByRefId[refId]} | {EscapeCell(comp.Name)} | {EscapeCell(comp.ComponentClassId)} | {EscapeCell(ComponentInsight.Describe(comp))} | {unit} |");
                 }
                 Line();
             }

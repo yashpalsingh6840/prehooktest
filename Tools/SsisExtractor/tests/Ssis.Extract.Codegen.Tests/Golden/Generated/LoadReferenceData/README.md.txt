@@ -31,22 +31,23 @@ SsisValidationKit walkthrough reads, so a Seq number here means the same thing t
 A component folded straight into a transform (Derived Column, Data Conversion, Sort,
 Union All, Row Count) has no generated method of its own -- it contributes to whichever
 source/sink method's own row-mapping logic consumes it, not a separate row here.
+"C# unit" names that source/sink method (`—` when the component has none of its own).
 
 ### DFT_LoadDepartment
 
-| Seq | Component | Type | What it does |
-|---|---|---|---|
-| 1 | FF_SRC_Department | Microsoft.FlatFileSource | Reads flat file via `CM_DepartmentCsv` |
-| 2 | DER_DepartmentKey | Microsoft.DerivedColumn | DepartmentKey <- (DT_WSTR,25)(UPPER(DepartmentCode) + "-" + (DT_WST…; LoadedAtUtc <- GETUTCDATE() |
-| 3 | OLEDST_Department | Microsoft.OLEDBDestination | Writes `[dbo].[Department]` via `CM_TargetDb` (fast load) |
+| Seq | Component | Type | What it does | C# unit |
+|---|---|---|---|---|
+| 1 | FF_SRC_Department | Microsoft.FlatFileSource | Reads flat file via `CM_DepartmentCsv` | `FF_SRC_Department` |
+| 2 | DER_DepartmentKey | Microsoft.DerivedColumn | DepartmentKey <- (DT_WSTR,25)(UPPER(DepartmentCode) + "-" + (DT_WST…; LoadedAtUtc <- GETUTCDATE() | — |
+| 3 | OLEDST_Department | Microsoft.OLEDBDestination | Writes `[dbo].[Department]` via `CM_TargetDb` (fast load) | `OLEDST_Department` |
 
 ### DFT_LoadDesignation
 
-| Seq | Component | Type | What it does |
-|---|---|---|---|
-| 1 | FF_SRC_Designation | Microsoft.FlatFileSource | Reads flat file via `CM_DesignationCsv` |
-| 2 | DER_DesignationKey | Microsoft.DerivedColumn | DesignationKey <- (DT_WSTR,25)(UPPER(DesignationCode) + "-" + (DT_WS…; LoadedAtUtc <- GETUTCDATE() |
-| 3 | OLEDST_Designation | Microsoft.OLEDBDestination | Writes `[dbo].[Designation]` via `CM_TargetDb` (fast load) |
+| Seq | Component | Type | What it does | C# unit |
+|---|---|---|---|---|
+| 1 | FF_SRC_Designation | Microsoft.FlatFileSource | Reads flat file via `CM_DesignationCsv` | `FF_SRC_Designation` |
+| 2 | DER_DesignationKey | Microsoft.DerivedColumn | DesignationKey <- (DT_WSTR,25)(UPPER(DesignationCode) + "-" + (DT_WS…; LoadedAtUtc <- GETUTCDATE() | — |
+| 3 | OLEDST_Designation | Microsoft.OLEDBDestination | Writes `[dbo].[Designation]` via `CM_TargetDb` (fast load) | `OLEDST_Designation` |
 
 ## Data flow sources and sinks
 

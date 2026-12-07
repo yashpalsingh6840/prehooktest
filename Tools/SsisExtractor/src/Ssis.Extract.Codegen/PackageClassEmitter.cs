@@ -230,19 +230,12 @@ public static class PackageClassEmitter
         var usesFileSystemTask = request.Steps.Any(s => s is ProgramFileSystemStep);
 
         // Phase 6.9: a direct SQL or an Excel source is no longer a disqualifier on its own -- each
-        // gets its own {Method}FakeOverride seam from EmitSourceMethod below. What's still
-        // unfakeable is any COMPOSITE source (Merge Join/Union/Aggregate/a filtered Lookup
-        // no-match) -- none of those gets its own top-level source method to override at all, its
-        // left/right/inner side(s) being local functions inside the owning flow's one method
-        // instead (see EmitSource's own composite cases) -- plus everything the overload's own doc
-        // comment already names (Lookup preload, secondary connection, XML, Script Task, File
-        // System Task, SCD, a ForEach/ForEach-Data-Flow loop). allSources is already flattened
-        // through Merge Join/Aggregate/Union's own nested sides, so this one check also covers a
-        // composite hiding INSIDE another composite's own side (unevidenced, but not assumed safe).
-        var hasUnfakeableCompositeSource = allSources.Any(s =>
-            s is MergeJoinFlowSource or UnionFlowSource or AggregateFlowSource or LookupNoMatchFilteredFlowSource);
-        supportsFakeHappyPath = !hasUnfakeableCompositeSource
-            && !usesXml && !usesLookupPreload && scds.Count == 0 && secondaryConnectionNames.Count == 0
+        // gets its own {Method}FakeOverride seam from EmitSourceMethod below. U1 (Wave U): a composite
+        // source's own sides are separate source methods too (see PreEmitNestedSources), each with
+        // its own seam, so a composite is no longer a disqualifier either. What's still unfakeable
+        // is everything the overload's own doc comment already names (Lookup preload, secondary
+        // connection, XML, Script Task, File System Task, SCD, a ForEach/ForEach-Data-Flow loop).
+        supportsFakeHappyPath = !usesXml && !usesLookupPreload && scds.Count == 0 && secondaryConnectionNames.Count == 0
             && !usesScriptTasks && !usesFileSystemTask && dataFlowLoops.Count == 0 && forLoops.Count == 0;
 
         var ns = request.RootNamespace;
@@ -288,6 +281,13 @@ public static class PackageClassEmitter
         // Aggregate case in EmitSource refers to the internal static helper methods by name.
         string? aggregateHelperBase = null;
         string? mergeJoinHelperBase = null;
+
+        // U1 (Wave U): every nested side of a composite source is emitted as its own internal source
+        // method, memoised by object identity so a side is never emitted twice. NestedCall is how a
+        // composite refers to one of its sides; PreEmitNestedSources (below) guarantees the side's
+        // method already exists before the composite's own call site is written.
+        var nestedSourceMethodNames = new Dictionary<FlowSourceSpec, string>(ReferenceEqualityComparer.Instance);
+        string NestedCall(FlowSourceSpec child) => $"{nestedSourceMethodNames[child]}({SourceCallArgs(child)})";
 
         // P2.1: a destination with a known component name reads its own fast-load settings through
         // the generated Destination(name) helper; a sink with no name stays on the shared default.
@@ -379,27 +379,19 @@ public static class PackageClassEmitter
                 case MergeJoinFlowSource mj:
                 {
                     var joinHelper = mergeJoinHelperBase;
-                    mergeJoinHelperBase = null; // nested sources below are emitted inline
-                    w.OpenBlock($"IRowSource<{mj.LeftRowTypeName}> BuildLeft()");
-                    EmitSource(w, mj.LeftRowTypeName, mj.LeftSource, "return ");
-                    w.CloseBlock();
-                    w.Blank();
-                    w.OpenBlock($"IRowSource<{mj.RightRowTypeName}> BuildRight()");
-                    EmitSource(w, mj.RightRowTypeName, mj.RightSource, "return ");
-                    w.CloseBlock();
-                    w.Blank();
+                    mergeJoinHelperBase = null; // the two sides are sibling source methods (U1), see NestedCall
                     if (joinHelper is not null)
                     {
                         // The join itself lives in an internal static helper (emitted right after this
                         // source method) so a test can feed it its own left/right rows and exercise the
                         // PRODUCTION join type and mapper.
-                        w.Line($"{assignPrefix}{joinHelper}_Join(BuildLeft(), BuildRight());");
+                        w.Line($"{assignPrefix}{joinHelper}_Join({NestedCall(mj.LeftSource)}, {NestedCall(mj.RightSource)});");
                         break;
                     }
 
                     w.Line($"{assignPrefix}new MergeJoinRowSource<{mj.LeftRowTypeName}, {mj.RightRowTypeName}, {mj.KeyClrType}, {rowTypeName}>(");
                     w.Indent();
-                    w.Line($"{Str(mj.ComponentName)}, BuildLeft(), BuildRight(),");
+                    w.Line($"{Str(mj.ComponentName)}, {NestedCall(mj.LeftSource)}, {NestedCall(mj.RightSource)},");
                     w.Line($"{mj.MapperClassName}.LeftKey, {mj.MapperClassName}.RightKey,");
                     w.Line($"Comparer<{mj.KeyClrType}>.Default,");
                     w.Line($"MergeJoinType.{mj.JoinType},");
@@ -409,36 +401,18 @@ public static class PackageClassEmitter
                 }
                 case UnionFlowSource union:
                 {
-                    for (var i = 0; i < union.Sides.Count; i++)
-                    {
-                        w.OpenBlock($"IRowSource<{union.RowTypeName}> BuildSide{i}()");
-                        EmitSource(w, union.RowTypeName, union.Sides[i], "return ");
-                        w.CloseBlock();
-                        w.Blank();
-                    }
                     w.Line(union.IsSortedInterleave
-                        ? $"{assignPrefix}new MergeInterleaveRowSource<{union.RowTypeName}, {union.KeyClrType}>({Str(union.ComponentName)}, BuildSide0(), BuildSide1(), row => row.{PackageGenerator.SanitizeIdentifier(union.KeyPropertyName!)}, Comparer<{union.KeyClrType}>.Default);"
-                        : $"{assignPrefix}new ConcatenatingRowSource<{union.RowTypeName}>({Str(union.ComponentName)}, [{string.Join(", ", Enumerable.Range(0, union.Sides.Count).Select(i => $"BuildSide{i}()"))}]);");
+                        ? $"{assignPrefix}new MergeInterleaveRowSource<{union.RowTypeName}, {union.KeyClrType}>({Str(union.ComponentName)}, {NestedCall(union.Sides[0])}, {NestedCall(union.Sides[1])}, row => row.{PackageGenerator.SanitizeIdentifier(union.KeyPropertyName!)}, Comparer<{union.KeyClrType}>.Default);"
+                        : $"{assignPrefix}new ConcatenatingRowSource<{union.RowTypeName}>({Str(union.ComponentName)}, [{string.Join(", ", union.Sides.Select(side => NestedCall(side)))}]);");
                     break;
                 }
                 case AggregateFlowSource agg:
                 {
-                    if (agg.LookupFilter is { } lookupFilter)
-                    {
-                        w.OpenBlock($"IRowSource<{agg.SourceRowTypeName}> BuildAggregateSource()");
-                        w.OpenBlock($"IRowSource<{agg.SourceRowTypeName}> BuildRawSource()");
-                        EmitSource(w, agg.SourceRowTypeName, agg.InnerSource, "return ");
-                        w.CloseBlock();
-                        w.Blank();
-                        w.Line($"return new FilteringRowSource<{agg.SourceRowTypeName}>({Str(agg.ComponentName)}, BuildRawSource(), row => {lookupFieldNames[lookupFilter.LookupVariableName]}.ContainsKey(row.{PackageGenerator.SanitizeIdentifier(lookupFilter.JoinInputPropertyName)}));");
-                        w.CloseBlock();
-                    }
-                    else
-                    {
-                        w.OpenBlock($"IRowSource<{agg.SourceRowTypeName}> BuildAggregateSource()");
-                        EmitSource(w, agg.SourceRowTypeName, agg.InnerSource, "return ");
-                        w.CloseBlock();
-                    }
+                    // The inner side is its own method (U1, see NestedCall); a Lookup-filtered Aggregate
+                    // wraps that call in a FilteringRowSource inline, right here.
+                    var aggregateSourceExpr = agg.LookupFilter is { } lookupFilter
+                        ? $"new FilteringRowSource<{agg.SourceRowTypeName}>({Str(agg.ComponentName)}, {NestedCall(agg.InnerSource)}, row => {lookupFieldNames[lookupFilter.LookupVariableName]}.ContainsKey(row.{PackageGenerator.SanitizeIdentifier(lookupFilter.JoinInputPropertyName)}))"
+                        : NestedCall(agg.InnerSource);
                     w.Blank();
                     // A single GroupBy column keeps the ORIGINAL shape byte-for-byte (a plain
                     // TKey, a plain `row => row.X`/`key` selector/projection) -- the only shape a
@@ -467,7 +441,7 @@ public static class PackageClassEmitter
                     w.Line($"{assignPrefix}new AccumulatingAggregateRowSource<{agg.SourceRowTypeName}, {keyClrType}, {accumulatorName}, {rowTypeName}>(");
                     w.Indent();
                     w.Line($"{Str(agg.ComponentName)},");
-                    w.Line("BuildAggregateSource(),");
+                    w.Line($"{aggregateSourceExpr},");
                     if (aggregateHelperBase is { } helperBase && agg.LookupKey is null)
                     {
                         // The key selector lives in an internal static method (emitted right after this
@@ -509,11 +483,7 @@ public static class PackageClassEmitter
                 }
                 case LookupNoMatchFilteredFlowSource noMatch:
                 {
-                    w.OpenBlock($"IRowSource<{rowTypeName}> BuildRawSource()");
-                    EmitSource(w, rowTypeName, noMatch.InnerSource, "return ");
-                    w.CloseBlock();
-                    w.Blank();
-                    w.Line($"{assignPrefix}new FilteringRowSource<{rowTypeName}>({Str(noMatch.ComponentName)}, BuildRawSource(), row => !{lookupFieldNames[noMatch.LookupVariableName]}.ContainsKey(row.{PackageGenerator.SanitizeIdentifier(noMatch.JoinInputPropertyName)}));");
+                    w.Line($"{assignPrefix}new FilteringRowSource<{rowTypeName}>({Str(noMatch.ComponentName)}, {NestedCall(noMatch.InnerSource)}, row => !{lookupFieldNames[noMatch.LookupVariableName]}.ContainsKey(row.{PackageGenerator.SanitizeIdentifier(noMatch.JoinInputPropertyName)}));");
                     break;
                 }
             }
@@ -561,6 +531,41 @@ public static class PackageClassEmitter
         var componentMethods = new CodeWriter();
         componentMethods.Indent();
 
+        // U1 (Wave U): every nested side of a composite source is emitted as its own method BEFORE the
+        // composite that calls it -- a method cannot open inside another method's block, so this runs
+        // ahead of the composite's own OpenBlock. Depth-first, so a composite side gets its own sides
+        // first. A Batched Lookup prefetch stays an inline wrapper, but a composite inside it still
+        // gets its sides emitted here.
+        void PreEmitNestedSources(FlowSourceSpec source, string rowTypeName)
+        {
+            switch (source)
+            {
+                case MergeJoinFlowSource mj:
+                    EnsureNestedSourceMethod(mj.LeftSource, mj.LeftRowTypeName);
+                    EnsureNestedSourceMethod(mj.RightSource, mj.RightRowTypeName);
+                    break;
+                case UnionFlowSource union:
+                    foreach (var side in union.Sides)
+                        EnsureNestedSourceMethod(side, union.RowTypeName);
+                    break;
+                case AggregateFlowSource agg:
+                    EnsureNestedSourceMethod(agg.InnerSource, agg.SourceRowTypeName);
+                    break;
+                case LookupNoMatchFilteredFlowSource noMatch:
+                    EnsureNestedSourceMethod(noMatch.InnerSource, rowTypeName);
+                    break;
+                case BatchedLookupPrefetchFlowSource prefetch:
+                    PreEmitNestedSources(prefetch.InnerSource, rowTypeName);
+                    break;
+            }
+        }
+
+        void EnsureNestedSourceMethod(FlowSourceSpec child, string childRowTypeName)
+        {
+            if (!nestedSourceMethodNames.ContainsKey(child))
+                EmitSourceMethod(childRowTypeName, child);
+        }
+
         // Only a SqlFlowSource (or a composite that nests one -- Merge Join/Union/Aggregate can
         // all have a SQL side) needs `uow`, to bind its own connection to the package's active
         // transaction (see SqlRowSource's own doc comment). Csv/FixedWidth/Excel read from a file
@@ -593,6 +598,12 @@ public static class PackageClassEmitter
                 ExcelFlowSource => "Excel",
                 _ => (string?)null,
             };
+            // U1: registered BEFORE this source's own nested sides are emitted, so a composite is
+            // listed ahead of its sides in the inventory (PackageGenerator's per-row-type lookups take
+            // the first match, which must be the composite). The memo entry lets its parent call it.
+            nestedSourceMethodNames[source] = name;
+            inventory.Add(new ComponentMethodEntry("Source", source.ComponentName, name, signature, rowTypeName, FakeOverrideNamespaceSuffix: fakeOverrideNamespace));
+            PreEmitNestedSources(source, rowTypeName);
             if (fakeOverrideNamespace is not null)
             {
                 componentMethods.Line($"/// <summary>Test-only seam -- when set, <c>{name}()</c> returns this instead of");
@@ -644,7 +655,6 @@ public static class PackageClassEmitter
                 componentMethods.CloseBlock();
                 componentMethods.Blank();
             }
-            inventory.Add(new ComponentMethodEntry("Source", source.ComponentName, name, signature, rowTypeName, FakeOverrideNamespaceSuffix: fakeOverrideNamespace));
             return name;
         }
 

@@ -82,7 +82,7 @@ public class LookupFlowTests
 
         // The raw source is filtered by the lookup cache BEFORE it ever reaches grouping --
         // a Lookup miss must never be aggregated under a null/sentinel key.
-        Assert.Contains("return new FilteringRowSource<AGG_ByRegionSourceSqlRow>(\"AGG_ByRegion\", BuildRawSource(), row => lKP_CountryCache.ContainsKey(row.Country));", classFile);
+        Assert.Contains("new FilteringRowSource<AGG_ByRegionSourceSqlRow>(\"AGG_ByRegion\", OLEDBSource(uow), row => lKP_CountryCache.ContainsKey(row.Country))", classFile);
         // The GroupBy key itself reads through the SAME cache, not a plain row property --
         // "Region" only exists via the Lookup's own copied reference column.
         Assert.Contains("row => lKP_CountryCache[row.Country].Region,", classFile);
@@ -270,7 +270,7 @@ public class LookupFlowTests
         Assert.Contains("await LKP_ExistingNamesCache.LoadAsync<string>(SqlConnectionStringFactory.Build(Db()), r => r.ExistingName, ct)),", classFile);
         // Every row reaching the destination must be a genuine MISS -- the mirror image of the
         // plain single-output Lookup shape's own ContainsKey check.
-        Assert.Contains("return new FilteringRowSource<SyntheticLookupNoMatchIsLiveTargetSqlRow>(\"LKP_ExistingNames\", BuildRawSource(), row => !lKP_ExistingNamesCache.ContainsKey(row.Name));", classFile);
+        Assert.Contains("return new FilteringRowSource<SyntheticLookupNoMatchIsLiveTargetSqlRow>(\"LKP_ExistingNames\", OLEDBSource(uow), row => !lKP_ExistingNamesCache.ContainsKey(row.Name));", classFile);
         // The transform is constructed with NO argument -- no reference column is ever copied for
         // this shape (a miss has no reference row to copy from), so a constructor argument here
         // would be a build error (no such constructor exists).

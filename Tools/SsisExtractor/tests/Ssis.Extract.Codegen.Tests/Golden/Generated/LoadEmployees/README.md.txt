@@ -30,14 +30,15 @@ SsisValidationKit walkthrough reads, so a Seq number here means the same thing t
 A component folded straight into a transform (Derived Column, Data Conversion, Sort,
 Union All, Row Count) has no generated method of its own -- it contributes to whichever
 source/sink method's own row-mapping logic consumes it, not a separate row here.
+"C# unit" names that source/sink method (`—` when the component has none of its own).
 
 ### DFT_LoadEmployees
 
-| Seq | Component | Type | What it does |
-|---|---|---|---|
-| 1 | FF_SRC_Employees | Microsoft.FlatFileSource | Reads flat file via `CM_EmployeesCsv` |
-| 2 | DER_MergeColumns | Microsoft.DerivedColumn | FullName <- (DT_WSTR,101)(FirstName + " " + LastName); Location <- (DT_WSTR,60)(City + ", " + State); EmployeeKey <- (DT_WSTR,20)(UPPER(SUBSTRING(Department,1,3)) + "-…; LoadedAtUtc <- GETUTCDATE() |
-| 3 | OLEDST_Employee | Microsoft.OLEDBDestination | Writes `[dbo].[Employee]` via `CM_TargetDb` (fast load) |
+| Seq | Component | Type | What it does | C# unit |
+|---|---|---|---|---|
+| 1 | FF_SRC_Employees | Microsoft.FlatFileSource | Reads flat file via `CM_EmployeesCsv` | `FF_SRC_Employees` |
+| 2 | DER_MergeColumns | Microsoft.DerivedColumn | FullName <- (DT_WSTR,101)(FirstName + " " + LastName); Location <- (DT_WSTR,60)(City + ", " + State); EmployeeKey <- (DT_WSTR,20)(UPPER(SUBSTRING(Department,1,3)) + "-…; LoadedAtUtc <- GETUTCDATE() | — |
+| 3 | OLEDST_Employee | Microsoft.OLEDBDestination | Writes `[dbo].[Employee]` via `CM_TargetDb` (fast load) | `OLEDST_Employee` |
 
 ## Data flow sources and sinks
 
