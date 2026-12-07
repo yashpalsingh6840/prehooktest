@@ -58,7 +58,7 @@ namespace Ssis.Extract.Codegen;
 /// emitter writes into -- <c>SqlRowEmitter</c>/<c>ExcelRowEmitter</c>'s own doc comments) so a
 /// caller can build the fully-qualified <c>{Namespace}.{suffix}.{RowTypeName}</c> reference without
 /// re-deriving which folder a given source kind lands in a second time. Null for every other source
-/// kind (CSV/fixed-width already has a real, working fallback; XML/Lookup/secondary-connection/the
+/// kind (CSV/fixed-width already has a real, working fallback; Lookup/secondary-connection/the
 /// composite sources -- Merge Join, Union, Aggregate, a filtered Lookup no-match -- have none).</param>
 public sealed record ComponentMethodEntry(string Kind, string SsisName, string MethodName, string Signature, string? RowTypeName = null, string? EntityName = null, string? FakeOverrideNamespaceSuffix = null,
     // U5: only set for Kind == "Lookup" -- the cache preload this entry's {MethodName} field is
@@ -261,7 +261,7 @@ public static class PackageClassEmitter
         // connection, XML, Script Task, SCD, a ForEach/ForEach-Data-Flow loop).
         // U5: a Lookup preload is fakeable too (its {Field}FakeOverride seam, see the preload loop), so it
         // no longer disqualifies the happy path.
-        supportsFakeHappyPath = !usesXml && scds.Count == 0 && secondaryConnectionNames.Count == 0
+        supportsFakeHappyPath = secondaryConnectionNames.Count == 0
             && !usesScriptTasks && dataFlowLoops.Count == 0 && forLoops.Count == 0;
 
         var ns = request.RootNamespace;
@@ -727,6 +727,7 @@ public static class PackageClassEmitter
             {
                 SqlFlowSource { SecondaryConnectionManagerName: null } => "Sql",
                 ExcelFlowSource => "Excel",
+                XmlFlowSource => "Xml",
                 _ => (string?)null,
             };
             // U1: registered BEFORE this source's own nested sides are emitted, so a composite is
@@ -1109,6 +1110,11 @@ public static class PackageClassEmitter
                         ? $"({string.Join(", ", scdStep.BusinessKeyColumns.Select(c => $"row.{PackageGenerator.SanitizeIdentifier(c)}"))})"
                         : $"row.{PackageGenerator.SanitizeIdentifier(scdStep.BusinessKeyColumns[0])}";
                     var scdStepType = $"SlowlyChangingDimensionStep<{scdStep.RowTypeName}, {scdKeyClrType}>";
+                    // P4.4: the reference loader is overridable so a happy-path test can supply an empty
+                    // dictionary. RowTypeName carries the key CLR type for Kind == "ScdReference" (not a row type).
+                    inventory.Add(new ComponentMethodEntry("ScdReference", scdStep.StepName, $"{methodName}ReferenceFakeOverride", "", scdKeyClrType));
+                    componentMethods.Line($"internal Func<System.Collections.Generic.Dictionary<{scdKeyClrType}, object?[]>>? {methodName}ReferenceFakeOverride {{ get; set; }}");
+                    componentMethods.Blank();
                     var scdClassifier = new CodeWriter();
                     scdClassifier.Line("new ScdClassifier(");
                     scdClassifier.Indent();
@@ -1141,7 +1147,7 @@ public static class PackageClassEmitter
                     scdBranches.Line("}");
                     methods.CallWithArgs($"var step = new {scdStepType}",
                         [Str(scdStep.StepName), "source",
-                         $"loadCt => {scdStep.CacheClassName}.LoadAsync(SqlConnectionStringFactory.Build(Db()), loadCt)",
+                         $"loadCt => {methodName}ReferenceFakeOverride is null ? {scdStep.CacheClassName}.LoadAsync(SqlConnectionStringFactory.Build(Db()), loadCt) : Task.FromResult({methodName}ReferenceFakeOverride!())",
                          // U7: the key and attribute selectors are units when the flow built them (see
                          // CommandScdUnitEmitter); a null unit name keeps the inline selectors unchanged.
                          scdStep.ScdUnitClassName is null ? $"row => {scdKeySelector}" : $"row => {scdStep.ScdUnitClassName}.Key(row)",

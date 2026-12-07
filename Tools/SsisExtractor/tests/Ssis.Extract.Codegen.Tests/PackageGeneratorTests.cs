@@ -1818,7 +1818,7 @@ public class PackageGeneratorTests
         var classFile = Assert.Single(result.Files, f => f.RelativePath == "SyntheticScd.cs");
         Assert.Contains("internal async Task DFT_LoadDimEmployee(IUnitOfWork uow, CancellationToken ct)", classFile.Content);
         Assert.Contains("var step = new SlowlyChangingDimensionStep<DFT_LoadDimEmployeeSqlRow, int>(", classFile.Content);
-        Assert.Contains("loadCt => SCD_DimEmployeeCache.LoadAsync(SqlConnectionStringFactory.Build(Db()), loadCt),", classFile.Content);
+        Assert.Contains("loadCt => DFT_LoadDimEmployeeReferenceFakeOverride is null ? SCD_DimEmployeeCache.LoadAsync(SqlConnectionStringFactory.Build(Db()), loadCt) : Task.FromResult(DFT_LoadDimEmployeeReferenceFakeOverride!()),", classFile.Content);
         Assert.Contains("row => DimEmployeeScdUnit.Key(row),", classFile.Content);
         Assert.Contains("[ScdColumnRole.Fixed, ScdColumnRole.Changing, ScdColumnRole.Historical],", classFile.Content);
         Assert.Contains("failOnFixedAttributeChange: false,", classFile.Content);

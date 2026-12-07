@@ -752,6 +752,16 @@ public static partial class PackageGenerator
             // Phase 6.9: every SQL/Excel source PackageClassEmitter gave its own {Method}FakeOverride
             // seam to (ComponentMethodEntry.FakeOverrideNamespaceSuffix is only ever set for those) --
             // fully qualified so RunAsyncFailureTestEmitter needs no extra `using` for the row type.
+            var scdReferenceEntries = methodInventory
+                .Where(m => m.Kind == "ScdReference")
+                .Select(m => (m.MethodName, KeyClrType: m.RowTypeName!))
+                .ToList();
+            var forEachSeeds = programSteps.OfType<ProgramForEachFileLoopStep>()
+                .Select(s => (Key: s.FileSourceKey, FileName: RunAsyncFailureTestEmitter.SeedFileNameFor(s.FileSpec)))
+                .Where(s => s.FileName is not null)
+                .Select(s => (s.Key, FileName: s.FileName!))
+                .Distinct()
+                .ToList();
             var fakeOverrideEntries = methodInventory
                 .Where(m => m.Kind == "Source" && m.FakeOverrideNamespaceSuffix is not null && m.RowTypeName is not null)
                 .Select(m => (m.MethodName, FullyQualifiedRowTypeName: $"{ns}.{m.FakeOverrideNamespaceSuffix}.{m.RowTypeName}"))
@@ -763,7 +773,7 @@ public static partial class PackageGenerator
             .Where(m => m.Kind == "Lookup" && m.Lookup is not null)
             .Select(m => (FieldName: m.MethodName, Lookup: m.Lookup!))
             .ToList();
-        var runAsyncTest = RunAsyncFailureTestEmitter.Emit(ns, className, plan.FailureHandlers.Count > 0, supportsFakeHappyPath, usesLookupPreload, firstWaveIsConcurrent, includeNotifications, fakeOverrideEntries, lookupOverrideEntries, fileSystemSourceKeys.Distinct().ToList());
+        var runAsyncTest = RunAsyncFailureTestEmitter.Emit(ns, className, plan.FailureHandlers.Count > 0, supportsFakeHappyPath, usesLookupPreload, firstWaveIsConcurrent, includeNotifications, fakeOverrideEntries, lookupOverrideEntries, fileSystemSourceKeys.Distinct().ToList(), scdReferenceEntries, forEachSeeds);
             var runAsyncTestFinal = runAsyncTest with { RelativePath = $"{package.ObjectName}.Tests/{runAsyncTest.RelativePath}" };
             testFiles.Add(runAsyncTestFinal);
             NoteTest(testCoverageNotes, runAsyncTestFinal, "RunAsync",
