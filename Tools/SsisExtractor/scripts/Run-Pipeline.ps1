@@ -66,6 +66,11 @@
   Copilot-chat convention. Defaults to `<OutputPath>\fills`. This script only ever READS from
   here (via `ssisx apply-fills`); it never writes a fill itself.
 
+.PARAMETER CoverageTarget
+  Own-generated-code line coverage percentage (default 80). After coverage, `ssisx coverage-gaps`
+  writes a packet under <OutputPath>\gen\coverage-gaps\ for each package BELOW this target and
+  this script prints those packet paths. Advisory only: it never changes the pipeline exit code.
+
 .PARAMETER Quiet
   Redirect every step's own verbose console output (dotnet restore/build noise, ssisx/svk's own
   per-package chatter, the full `dotnet test` transcript) to `<OutputPath>\pipeline-run.log`
@@ -100,6 +105,8 @@ param(
     [string] $EtlCorePath,
 
     [string] $FillsPath,
+
+    [int] $CoverageTarget = 80,
 
     [switch] $Quiet
 )
@@ -308,6 +315,27 @@ else {
 }
 $coverageExit = $LASTEXITCODE
 
+# P4.10: coverage-gaps packets for packages below -CoverageTarget. ADVISORY ONLY: its exit code
+# and any failure here are reported, never fatal. The command itself writes nothing for a package
+# at or above target, so only packets written by THIS run are listed (older packets are ignored).
+$gapsExit = $null
+$gapsPacketPaths = @()
+if ($coverageExit -ne 2) {
+    Write-Banner ""
+    Write-Banner "==================================================================="
+    Write-Banner " Step 5b -- coverage-gaps (packets for packages below $CoverageTarget%, advisory)"
+    Write-Banner "==================================================================="
+    $gapsToolArgs = @($ssisx.Args) + @('coverage-gaps', '--out', $genOut, '--target', "$CoverageTarget") + $packageArgs
+    $gapsOutput = @(& $ssisx.Cmd @gapsToolArgs 2>&1 | ForEach-Object { "$_" })
+    $gapsExit = $LASTEXITCODE
+    foreach ($line in $gapsOutput) {
+        if ($logFilePath) { Add-Content -Path $logFilePath -Value $line } else { Write-Host $line }
+        if ($line -match 'wrote (.+\.md) \(') { $gapsPacketPaths += $Matches[1] }
+    }
+    if ($gapsExit -ne 0) { Write-Warning "coverage-gaps exited $gapsExit -- packets (if any) are listed above; advisory only." }
+    foreach ($p in $gapsPacketPaths) { Write-Host "  coverage-gaps packet: $p" }
+}
+
 Write-Banner ""
 Write-Banner "==================================================================="
 Write-Banner " Pipeline summary"
@@ -322,6 +350,7 @@ Write-Host "  4. apply-fills  : exit $applyFillsExit $(if ($applyFillsExit -eq 3
 Write-Host "  4b. apply-tests : exit $applyTestsExit $(if ($applyTestsExit -eq 3) {'(some MoreTests rejected or unverified -- see tests-applied.json)'})"
 Write-Host "  5. build        : exit $buildExit"
 Write-Host "     test+coverage: exit $coverageExit $(if ($coverageExit -eq 2) {'(no test projects -- 0 packages fully generated)'}) -- see $generateDir\coverage-report.md"
+if ($null -ne $gapsExit) { Write-Host "  5b. coverage-gaps: exit $gapsExit (advisory; $($gapsPacketPaths.Count) packet(s) written for packages below $CoverageTarget%)" }
 
 # Gap counts by tier, parsed once here from gaps.json -- so a caller (especially an agent) never
 # needs a SEPARATE Read of that file just to get this number. MissingDatum/MissingLogic are the
