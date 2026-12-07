@@ -1,0 +1,29 @@
+# LoadReferenceData -- component map
+
+Every SSIS data-flow component, in the same Seq order as the README's "Data flow detail"
+table, with the C# unit that holds its logic and the starter test file(s) that exercise it.
+Regenerated every run -- do not hand-edit.
+
+Status key: `unit+test` (unit and at least one starter test), `unit only` (unit, no starter test --
+a real coverage gap), `no logic (...)` (no row-level logic by design), `folded (...)` (logic lives in
+a neighbouring unit or the destination transform, reason given), `gap (<GapId>)` (a blocking gap
+names this component), `unclassified` (a hole -- nothing above applies).
+
+Totals: 6 component(s) -- unit+test 6.
+
+## DFT_LoadDepartment
+
+| Seq | SSIS component | Type | C# unit | Starter test file(s) | Status |
+|---|---|---|---|---|---|
+| 1 | FF_SRC_Department | Microsoft.FlatFileSource | `FF_SRC_Department` | `FF_SRC_DepartmentSourceTests.cs` | unit+test |
+| 2 | DER_DepartmentKey | Microsoft.DerivedColumn | `DER_DepartmentKey` | `DER_DepartmentKeyTests.cs` | unit+test |
+| 3 | OLEDST_Department | Microsoft.OLEDBDestination | `OLEDST_Department` | `DepartmentSinkTests.cs` | unit+test |
+
+## DFT_LoadDesignation
+
+| Seq | SSIS component | Type | C# unit | Starter test file(s) | Status |
+|---|---|---|---|---|---|
+| 1 | FF_SRC_Designation | Microsoft.FlatFileSource | `FF_SRC_Designation` | `FF_SRC_DesignationSourceTests.cs` | unit+test |
+| 2 | DER_DesignationKey | Microsoft.DerivedColumn | `DER_DesignationKey` | `DER_DesignationKeyTests.cs` | unit+test |
+| 3 | OLEDST_Designation | Microsoft.OLEDBDestination | `OLEDST_Designation` | `DesignationSinkTests.cs` | unit+test |
+

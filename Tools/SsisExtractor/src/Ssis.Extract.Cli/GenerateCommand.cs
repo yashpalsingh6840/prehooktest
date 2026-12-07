@@ -804,6 +804,27 @@ internal static class GenerateCommand
             sb.AppendLine();
         }
 
+        // U8: component-map totals -- every package's component-map.md status, bucketed, so the
+        // report says how much of the portfolio is unit-tested, folded by design, or missing.
+        var mapPackages = results.Where(r => r.ComponentMap is { Count: > 0 }).OrderBy(r => r.PackageName, StringComparer.Ordinal).ToList();
+        if (mapPackages.Count > 0)
+        {
+            var buckets = new[] { "unit+test", "unit only", "no logic", "folded", "gap", "unclassified" };
+            sb.AppendLine("## Component map totals -- each package's component-map.md");
+            sb.AppendLine();
+            sb.AppendLine("| Package | Components | " + string.Join(" | ", buckets) + " |");
+            sb.AppendLine("|---|---|" + string.Concat(buckets.Select(_ => "---|")));
+            var grand = new int[buckets.Length + 1];
+            foreach (var r in mapPackages)
+            {
+                var counts = buckets.Select(b => r.ComponentMap!.Count(c => ComponentMapEmitter.StatusBucket(c.Status) == b)).ToArray();
+                sb.AppendLine($"| {r.PackageName} | {r.ComponentMap!.Count} | " + string.Join(" | ", counts) + " |");
+                grand[0] += r.ComponentMap!.Count;
+                for (var i = 0; i < counts.Length; i++) grand[i + 1] += counts[i];
+            }
+            sb.AppendLine($"| **Total** | **{grand[0]}** | " + string.Join(" | ", grand.Skip(1).Select(n => $"**{n}**")) + " |");
+            sb.AppendLine();
+        }
         sb.AppendLine("## Gaps -- not silently dropped, each has a reason");
         sb.AppendLine();
         var anyGaps = results.Any(r => r.Gaps.Count > 0) || fixedFileGaps.Count > 0;

@@ -89,7 +89,8 @@ public sealed record PackageGenerateResult(
     List<GeneratedFile> Files,
     List<GenerationGap> Gaps,
     string? TargetServer = null,
-    string? TargetDatabase = null)
+    string? TargetDatabase = null,
+    IReadOnlyList<ComponentMapRow>? ComponentMap = null)
 {
     /// <summary>Files that must NOT land under <c>generate/{PackageName}/</c> alongside
     /// <see cref="Files"/> -- each one's own <see cref="GeneratedFile.RelativePath"/> is relative
@@ -1229,10 +1230,12 @@ public static partial class PackageGenerator
         // Notification one included) so it shows the complete picture. Unconditional -- even a
         // "nothing wired" package's own standalone SQL statements deserve a README describing
         // them, the same as any other package's.
+        IReadOnlyList<ComponentMapRow>? componentMapRows = null;
+        var readmeInventory = methodInventory.Concat(ctx.ComponentHolders.Units.Select(unit => new ComponentMethodEntry("Holder", unit.SsisName, unit.Unit, string.Empty))).ToList();
         var readmeRequest = new ReadmeRequest(
             PackageName: package.ObjectName,
             Steps: programSteps,
-            MethodInventory: methodInventory.Concat(ctx.ComponentHolders.Units.Select(unit => new ComponentMethodEntry("Holder", unit.SsisName, unit.Unit, string.Empty))).ToList(),
+            MethodInventory: readmeInventory,
             Flows: plan.Flows.Select(f => new ReadmeFlowSection(f.TaskName, f.Pipeline)).ToList(),
             TestFiles: testFiles,
             TestCoverageNotes: testCoverageNotes,
@@ -1241,6 +1244,13 @@ public static partial class PackageGenerator
             TransactionMode: plan.TransactionMode,
             PerformanceRows: performanceAdvisories.Select(a => a.Row).ToList());
         files.Add(PackageReadmeEmitter.Emit(readmeRequest));
+
+        // U8 (Docs/Emitter-Improvement-Plan.md): component-map.md -- one row per SSIS component with
+        // its C# unit, starter test file(s) and an honest status. Pure read of the same inventory,
+        // files and gaps the README just used; it changes no other generated file.
+        var componentMap = ComponentMapEmitter.Emit(package.ObjectName, readmeRequest.Flows, readmeInventory, files, testFiles, gaps);
+        files.Add(componentMap.File);
+        componentMapRows = componentMap.Rows;
 
         // The test PROJECT file itself is only worth emitting once at least one starter
         // test class exists to put in it -- an empty xUnit project is not useful output.
@@ -1280,7 +1290,7 @@ public static partial class PackageGenerator
                 return new ComponentDisposition(comp.Name, comp.ComponentClassId, bucket);
             }).ToList();
 
-        return new PackageGenerateResult(package.ObjectName, files, gaps, ctx.TargetServer, ctx.TargetDatabase)
+        return new PackageGenerateResult(package.ObjectName, files, gaps, ctx.TargetServer, ctx.TargetDatabase, componentMapRows)
         {
             SiblingFiles = testFiles,
             FlowDispositions = flowDispositions,
