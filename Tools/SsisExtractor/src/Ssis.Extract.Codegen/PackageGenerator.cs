@@ -1166,6 +1166,14 @@ public static partial class PackageGenerator
             gaps.RemoveAll(g => g.Kind is GapKind.TestOracle or GapKind.LocalFileSourceData);
         }
 
+        // P2.7: non-blocking performance advisories for every wired flow. Each is a Location
+        // "<Flow>.Performance" gap with IsBlocking false, so it never changes generatability.
+        var performanceAdvisories = CollectPerformanceAdvisories(plan.Flows, f =>
+            wiredFlows.ContainsKey(f) || wiredSplits.ContainsKey(f) || wiredMulticasts.ContainsKey(f)
+            || wiredOleDbCommands.ContainsKey(f) || wiredScds.ContainsKey(f));
+        foreach (var (advisoryFlow, advisoryRow) in performanceAdvisories)
+            gaps.Add(new GenerationGap($"{advisoryFlow.TaskName}.Performance", $"{advisoryRow.Component}: {advisoryRow.Behaviour}", IsBlocking: false));
+
         // README.md -- the primary token-saving artifact (Docs/Generated-Tests-Plan.md): every
         // generated method's own full signature, which control-flow task produced it, and
         // where its test/gap (if any) live, so a reader/assistant never has to re-derive that
@@ -1182,7 +1190,8 @@ public static partial class PackageGenerator
             TestCoverageNotes: testCoverageNotes,
             Gaps: gaps,
             RerunSafety: plan.RerunSafety,
-            TransactionMode: plan.TransactionMode);
+            TransactionMode: plan.TransactionMode,
+            PerformanceRows: performanceAdvisories.Select(a => a.Row).ToList());
         files.Add(PackageReadmeEmitter.Emit(readmeRequest));
 
         // The test PROJECT file itself is only worth emitting once at least one starter
@@ -1253,6 +1262,56 @@ public static partial class PackageGenerator
         (flow => flow.OleDbCommand is not null, HandleOleDbCommandFlow),
         (flow => true, HandleSqlOrFlatFileDestinationFlow),
     ];
+
+    /// <summary>
+    /// P2.7 (performance advisories): one non-blocking note per wired flow component whose runtime
+    /// cost a reader should know before running the package at volume. Advisory only -- never
+    /// blocking, never counted toward generatability. Sorted by flow, component, then behaviour
+    /// (ordinal) so two generations of the same package are byte-identical.
+    /// </summary>
+    private static List<(DataFlowPlan Flow, PerformanceAdvisoryRow Row)> CollectPerformanceAdvisories(
+        IEnumerable<DataFlowPlan> flows, Func<DataFlowPlan, bool> isWired)
+    {
+        var result = new List<(DataFlowPlan Flow, PerformanceAdvisoryRow Row)>();
+        foreach (var flow in flows)
+        {
+            if (!isWired(flow)) continue;
+            if (flow.SortKey is { } sort)
+                result.Add((flow, new PerformanceAdvisoryRow(sort.Sort.Name,
+                    "in-memory Sort: every row is buffered before the first one leaves; for more than 5M rows sort in the source query",
+                    "every input row held in memory", "none -- add ORDER BY to the source query")));
+            if (flow.MergeJoin is { } mergeJoin)
+                result.Add((flow, new PerformanceAdvisoryRow(mergeJoin.Component.Name,
+                    "both inputs held in memory; for more than 5M rows sort in the source query",
+                    "both inputs held in memory", "none -- add ORDER BY to each source query")));
+            if (flow.Lookup is { } lookup)
+                result.Add((flow, new PerformanceAdvisoryRow(lookup.Name,
+                    $"lookup strategy chosen at runtime; see appsettings Lookups:{lookup.Name}",
+                    "reference table held in the cache, bounded by MaxCacheMegabytes",
+                    $"appsettings Lookups:{lookup.Name} (BatchSize, MaxCacheMegabytes)")));
+            if (flow.OleDbCommand is { } command)
+                result.Add((flow, new PerformanceAdvisoryRow(command.Component.Name,
+                    "one round trip per row", "none (rows stream)",
+                    "none -- rewrite as a set-based statement where one exists")));
+            if (flow.ErrorRedirect is not null)
+                result.Add((flow, new PerformanceAdvisoryRow(flow.DestinationComponent.Name,
+                    "bad rows replayed row by row; chunk size fixed at 10,000 rows (no Pipeline setting yet)",
+                    "one chunk of up to 10,000 rows", "none yet -- RedirectingSqlSink chunkSize argument")));
+            if (flow.Multicast is { } multicast && multicast.Branches.Count > 2)
+                result.Add((flow, new PerformanceAdvisoryRow(multicast.Component.Name,
+                    $"fan-out to {multicast.Branches.Count} branches: each branch buffers rows and flushes in chunks",
+                    "one buffer per branch", "appsettings Pipeline:BranchFlushRows")));
+            if (flow.Aggregate is { } aggregate && aggregate.Functions.Any(f => f.AggregationTypeRaw == 3))
+                result.Add((flow, new PerformanceAdvisoryRow(aggregate.Component.Name,
+                    "distinct values held per group (CountDistinct)",
+                    "one distinct-value set per group", "none")));
+        }
+        return result
+            .OrderBy(x => x.Flow.TaskName, StringComparer.Ordinal)
+            .ThenBy(x => x.Row.Component, StringComparer.Ordinal)
+            .ThenBy(x => x.Row.Behaviour, StringComparer.Ordinal)
+            .ToList();
+    }
 
             // Checked before ConditionalSplit and before any entity-name/source resolution --
             // SyntheticLookupSplit.dtsx has BOTH a Lookup and a Conditional Split in the same

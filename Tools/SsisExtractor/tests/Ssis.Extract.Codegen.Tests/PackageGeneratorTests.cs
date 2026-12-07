@@ -1468,7 +1468,7 @@ public class PackageGeneratorTests
 
         // Only the two unavoidable/non-blocking gaps -- the SqlCommand column-name assumption
         // on the source, and Notification.
-        Assert.Equal(3, result.Gaps.Count);
+        Assert.Equal(4, result.Gaps.Count);
         Assert.All(result.Gaps, g => Assert.False(g.IsBlocking));
     }
 
@@ -1675,7 +1675,7 @@ public class PackageGeneratorTests
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 
         // Only the unavoidable non-blocking gaps: the SqlCommand-mode advisory and Notification.
-        Assert.Equal(3, result.Gaps.Count);
+        Assert.Equal(4, result.Gaps.Count);
         Assert.Contains(result.Gaps, g => g.Location == "SyntheticOleDbCommand.Notification");
     }
 
@@ -1980,7 +1980,7 @@ public class PackageGeneratorTests
         // as every other SqlCommand-sourced flow's own test), the unresolved-auth-mode fallback
         // (this fixture's own connection manager carries no auth info), and Notification. None
         // of them is about the Sort itself, confirming it generated with zero gaps of its own.
-        Assert.Equal(3, result.Gaps.Count);
+        Assert.Equal(4, result.Gaps.Count);
         Assert.Contains(result.Gaps, g => g.Location == "SyntheticStandaloneSort.Notification");
     }
 

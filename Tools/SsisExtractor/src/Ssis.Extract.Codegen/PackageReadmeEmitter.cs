@@ -11,6 +11,12 @@ namespace Ssis.Extract.Codegen;
 /// everywhere they appear.</summary>
 public sealed record ReadmeFlowSection(string TaskName, PipelineSpec Pipeline);
 
+/// <summary>One row of the README's "Performance decisions" table (P2.7): a component whose
+/// runtime cost a reader should know before running the package at volume, and the setting (if
+/// any) that controls it. Produced by <c>PackageGenerator</c> alongside its matching non-blocking
+/// <c>Location = "&lt;Flow&gt;.Performance"</c> advisory gap.</summary>
+public sealed record PerformanceAdvisoryRow(string Component, string Behaviour, string Memory, string Setting);
+
 public sealed record ReadmeRequest(
     string PackageName,
     IReadOnlyList<ProgramStep> Steps,
@@ -20,7 +26,8 @@ public sealed record ReadmeRequest(
     IReadOnlyList<TestCoverageNote> TestCoverageNotes,
     IReadOnlyList<GenerationGap> Gaps,
     IReadOnlyList<DestinationRerunSafety>? RerunSafety = null,
-    PackageTransactionMode? TransactionMode = null);
+    PackageTransactionMode? TransactionMode = null,
+    IReadOnlyList<PerformanceAdvisoryRow>? PerformanceRows = null);
 
 /// <summary>
 /// Emits <c>generate/&lt;Package&gt;/README.md</c> -- the primary token-saving artifact for a
@@ -180,6 +187,20 @@ public static class PackageReadmeEmitter
             Line("_No data-flow destinations: nothing here writes data that a rerun could duplicate._");
         }
         Line();
+
+        if (request.PerformanceRows is { Count: > 0 } performance)
+        {
+            Line("## Performance decisions");
+            Line();
+            Line("Non-blocking advisories: these components behave differently at volume. Nothing here");
+            Line("changes what is generated; it tells you what to tune before a large run.");
+            Line();
+            Line("| Component | Behaviour | Memory | Setting |");
+            Line("|---|---|---|---|");
+            foreach (var p in performance)
+                Line($"| {EscapeCell(p.Component)} | {EscapeCell(p.Behaviour)} | {EscapeCell(p.Memory)} | {EscapeCell(p.Setting)} |");
+            Line();
+        }
 
         Line("## Where things live");
         Line();
