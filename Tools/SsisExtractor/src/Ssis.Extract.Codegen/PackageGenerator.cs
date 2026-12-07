@@ -2508,7 +2508,7 @@ public static partial class PackageGenerator
             return null;
         }
 
-        var routerClassName = SanitizeIdentifier(split.Component.Name) + "Router";
+        var routerClassName = naming is null ? SanitizeIdentifier(split.Component.Name) + "Router" : NamingService.RouterName(split.Component.Name); // P3.3: F.2 router rule under --naming domain
         var routerResult = RouterEmitter.Emit($"{ns}.Mapping", routerClassName, rowTypeNamespace, rowTypeName, $"{ns}.Ssis", split, flow.Pipeline, flow.DataConversion, flow.CopyMap, componentHolders);
         if (routerResult.Result.Files.Count == 0)
         {
@@ -2557,7 +2557,7 @@ public static partial class PackageGenerator
             // A Conditional Split's own branch OutputNames are distinct by construction, so this
             // is always unique within one split with no entityNameCounts check needed the way the
             // old entity-keyed naming required.
-            var branchTransformClassName = $"{SanitizeIdentifier(split.Component.Name)}_{SanitizeIdentifier(branch.OutputName)}";
+            var branchTransformClassName = naming is null ? $"{SanitizeIdentifier(split.Component.Name)}_{SanitizeIdentifier(branch.OutputName)}" : NamingService.BranchTransform(branch.OutputName, entityName); // P3.3: F.2 split-branch transform rule under --naming domain
 
             if (emittedDestinationRefIds.Add(branchDestination.RefId))
             {
