@@ -23,7 +23,8 @@ public static class ComponentTestEmitter
         string entityNamespace,
         string entityName,
         string sinkMethodName,
-        PipelineComponentSpec destinationComponent)
+        PipelineComponentSpec destinationComponent,
+        BulkCopySettings? bulk = null)
     {
         var resolved = PipelineResolver.ResolveDestinationInput(destinationComponent);
         // Independently reproduces EntityEmitter's own identifier mapping (same
@@ -94,6 +95,27 @@ public static class ComponentTestEmitter
             "    }",
             "}",
         };
+
+        // U2 (Wave U): the destination's own fast-load settings, asserted against the literals the
+        // .dtsx carries (written at generate time). Reads them through the package's own
+        // Destination(name) helper, which PackageHarness feeds from the same settings.
+        if (bulk is not null)
+        {
+            var privateMethodIndex = lines.FindIndex(l => l.StartsWith($"    private static async IAsyncEnumerable<{entityName}>", StringComparison.Ordinal));
+            lines.InsertRange(privateMethodIndex,
+            [
+                "    [Fact]",
+                "    public void Destination_UsesTheDtsxFastLoadSettings()",
+                "    {",
+                "        using var harness = new PackageHarness();",
+                $"        var options = harness.Package().Destination({ProgramEmitter.CSharpStringLiteral(destinationComponent.Name)}).Value;",
+                $"        {(bulk.TableLock ? "Assert.True" : "Assert.False")}(options.UseTableLock);",
+                $"        {(bulk.CheckConstraints ? "Assert.True" : "Assert.False")}(options.CheckConstraints);",
+                $"        Assert.Equal({bulk.BatchSize}, options.BatchSize);",
+                "    }",
+                "",
+            ]);
+        }
 
         return new EmitResult([new GeneratedFile($"{entityName}SinkTests.cs", Rendering.JoinLines(lines))], []);
     }

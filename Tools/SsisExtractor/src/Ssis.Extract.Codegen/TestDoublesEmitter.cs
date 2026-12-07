@@ -35,14 +35,15 @@ public static class TestDoublesEmitter
         IReadOnlyList<string>? secondaryConnectionManagerNames = null,
         IReadOnlyList<(string Key, string FileName)>? sampleDataFallbackFiles = null,
         StorageMode storage = StorageMode.Local,
-        bool includeFakeRowSource = false)
+        bool includeFakeRowSource = false,
+        IReadOnlyList<(string Name, BulkCopySettings Bulk)>? destinationSettings = null)
     {
         var ns = $"{rootNamespace}.TestDoubles";
         var files = new List<GeneratedFile>
         {
             new("TestDoubles/FakeUnitOfWork.cs", EmitFakeUnitOfWork(ns)),
             new("TestDoubles/RecordingNotifier.cs", EmitRecordingNotifier(ns)),
-            new("TestDoubles/PackageHarness.cs", EmitPackageHarness(rootNamespace, ns, packageClassName, dbContextTypeName, testDataFiles ?? [], sinkFileKeys ?? [], fileSystemTaskKeys ?? [], forEachLoopKeys ?? [], secondaryConnectionManagerNames ?? [], sampleDataFallbackFiles ?? [], storage)),
+            new("TestDoubles/PackageHarness.cs", EmitPackageHarness(rootNamespace, ns, packageClassName, dbContextTypeName, testDataFiles ?? [], sinkFileKeys ?? [], fileSystemTaskKeys ?? [], forEachLoopKeys ?? [], secondaryConnectionManagerNames ?? [], sampleDataFallbackFiles ?? [], storage, destinationSettings ?? [])),
         };
         if (storage == StorageMode.S3) files.Add(new("TestDoubles/FakeFileStore.cs", EmitFakeFileStore(ns)));
         // Phase 6.9 -- only emitted when at least one SQL/Excel source actually got a
@@ -406,7 +407,8 @@ public static class TestDoublesEmitter
         IReadOnlyList<(string Key, string FileName)> testDataFiles, IReadOnlyList<string> sinkFileKeys,
         IReadOnlyList<string> fileSystemTaskKeys, IReadOnlyList<string> forEachLoopKeys,
         IReadOnlyList<string> secondaryConnectionManagerNames,
-        IReadOnlyList<(string Key, string FileName)> sampleDataFallbackFiles, StorageMode storage)
+        IReadOnlyList<(string Key, string FileName)> sampleDataFallbackFiles, StorageMode storage,
+        IReadOnlyList<(string Name, BulkCopySettings Bulk)> destinationSettings)
     {
         var s3 = storage == StorageMode.S3;
         const string fakeConnectionString =
@@ -524,6 +526,18 @@ public static class TestDoublesEmitter
         lines.Add("        {");
         lines.Add("            [\"Package:TransactionMode\"] = transactionMode,");
         lines.Add("            [\"Package:TimeZoneId\"] = \"UTC\",");
+        // U2: each OLE DB destination's fast-load settings, mirroring ProjectEmitter's own
+        // "Destinations" section, so the generated Destination(name) helper reads the .dtsx values.
+        foreach (var (destinationName, bulk) in destinationSettings)
+        {
+            var prefix = $"Destinations:{destinationName}";
+            lines.Add($"            [{ProgramEmitter.CSharpStringLiteral(prefix + ":UseTableLock")}] = \"{(bulk.TableLock ? "True" : "False")}\",");
+            lines.Add($"            [{ProgramEmitter.CSharpStringLiteral(prefix + ":CheckConstraints")}] = \"{(bulk.CheckConstraints ? "True" : "False")}\",");
+            lines.Add($"            [{ProgramEmitter.CSharpStringLiteral(prefix + ":FireTriggers")}] = \"{(bulk.FireTriggers ? "True" : "False")}\",");
+            lines.Add($"            [{ProgramEmitter.CSharpStringLiteral(prefix + ":KeepIdentity")}] = \"{(bulk.KeepIdentity ? "True" : "False")}\",");
+            lines.Add($"            [{ProgramEmitter.CSharpStringLiteral(prefix + ":KeepNulls")}] = \"{(bulk.KeepNulls ? "True" : "False")}\",");
+            lines.Add($"            [{ProgramEmitter.CSharpStringLiteral(prefix + ":BatchSize")}] = \"{bulk.BatchSize}\",");
+        }
         foreach (var cmName in secondaryConnectionManagerNames)
         {
             lines.Add($"            [\"SecondaryConnections:{cmName}:Server\"] = {ProgramEmitter.CSharpStringLiteral(unreachableSecondaryServer)},");

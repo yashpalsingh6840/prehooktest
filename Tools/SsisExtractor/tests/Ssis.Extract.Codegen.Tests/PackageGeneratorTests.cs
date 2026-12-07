@@ -871,7 +871,9 @@ public class PackageGeneratorTests
         Assert.Contains("new CSPLIT_Amount_High(),", classFile.Content);
         Assert.Contains("new CSPLIT_Amount_Low(),", classFile.Content);
         // Both branches share the one shared table, each constructing its own sink.
-        Assert.Equal(2, classFile.Content.Split("new SqlBulkSink<SyntheticRemergeTarget>(Destination(\"OLE DB Destination\"), Log<SqlBulkSink<SyntheticRemergeTarget>>())").Length - 1);
+        // U2: the destination's own sink method holds the one construction; both branches call it.
+        Assert.Equal(1, classFile.Content.Split("new SqlBulkSink<SyntheticRemergeTarget>(Destination(\"OLE DB Destination\"), Log<SqlBulkSink<SyntheticRemergeTarget>>())").Length - 1);
+        Assert.Equal(2, classFile.Content.Split("OLEDBDestination())").Length - 1);
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 
         // Only the two unavoidable/non-blocking gaps -- the SqlCommand column-name assumption
@@ -1238,7 +1240,8 @@ public class PackageGeneratorTests
             "currentFile => new CsvRowSource<SyntheticForEachDataFlowLoopTargetCsvRow>(\"Flat File Source\", new CsvSourceOptions { FilePath = currentFile }, new SyntheticForEachDataFlowLoopTargetCsvRowMap(), Files()),",
             classFile.Content);
         Assert.Contains("new SyntheticForEachDataFlowLoopTargetTransform(),", classFile.Content);
-        Assert.Contains("new SqlBulkSink<SyntheticForEachDataFlowLoopTarget>(Destination(\"OLE DB Destination\"), Log<SqlBulkSink<SyntheticForEachDataFlowLoopTarget>>()),", classFile.Content);
+        Assert.Contains("new SqlBulkSink<SyntheticForEachDataFlowLoopTarget>(Destination(\"OLE DB Destination\"), Log<SqlBulkSink<SyntheticForEachDataFlowLoopTarget>>())", classFile.Content);
+        Assert.Contains("OLEDBDestination(),", classFile.Content);
         Assert.Contains("Log<DataFlowStep<SyntheticForEachDataFlowLoopTargetCsvRow, SyntheticForEachDataFlowLoopTarget>>(),", classFile.Content);
         Assert.Contains("failOnEmptySource: Pipeline().FailOnEmptySource);", classFile.Content);
         Assert.Contains("Files(),", classFile.Content);
@@ -1299,7 +1302,8 @@ public class PackageGeneratorTests
         Assert.Contains("() => new CsvRowSource<SyntheticForLoopTargetCsvRow>(\"Flat File Source\", new CsvSourceOptions { FilePath =", classFile.Content);
         Assert.Contains("packageVariables.GetRequired<int>(\"User::Part\")", classFile.Content);
         Assert.Contains("new SyntheticForLoopTargetTransform(),", classFile.Content);
-        Assert.Contains("new SqlBulkSink<SyntheticForLoopTarget>(Destination(\"OLE DB Destination\"), Log<SqlBulkSink<SyntheticForLoopTarget>>()),", classFile.Content);
+        Assert.Contains("new SqlBulkSink<SyntheticForLoopTarget>(Destination(\"OLE DB Destination\"), Log<SqlBulkSink<SyntheticForLoopTarget>>())", classFile.Content);
+        Assert.Contains("OLEDBDestination(),", classFile.Content);
         Assert.Contains("Log<DataFlowStep<SyntheticForLoopTargetCsvRow, SyntheticForLoopTarget>>(),", classFile.Content);
         Assert.Contains("failOnEmptySource: Pipeline().FailOnEmptySource);", classFile.Content);
         Assert.Contains("await ForLoopContainer(uow, ct);", classFile.Content); // referenced in RunAsync

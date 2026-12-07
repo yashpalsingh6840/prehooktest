@@ -669,6 +669,10 @@ public static class PackageClassEmitter
         // source method already had. RedirectingSqlFlowSink still needs special handling because
         // it names TWO components (primary + error) from one FlowSinkSpec value, which is why it's
         // still checked first.
+        // U2 (Wave U): one generated sink method per SQL destination component, memoised by its
+        // component name, so a destination reached through several branches (a Conditional Split,
+        // Multicast, SCD or loop body alike) is ONE method that every branch calls.
+        var sqlSinkMethodByComponent = new Dictionary<string, string>(StringComparer.Ordinal);
         string EmitSinkMethod(string entityName, FlowSinkSpec sink)
         {
             if (sink is RedirectingSqlFlowSink redirect)
@@ -695,6 +699,8 @@ public static class PackageClassEmitter
                 return primaryName;
             }
 
+            var isSqlSink = sink is SqlFlowSink;
+            if (isSqlSink && sqlSinkMethodByComponent.TryGetValue(sink.ComponentName, out var existingName)) return existingName;
             var name = Reserve(PackageGenerator.SanitizeIdentifier(sink.ComponentName));
             var signature = MethodSignatures.ForSink(name, entityName);
             componentMethods.OpenBlock(signature);
@@ -702,8 +708,16 @@ public static class PackageClassEmitter
             componentMethods.CloseBlock();
             componentMethods.Blank();
             inventory.Add(new ComponentMethodEntry("Sink", sink.ComponentName, name, signature, EntityName: entityName));
+            if (isSqlSink) sqlSinkMethodByComponent[sink.ComponentName] = name;
             return name;
         }
+
+        // U2: a call expression for a SQL destination's own generated sink method, or -- when the
+        // component has no name to key a method by -- the inline construction it replaces.
+        string SqlSinkExpr(string entityName, string? destinationName) =>
+            destinationName is null
+                ? $"new SqlBulkSink<{entityName}>({BulkOptionsExpr(null)}, Log<SqlBulkSink<{entityName}>>())"
+                : $"{EmitSinkMethod(entityName, new SqlFlowSink(destinationName))}()";
 
         string EmitStepMethod(ProgramStep step)
         {
@@ -821,7 +835,7 @@ public static class PackageClassEmitter
                     methods.Line($"new {dfStep.TransformClassName}(),");
                     // A ForEach-Data-Flow-Loop is always SQL-sunk -- PlanForEachDataFlowLoop's own
                     // gate requires it, matching the old emitter's usesSql-detection comment.
-                    methods.Line($"new SqlBulkSink<{dfStep.EntityName}>({BulkOptionsExpr(dfStep.DestinationComponentName)}, Log<SqlBulkSink<{dfStep.EntityName}>>()),");
+                    methods.Line($"{SqlSinkExpr(dfStep.EntityName, dfStep.DestinationComponentName)},");
                     methods.Line($"Log<DataFlowStep<{dfStep.RowTypeName}, {dfStep.EntityName}>>(),");
                     methods.Line("Files(),");
                     methods.Line("failOnEmptySource: Pipeline().FailOnEmptySource);");
@@ -849,7 +863,7 @@ public static class PackageClassEmitter
                     methods.Line($"new {forStep.TransformClassName}(),");
                     // A For Loop Container's own body is always SQL-sunk -- PlanForLoop's own
                     // gate requires a fast-load-configured, non-Flat-File destination.
-                    methods.Line($"new SqlBulkSink<{forStep.EntityName}>({BulkOptionsExpr(forStep.DestinationComponentName)}, Log<SqlBulkSink<{forStep.EntityName}>>()),");
+                    methods.Line($"{SqlSinkExpr(forStep.EntityName, forStep.DestinationComponentName)},");
                     methods.Line($"Log<DataFlowStep<{forStep.RowTypeName}, {forStep.EntityName}>>(),");
                     methods.Line("failOnEmptySource: Pipeline().FailOnEmptySource);");
                     methods.Dedent();
@@ -880,7 +894,7 @@ public static class PackageClassEmitter
                         methods.Indent();
                         methods.Line($"{Str(branch.OutputName)},");
                         methods.Line($"new {branch.TransformClassName}(),");
-                        methods.Line($"new SqlBulkSink<{branch.EntityName}>({BulkOptionsExpr(branch.DestinationComponentName)}, Log<SqlBulkSink<{branch.EntityName}>>())){comma}");
+                        methods.Line($"{SqlSinkExpr(branch.EntityName, branch.DestinationComponentName)}){comma}");
                         methods.Dedent();
                     }
                     methods.Dedent();
@@ -908,7 +922,7 @@ public static class PackageClassEmitter
                         var comma = i < multicastStep.Branches.Count - 1 ? "," : "";
                         var sinkExpr = branch.Sink is FlatFileFlowSink ffs
                             ? BuildFlatFileSinkExpr(branch.EntityName, ffs)
-                            : $"new SqlBulkSink<{branch.EntityName}>({BulkOptionsExpr(branch.Sink.ComponentName)}, Log<SqlBulkSink<{branch.EntityName}>>())";
+                            : SqlSinkExpr(branch.EntityName, branch.Sink.ComponentName);
                         methods.Line($"new ConditionalSplitBranch<{multicastStep.RowTypeName}, {branch.EntityName}>(");
                         methods.Indent();
                         methods.Line($"{Str(branch.OutputName)},");

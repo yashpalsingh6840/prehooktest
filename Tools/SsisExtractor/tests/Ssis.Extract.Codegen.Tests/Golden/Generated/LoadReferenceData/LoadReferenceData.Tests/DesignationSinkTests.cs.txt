@@ -36,6 +36,16 @@ public class DesignationSinkTests
         Assert.False(string.IsNullOrWhiteSpace(call.DestinationTable));
     }
 
+    [Fact]
+    public void Destination_UsesTheDtsxFastLoadSettings()
+    {
+        using var harness = new PackageHarness();
+        var options = harness.Package().Destination("OLEDST_Designation").Value;
+        Assert.False(options.UseTableLock);
+        Assert.False(options.CheckConstraints);
+        Assert.Equal(0, options.BatchSize);
+    }
+
     private static async IAsyncEnumerable<Designation> ToAsyncEnumerable(IEnumerable<Designation> items)
     {
         foreach (var item in items) yield return item;

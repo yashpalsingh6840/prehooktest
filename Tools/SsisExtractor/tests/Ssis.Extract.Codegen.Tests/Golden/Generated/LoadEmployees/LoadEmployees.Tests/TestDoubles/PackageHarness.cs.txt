@@ -90,6 +90,12 @@ internal sealed class PackageHarness : IDisposable
         {
             ["Package:TransactionMode"] = transactionMode,
             ["Package:TimeZoneId"] = "UTC",
+            ["Destinations:OLEDST_Employee:UseTableLock"] = "False",
+            ["Destinations:OLEDST_Employee:CheckConstraints"] = "False",
+            ["Destinations:OLEDST_Employee:FireTriggers"] = "False",
+            ["Destinations:OLEDST_Employee:KeepIdentity"] = "False",
+            ["Destinations:OLEDST_Employee:KeepNulls"] = "False",
+            ["Destinations:OLEDST_Employee:BatchSize"] = "0",
         };
         services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(configValues).Build());
         Files = LocalFileStore.Instance;

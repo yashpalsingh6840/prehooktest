@@ -746,7 +746,7 @@ public static partial class PackageGenerator
                 .Where(m => m.Kind == "Source" && m.FakeOverrideNamespaceSuffix is not null && m.RowTypeName is not null)
                 .Select(m => (m.MethodName, FullyQualifiedRowTypeName: $"{ns}.{m.FakeOverrideNamespaceSuffix}.{m.RowTypeName}"))
                 .ToList();
-            foreach (var f in TestDoublesEmitter.Emit(ns, className, dbContextTypeName, testDataFileEntries, sinkFileKeys, distinctFileSystemTaskKeys, forEachLoopKeys, secondaryConnections.Keys.ToList(), sampleDataFallbackEntries, storage, fakeOverrideEntries.Count > 0).Files)
+            foreach (var f in TestDoublesEmitter.Emit(ns, className, dbContextTypeName, testDataFileEntries, sinkFileKeys, distinctFileSystemTaskKeys, forEachLoopKeys, secondaryConnections.Keys.ToList(), sampleDataFallbackEntries, storage, fakeOverrideEntries.Count > 0, destinations).Files)
                 testFiles.Add(f with { RelativePath = $"{package.ObjectName}.Tests/{f.RelativePath}" });
             var runAsyncTest = RunAsyncFailureTestEmitter.Emit(ns, className, plan.FailureHandlers.Count > 0, supportsFakeHappyPath, usesLookupPreload, firstWaveIsConcurrent, includeNotifications, fakeOverrideEntries);
             var runAsyncTestFinal = runAsyncTest with { RelativePath = $"{package.ObjectName}.Tests/{runAsyncTest.RelativePath}" };
@@ -771,12 +771,21 @@ public static partial class PackageGenerator
             // RBC_Demo_ETL portfolio's own Package.dtsx/OLEDST_StagingCustomers) -- RedirectingSqlSink's
             // own row-by-row/redirect behaviour is unit-tested directly in Etl.Core.Tests, not
             // duplicated here.
+            // U2: every SQL destination gets its own starter test -- flow, Conditional Split,
+            // Multicast, SCD and error-redirect destinations alike. sqlSinkEntities only names a plain
+            // flow's own destination, so the table list (which carries every branch destination too)
+            // fills in the rest. bulkByDestination carries the .dtsx fast-load settings the options
+            // test asserts against.
+            var sqlDestinationByEntity = new Dictionary<string, PipelineComponentSpec>(sqlSinkEntities, StringComparer.Ordinal);
+            foreach (var table in tables) sqlDestinationByEntity.TryAdd(table.EntityName, table.DestinationComponent);
+            var bulkByDestination = destinations.ToDictionary(d => d.Name, d => d.Bulk, StringComparer.Ordinal);
             foreach (var sinkEntry in methodInventory.Where(m => m.Kind == "Sink"))
             {
                 if (sinkEntry.EntityName is null || redirectSinkEntityNames.Contains(sinkEntry.EntityName)) continue;
-                if (!sqlSinkEntities.TryGetValue(sinkEntry.EntityName, out var destinationComponent)) continue;
+                if (!sqlDestinationByEntity.TryGetValue(sinkEntry.EntityName, out var destinationComponent)) continue;
                 var sinkTest = ComponentTestEmitter.EmitSqlSinkTest(
-                    $"{package.ObjectName}.Tests", ns, $"{ns}.Model", sinkEntry.EntityName, sinkEntry.MethodName, destinationComponent);
+                    $"{package.ObjectName}.Tests", ns, $"{ns}.Model", sinkEntry.EntityName, sinkEntry.MethodName, destinationComponent,
+                    bulkByDestination.TryGetValue(destinationComponent.Name, out var destinationBulk) ? destinationBulk : null);
                 foreach (var f in sinkTest.Files)
                 {
                     var sinkTestFinal = f with { RelativePath = $"{package.ObjectName}.Tests/{f.RelativePath}" };
@@ -1606,6 +1615,10 @@ public static partial class PackageGenerator
                         if (redirectSink is null) return; // ResolveErrorRedirectSink already added the reason
                         sink = redirectSink;
                         ctx.RedirectSinkEntityNames.Add(entityName);
+                        // U2: the error entity is skipped by the sink-test loop too -- its own
+                        // DB-defaulted column (FailedAt) is never fed by the destination input, so a
+                        // starter test could not derive the mapping count it asserts.
+                        ctx.RedirectSinkEntityNames.Add(redirectSink.ErrorEntityName);
                     }
                     else
                     {
