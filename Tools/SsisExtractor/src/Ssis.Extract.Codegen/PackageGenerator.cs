@@ -1547,7 +1547,7 @@ public static partial class PackageGenerator
                     var oleDbCommandStep = GenerateOleDbCommandFlow(
                         ctx.Package, ctx.Namespace, flow, oleDbCommandPlan, ctx.FileSourceEntries, ctx.Files, ctx.Gaps,
                         ref ctx.AuthMode, ref ctx.UserId, ref ctx.TargetServer, ref ctx.TargetDatabase, ctx.EmitSeams,
-                        ctx.OleDbCommandTestCandidates, ctx.CsvSampleCandidates);
+                        ctx.OleDbCommandTestCandidates, ctx.CsvSampleCandidates, ctx.ComponentHolders, ctx.TestFiles);
                     if (oleDbCommandStep is not null) ctx.WiredOleDbCommands[flow] = oleDbCommandStep;
                     return;
     }
@@ -3364,14 +3364,31 @@ public static partial class PackageGenerator
             $"(none -- {scd.Component.Name})", scd.Component.Name, "Slowly Changing Dimension routing",
             "no generated starter test -- the classification rules are fixed, shared, and pinned by Etl.Core.Tests.ScdClassifierTests (one test per measured SSIS rule) rather than per package."));
 
+        // U7 (plan Wave U): the business-key selector, and the attribute selector whenever no attribute
+        // expression reaches ctx (a GETUTCDATE() Derived Column translates to ctx.LoadedAtUtc, which a unit
+        // cannot see -- that selector then stays inline in the step, exactly as before this chunk).
+        var scdUnitClassName = CommandScdUnitEmitter.ScdUnitClassName(scd.Component.Name);
+        var scdAttributeExpressions = scd.Attributes.Select(a => attributeExpressionsByName[a.ColumnName]).ToList();
+        var scdAttributesInUnit = scdAttributeExpressions.All(e => !e.Contains("ctx.", StringComparison.Ordinal));
+        var scdKeyProperties = scd.BusinessKeyColumns.Select(c => SanitizeIdentifier(c)).ToList();
+        var scdKeyClrTypes = scd.BusinessKeyTypes.Select(t => t.ClrTypeName).ToList();
+        var scdUnitRowNamespace = RowTypeNamespaceFor(programSource, ns);
+        var scdUnitAttributes = scdAttributesInUnit ? scdAttributeExpressions : null;
+        files.Add(CommandScdUnitEmitter.EmitScd($"{ns}.Mapping", scdUnitClassName, scdUnitRowNamespace, rowTypeName,
+            scd.Component.Name, scdKeyProperties, scdKeyClrTypes, scdUnitAttributes));
+        if (CommandScdUnitEmitter.EmitScdTest($"{package.ObjectName}.Tests", ns, scdUnitClassName, scdUnitRowNamespace, rowTypeName,
+                scdKeyProperties, scdKeyClrTypes, scdUnitAttributes) is { } scdUnitTest)
+            testFiles.Add(scdUnitTest with { RelativePath = $"{package.ObjectName}.Tests/{scdUnitTest.RelativePath}" });
+        componentHolders?.RecordDirectUnit(scd.Component.RefId, scd.Component.Name, scdUnitClassName);
+
         return new ProgramScdStep(
             flow.TaskName, programSource, rowTypeName, cacheClassName,
             scd.BusinessKeyColumns, scd.BusinessKeyTypes.Select(t => t.ClrTypeName).ToList(),
             scd.Attributes.Select(a => a.ColumnName).ToList(),
-            scd.Attributes.Select(a => attributeExpressionsByName[a.ColumnName]).ToList(),
+            scdAttributeExpressions,
             scd.Attributes.Select(a => a.Role.ToString()).ToList(),
             scd.FailOnFixedAttributeChange, scd.UpdateChangingAttributeHistory,
-            programBranches);
+            programBranches, scdUnitClassName, scdAttributesInUnit);
     }
 
     /// <summary>Resolves an OLE DB Command flow -- no destination component, no EF entity, no
@@ -3385,7 +3402,8 @@ public static partial class PackageGenerator
         PackageSpec package, string ns, DataFlowPlan flow, OleDbCommandPlan commandPlan,
         List<FileSourceEntryRequest> fileSourceEntries, List<GeneratedFile> files, List<GenerationGap> gaps,
         ref string? authMode, ref string? userId, ref string? targetServer, ref string? targetDatabase,
-        bool emitSeams, List<OleDbCommandTestCandidate>? testCandidates = null, List<CsvSampleCandidate>? csvSampleCandidates = null)
+        bool emitSeams, List<OleDbCommandTestCandidate>? testCandidates = null, List<CsvSampleCandidate>? csvSampleCandidates = null,
+        ComponentHolderRegistry? componentHolders = null, List<GeneratedFile>? testFiles = null)
     {
         var sourceComponent = flow.OleDbSource ?? flow.ExcelSource ?? flow.FlatFileSource;
         if (sourceComponent is null)
@@ -3447,10 +3465,25 @@ public static partial class PackageGenerator
         var rowTypeNamespace = flow.OleDbSource is not null ? $"{ns}.Sql"
             : flow.ExcelSource is not null ? $"{ns}.Excel"
             : $"{ns}.Csv";
+        // U7 (plan Wave U): the SQL text and the parameter selector as a unit, so a starter test can check both
+        // without a database. The step calls the unit; its text is what the step used to inline.
+        var commandUnitClassName = CommandScdUnitEmitter.OleDbCommandUnitClassName(commandPlan.Component.Name);
+        var commandParameterProperties = commandPlan.ParameterColumnNames.Select(p => SanitizeIdentifier(p)).ToList();
+        var commandParameterTypes = commandPlan.ParameterColumnNames
+            .Select((p, i) => (commandParameterProperties[i], resolvedSource.Columns.First(c => c.PipelineColumnName == p).Type!.ClrTypeName))
+            .ToList();
+        files.Add(CommandScdUnitEmitter.EmitCommand($"{ns}.Mapping", commandUnitClassName, rowTypeNamespace, rowTypeName,
+            commandPlan.Component.Name, commandPlan.SqlTemplate, commandParameterProperties));
+        if (testFiles is not null && CommandScdUnitEmitter.EmitCommandTest($"{package.ObjectName}.Tests", ns, commandUnitClassName,
+                rowTypeNamespace, rowTypeName, commandPlan.SqlTemplate, commandParameterTypes) is { } commandUnitTest)
+            testFiles.Add(commandUnitTest with { RelativePath = $"{package.ObjectName}.Tests/{commandUnitTest.RelativePath}" });
+        componentHolders?.RecordDirectUnit(commandPlan.Component.RefId, commandPlan.Component.Name, commandUnitClassName);
+
         testCandidates?.Add(new OleDbCommandTestCandidate(
             flow.TaskName, rowTypeName, rowTypeNamespace, commandPlan.SqlTemplate, commandPlan.ParameterColumnNames, resolvedSource.Columns));
 
-        return new ProgramOleDbCommandStep(flow.TaskName, programSource, rowTypeName, commandPlan.SqlTemplate, commandPlan.ParameterColumnNames);
+        return new ProgramOleDbCommandStep(flow.TaskName, programSource, rowTypeName, commandPlan.SqlTemplate, commandPlan.ParameterColumnNames,
+            commandUnitClassName);
     }
 
     /// <summary>

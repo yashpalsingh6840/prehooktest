@@ -509,7 +509,11 @@ public sealed record ProgramScdStep(
     IReadOnlyList<string> AttributeRoles,
     bool FailOnFixedAttributeChange,
     bool UpdateChangingAttributeHistory,
-    IReadOnlyList<ProgramScdBranch> Branches) : ProgramStep;
+    IReadOnlyList<ProgramScdBranch> Branches,
+    // U7 (plan Wave U): the unit class (Mapping/{ScdUnitClassName}.cs) that holds Key(row), and Attributes(row)
+    // when ScdAttributesInUnit. Null/false keeps the step's own inline selectors (direct construction in tests).
+    string? ScdUnitClassName = null,
+    bool ScdAttributesInUnit = false) : ProgramStep;
 
 /// <summary>An OLE DB Command flow -- no destination table, no EF entity, no IBulkSink at all;
 /// the command itself is the flow's sink, run once per source row via
@@ -522,7 +526,10 @@ public sealed record ProgramOleDbCommandStep(
     FlowSourceSpec Source,
     string RowTypeName,
     string SqlTemplate,
-    IReadOnlyList<string> ParameterColumnNames) : ProgramStep;
+    IReadOnlyList<string> ParameterColumnNames,
+    // U7 (plan Wave U): the unit class (Mapping/{UnitClassName}.cs) holding Sql and Parameters(row). Null keeps the
+    // step's own inline SQL text and parameter selector (direct construction in tests).
+    string? UnitClassName = null) : ProgramStep;
 
 /// <summary>Deprecated, always empty as of the emitter rewrite (see
 /// <c>Docs/Emitter-Rewrite-Plan.md</c>) -- a pre-flow Execute SQL Task is no longer hoisted ahead

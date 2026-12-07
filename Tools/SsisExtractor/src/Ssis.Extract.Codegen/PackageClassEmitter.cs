@@ -228,7 +228,7 @@ public static class PackageClassEmitter
         var usesStandaloneSort = flows.Any(f => f.SortKey is not null);
         var usesMapping = flows.Count > 0 || splits.Count > 0 || multicasts.Count > 0 || scds.Count > 0 || dataFlowLoops.Count > 0 || forLoops.Count > 0
             || request.Steps.OfType<ProgramSqlStep>().Any() || request.Steps.OfType<ProgramSecondaryConnectionSqlStep>().Any()
-            || request.Steps.OfType<ProgramForEachFileLoopStep>().Any();
+            || request.Steps.OfType<ProgramForEachFileLoopStep>().Any() || oleDbCommands.Count > 0;
         var usesScriptTasks = request.Steps.Any(s => s is ProgramScriptTaskStep);
         var usesFileSystemTask = request.Steps.Any(s => s is ProgramFileSystemStep);
 
@@ -989,8 +989,14 @@ public static class PackageClassEmitter
                     methods.Line($"{Str(scdStep.StepName)},");
                     methods.Line("source,");
                     methods.Line($"loadCt => {scdStep.CacheClassName}.LoadAsync(SqlConnectionStringFactory.Build(Db()), loadCt),");
-                    methods.Line($"row => {scdKeySelector},");
-                    methods.Line($"row => new object?[] {{ {string.Join(", ", scdStep.AttributeExpressions)} }},");
+                    // U7: the key and attribute selectors are units when the flow built them (see
+                    // CommandScdUnitEmitter); a null unit name keeps the inline selectors unchanged.
+                    methods.Line(scdStep.ScdUnitClassName is null
+                        ? $"row => {scdKeySelector},"
+                        : $"row => {scdStep.ScdUnitClassName}.Key(row),");
+                    methods.Line(scdStep.ScdUnitClassName is not null && scdStep.ScdAttributesInUnit
+                        ? $"row => {scdStep.ScdUnitClassName}.Attributes(row),"
+                        : $"row => new object?[] {{ {string.Join(", ", scdStep.AttributeExpressions)} }},");
                     methods.Line("new ScdClassifier(");
                     methods.Indent();
                     methods.Line($"[{string.Join(", ", scdStep.AttributeRoles.Select(r => $"ScdColumnRole.{r}"))}],");
@@ -1033,8 +1039,11 @@ public static class PackageClassEmitter
                     methods.Indent();
                     methods.Line($"{Str(cmdStep.StepName)},");
                     methods.Line("source,");
-                    methods.Line($"{Str(cmdStep.SqlTemplate)},");
-                    methods.Line($"row => new object?[] {{ {string.Join(", ", cmdStep.ParameterColumnNames.Select(c => $"row.{PackageGenerator.SanitizeIdentifier(c)}"))} }},");
+                    // U7: SQL text and parameter selector come from the command's unit when present.
+                    methods.Line(cmdStep.UnitClassName is null ? $"{Str(cmdStep.SqlTemplate)}," : $"{cmdStep.UnitClassName}.Sql,");
+                    methods.Line(cmdStep.UnitClassName is null
+                        ? $"row => new object?[] {{ {string.Join(", ", cmdStep.ParameterColumnNames.Select(c => $"row.{PackageGenerator.SanitizeIdentifier(c)}"))} }},"
+                        : $"row => {cmdStep.UnitClassName}.Parameters(row),");
                     methods.Line($"Log<OleDbCommandStep<{cmdStep.RowTypeName}>>(),");
                     methods.Line("failOnEmptySource: Pipeline().FailOnEmptySource);");
                     methods.Dedent();

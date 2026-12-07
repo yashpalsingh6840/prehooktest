@@ -1664,20 +1664,23 @@ public class PackageGeneratorTests
 
         var result = PackageGenerator.Generate(package, namespacePrefix: null);
 
-        Assert.DoesNotContain(result.Files, f => f.RelativePath.StartsWith("Mapping/", StringComparison.Ordinal));
+        // U7: the command's SQL text and parameter selector are a unit (the only Mapping/ file this flow adds).
+        Assert.Single(result.Files, f => f.RelativePath == "Mapping/SetFlagCommandUnit.cs");
         Assert.DoesNotContain(result.Files, f => f.RelativePath.StartsWith("Model/") && !f.RelativePath.EndsWith("DbContext.cs"));
         Assert.Contains(result.Files, f => f.RelativePath == "Model/SyntheticOleDbCommandDbContext.cs");
 
         var classFile = Assert.Single(result.Files, f => f.RelativePath == "SyntheticOleDbCommand.cs");
-        Assert.DoesNotContain("using SyntheticOleDbCommand.Mapping;", classFile.Content);
+        Assert.Contains("using SyntheticOleDbCommand.Mapping;", classFile.Content);
         Assert.Contains("internal async Task DFT_FlagCustomers(IUnitOfWork uow, CancellationToken ct)", classFile.Content);
         Assert.Contains(
             "var step = new OleDbCommandStep<DFT_FlagCustomersSqlRow>(",
             classFile.Content);
+        Assert.Contains("SetFlagCommandUnit.Sql,", classFile.Content);
+        Assert.Contains("row => SetFlagCommandUnit.Parameters(row),", classFile.Content);
+        var commandUnit = Assert.Single(result.Files, f => f.RelativePath == "Mapping/SetFlagCommandUnit.cs");
         Assert.Contains(
-            "\"UPDATE dbo.SyntheticOleDbCommandTarget SET Flagged = 1 WHERE CustomerID = {0}\",",
-            classFile.Content);
-        Assert.Contains("row => new object?[] { row.CustomerID },", classFile.Content);
+            "internal const string Sql = \"UPDATE dbo.SyntheticOleDbCommandTarget SET Flagged = 1 WHERE CustomerID = {0}\";",
+            commandUnit.Content);
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 
         // Only the unavoidable non-blocking gaps: the SqlCommand-mode advisory and Notification.
@@ -1816,7 +1819,7 @@ public class PackageGeneratorTests
         Assert.Contains("internal async Task DFT_LoadDimEmployee(IUnitOfWork uow, CancellationToken ct)", classFile.Content);
         Assert.Contains("var step = new SlowlyChangingDimensionStep<DFT_LoadDimEmployeeSqlRow, int>(", classFile.Content);
         Assert.Contains("loadCt => SCD_DimEmployeeCache.LoadAsync(SqlConnectionStringFactory.Build(Db()), loadCt),", classFile.Content);
-        Assert.Contains("row => row.EmpId,", classFile.Content);
+        Assert.Contains("row => DimEmployeeScdUnit.Key(row),", classFile.Content);
         Assert.Contains("[ScdColumnRole.Fixed, ScdColumnRole.Changing, ScdColumnRole.Historical],", classFile.Content);
         Assert.Contains("failOnFixedAttributeChange: false,", classFile.Content);
         Assert.Contains("updateChangingAttributeHistory: false", classFile.Content);
@@ -1903,7 +1906,10 @@ public class PackageGeneratorTests
         // shape's own `int`/`row => row.EmpId` whenever there is exactly one key column (see
         // Generate_WiresARealShapedScdFlow_WithACommandOnlyBranchAndAConvergedInsertBranch above).
         Assert.Contains("var step = new SlowlyChangingDimensionStep<DFT_ScdCompositeSqlRow, (string, string)>(", classFile.Content);
-        Assert.Contains("row => (row.RegionCode, row.StoreCode),", classFile.Content);
+        Assert.Contains("row => DimStoreScdUnit.Key(row),", classFile.Content);
+        // The composite key tuple itself now lives in the unit (U7).
+        var unitFile = Assert.Single(result.Files, f => f.RelativePath == "Mapping/DimStoreScdUnit.cs");
+        Assert.Contains("internal static (string, string) Key(DFT_ScdCompositeSqlRow row) => (row.RegionCode, row.StoreCode);", unitFile.Content);
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 
         var cache = Assert.Single(result.Files, f => f.RelativePath == "Mapping/SCD_DimStoreCache.cs");
@@ -1948,10 +1954,13 @@ public class PackageGeneratorTests
         // attribute array mixes an ordinary passthrough (FirstName) with the Data-Conversion-
         // sourced one, resolved through the Derived Column's own literal expression ("HELLO
         // WORLD") rather than a nonexistent row.CodeText property.
-        Assert.Contains("row => row.EmpId,", classFile.Content);
+        Assert.Contains("row => DimCustomerScdUnit.Key(row),", classFile.Content);
+        Assert.Contains("row => DimCustomerScdUnit.Attributes(row),", classFile.Content);
+        // The attribute array itself now lives in the unit (U7), where the Data-Conversion-sourced element is spelled out.
+        var unitFile = Assert.Single(result.Files, f => f.RelativePath == "Mapping/DimCustomerScdUnit.cs");
         Assert.Contains(
-            "row => new object?[] { row.FirstName, SyntheticScdDataConversionAttribute.Ssis.SsisFn.ToWstr(\"HELLO WORLD\", 5) },",
-            classFile.Content);
+            "internal static object?[] Attributes(DFT_ScdDataConversionSqlRow row) => new object?[] { row.FirstName, SyntheticScdDataConversionAttribute.Ssis.SsisFn.ToWstr(\"HELLO WORLD\", 5) };",
+            unitFile.Content);
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 
         // Each branch's own destination transform independently resolves CodeStr too (for the
