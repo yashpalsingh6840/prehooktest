@@ -135,6 +135,13 @@ Read the row it prints/writes to `coverage-report.md` for `<package>` and report
 `Tools/COPILOT_TESTING_GUIDE.md`'s coverage section for why). Never deletes a prior
 `TestResults\` folder -- safe to re-run any time.
 
+## Step 8.5 -- coverage loop (optional, AI-assisted test writing)
+
+Only if coverage is below target after Step 8. Follow `ssisx-coverage-loop.prompt.md` (a sibling
+prompt in this folder) for the loop itself: it runs `Run-Coverage.ps1`, `ssisx coverage-gaps`,
+writes tests under `fills-library/<package>/MoreTests/`, then `apply-tests --strict`. Do not copy
+its steps here; reference it. Stop at its end and report the before/after coverage table.
+
 ## Closing report
 
 If this ran for more than one package (Scope section above), give ONE combined summary at the
