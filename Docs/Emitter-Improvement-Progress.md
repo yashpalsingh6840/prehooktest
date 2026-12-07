@@ -88,3 +88,5 @@ Open: apply-tests --strict 4 legacy Targets findings (human); P4.2/P4.3 skipped 
 
 ## Wave 5
 | P5.1 | DONE | wave5 | ReviewPacketCommandTests 4/4, Cli 78/78, build 0/0, no goldens | Orchestrator (autopilot): section 4 reduced to coverage-report row + fixed 'apply-tests --strict prints to console only' line (ApplyTestsCommand untouched). Real paths: metadata/conformance/claims, generate/coverage-report.md. Per-Lookup strategy not extracted (README table only) |
+| P5.2 | DONE | wave5 | Run-Pipeline fixture: no switch exit 0 (prints High count); -RequireReviewAck no ack exit 5; with ack exit 0 | Ack counts only decision fixed/accepted. Gate exit 5 takes precedence over other exit codes |
+| P5.3 | DONE | wave5 | inspection (doc only) | Added blank Package/Reviewer/Date header |

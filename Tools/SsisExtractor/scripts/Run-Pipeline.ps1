@@ -71,6 +71,11 @@
   writes a packet under <OutputPath>\gen\coverage-gaps\ for each package BELOW this target and
   this script prints those packet paths. Advisory only: it never changes the pipeline exit code.
 
+.PARAMETER RequireReviewAck
+  P5.2. Reads <OutputPath>\review\<Package>.review.json (written by the ssisx-review prompt). Prints the
+  High-finding count per package. With this switch, exits 5 when any High finding has no entry with
+  decision "fixed" or "accepted" in <FillsPath>\<Package>\review-ack.json. Findings are never edited here.
+
 .PARAMETER Quiet
   Redirect every step's own verbose console output (dotnet restore/build noise, ssisx/svk's own
   per-package chatter, the full `dotnet test` transcript) to `<OutputPath>\pipeline-run.log`
@@ -108,7 +113,11 @@ param(
 
     [int] $CoverageTarget = 80,
 
-    [switch] $Quiet
+    [switch] $Quiet,
+
+    # P5.2: fail (exit 5) when a High review finding has no fixed/accepted entry in
+    # <FillsPath>\<Package>\review-ack.json. Without this switch only the High counts are printed.
+    [switch] $RequireReviewAck
 )
 
 # Deliberately NOT 'Stop': a native command's stderr (e.g. dotnet test's own [FAIL] lines
@@ -376,6 +385,47 @@ if (Test-Path $gapsJsonPath) {
 Write-Host ""
 Write-Host "Nothing under -OutputPath/-FillsPath was deleted by this run -- re-run freely."
 if ($logFilePath) { Write-Host "Full step-by-step output for this run: $logFilePath" }
+
+# P5.2: review findings. Read-only except for the exit code. A missing review folder is normal (no
+# review has been run); a file that will not parse is reported and skipped, never silently passed.
+$reviewDir = Join-Path $OutputPath 'review'
+$reviewFiles = @()
+if (Test-Path $reviewDir) { $reviewFiles = @(Get-ChildItem -Path $reviewDir -Filter '*.review.json' -File | Sort-Object Name) }
+$reviewFailures = @()
+if ($reviewFiles.Count -gt 0) {
+    Write-Host ""
+    Write-Host "  Review findings (P5.2):"
+    foreach ($rf in $reviewFiles) {
+        $pkgName = $rf.Name -replace '\.review\.json$', ''
+        try {
+            $review = Get-Content $rf.FullName -Raw | ConvertFrom-Json
+            $findings = @($review.findings | ForEach-Object { $_ })
+        }
+        catch {
+            Write-Warning "Could not parse $($rf.FullName) -- skipped: $_"
+            continue
+        }
+        $highs = @($findings | Where-Object { $_.severity -eq 'High' })
+        Write-Host "    $pkgName : $($highs.Count) High finding(s) of $($findings.Count) total"
+        if (-not $RequireReviewAck) { continue }
+
+        $ack = $null
+        $ackPath = Join-Path (Join-Path $FillsPath $pkgName) 'review-ack.json'
+        if (Test-Path $ackPath) {
+            try { $ack = Get-Content $ackPath -Raw | ConvertFrom-Json }
+            catch { Write-Warning "Could not parse $ackPath -- treated as no acknowledgements: $_" }
+        }
+        foreach ($h in $highs) {
+            $entry = if ($ack) { $ack.PSObject.Properties[[string]$h.id] } else { $null }
+            $decision = if ($entry) { [string]$entry.Value.decision } else { '' }
+            if ($decision -notin @('fixed', 'accepted')) { $reviewFailures += "$pkgName/$($h.id)" }
+        }
+    }
+}
+if ($reviewFailures.Count -gt 0) {
+    Write-Host "  Review gate: $($reviewFailures.Count) High finding(s) have no fixed/accepted entry in review-ack.json: $($reviewFailures -join ', ')"
+    exit 5
+}
 
 if ($buildExit -ne 0) { exit $buildExit }
 exit $coverageExit
