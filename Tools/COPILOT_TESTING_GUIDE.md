@@ -111,7 +111,7 @@ and still always passes.
 
 **Tier A -- deterministic, synthesized, ships with every `generate` run, zero AI, zero fills, a
 REFERENCE ONLY now.** `ssisx` still emits a 2-3 row sample per CSV/fixed-width source into
-`{Package}.Tests/SampleData/{Component}.csv`, built straight from the connection manager's own
+`{Package}.Tests/SampleData/{Domain}.csv` (for example `Customers.csv` for the SSIS source `FF_SRC_Customers`; `component-map.md` has the exact name), built straight from the connection manager's own
 declared column names, widths, delimiters and types -- the same representative-value convention
 (`RepresentativeLiteral`) transform/sink starter tests already use. Nothing at runtime, production
 or test, reads this file any more -- it exists purely as a schema-correct STARTING POINT for

@@ -210,7 +210,7 @@ internal static class Program
                               [--recursive] [--package <name>] [--namespace-prefix <prefix>]
                               [--unsafe-skip-seams] [--skip-tests] [--notifications]
                               [--fills <dir>] [--etl-core <path>] [--framework net8.0|net10.0]
-                              [--storage local|s3] [--naming ssis|domain]
+                              [--storage local|s3] [--naming domain|ssis]
 
             generate options: turns a package into a runnable C# ETL project -- entity,
             DbContext, CSV row + ClassMap, Derived Column transform, the oracle-verified
@@ -274,8 +274,8 @@ internal static class Program
             instead. --etl-core copies the matching Directory.Build.props/Directory.Packages.props
             into the copied Etl.Core too, so the two always agree -- pass --framework net8.0
             on every generate call for a client stuck on .NET 8, not just once.
-            --naming selects how generated names are chosen: ssis (default, the SSIS component
-            names, e.g. FF_SRC_Customers) or domain (opt-in). Domain names a source's row type after its
+            --naming selects how generated names are chosen: domain (default) or ssis (opt-out: the SSIS
+            component names, e.g. FF_SRC_Customers, as before P3.9d). Domain names a source's row type after its
             singular noun plus CsvRow/SqlRow/ExcelRow/XmlRow (Customers.csv -> CustomerCsvRow), adds
             an [SsisComponent("...")] trace tag, and writes <out>/generate/<Package>/component-map.md
             mapping every SSIS component to its generated name. Per-component overrides come from

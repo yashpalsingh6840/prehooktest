@@ -61,6 +61,11 @@ that folder's own `HOW-TO-FILL-GAPS.md`. This file assumes `Tools\` itself is op
     what's on disk. `Run-Pipeline.ps1` is the same steps as a script, only for when no chat
     session exists (CI); it applies fills already on disk but never writes one.
 
+16. **Generated names are domain names by default.** Before calling a generated method or class, look
+   up its SSIS name in that package's `component-map.md`. Never hand-rename a generated `.cs` file, and
+   do not pass `--naming ssis` unless the user asks for SSIS names. A fill keyed by GapId or by seam
+   signature keeps working; only calls to renamed methods or classes need the new name.
+
 ## Also
 
 - Exit 98/99 = a genuine tool bug, not yours to fix -- point me at the written

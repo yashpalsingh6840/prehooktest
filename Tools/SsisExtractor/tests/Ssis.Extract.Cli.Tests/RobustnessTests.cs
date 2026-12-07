@@ -259,12 +259,12 @@ public class RobustnessTests : IDisposable
     {
         var outDir = NewOutDir();
         // First run: Package_Transforms with every flow live -- establishes Mapping/DER_Enrich.cs.
-        RunCaptured(() => GenerateCommand.Run(["--input", CaseDir("pipeline_good"), "--out", outDir, "--recursive", "--package", "Package_Transforms"]));
+        RunCaptured(() => GenerateCommand.Run(["--input", CaseDir("pipeline_good"), "--out", outDir, "--recursive", "--package", "Package_Transforms", "--naming", "ssis"]));
         var derEnrichPath = FindFileUnder(outDir, "DER_Enrich.cs");
         Assert.True(derEnrichPath is not null, "expected the first run to produce Mapping/DER_Enrich.cs");
 
         // Second run: the byte-edited copy with that Data Flow Task disabled.
-        RunCaptured(() => GenerateCommand.Run(["--input", CaseDir("disable_dft"), "--out", outDir, "--package", "Package_Transforms"]));
+        RunCaptured(() => GenerateCommand.Run(["--input", CaseDir("disable_dft"), "--out", outDir, "--package", "Package_Transforms", "--naming", "ssis"]));
 
         Assert.False(File.Exists(derEnrichPath), "stale Mapping/DER_Enrich.cs from the first run must not survive a structural regenerate");
     }

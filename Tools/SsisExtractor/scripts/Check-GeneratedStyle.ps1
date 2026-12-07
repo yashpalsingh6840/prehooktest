@@ -22,7 +22,7 @@
   The generate folder (contains Generated.slnx and the per-package folders).
 
 .PARAMETER Naming
-  ssis (default; check 3 is skipped) or domain (check 3 runs).
+  domain (default; check 3 runs) or ssis (check 3 is skipped).
 
 .EXAMPLE
   & Tools\SsisExtractor\scripts\Check-GeneratedStyle.ps1 -GeneratePath D:\tmp\eip-P3.8-rbc\generate -Naming domain
@@ -30,7 +30,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$GeneratePath,
-    [ValidateSet('ssis', 'domain')][string]$Naming = 'ssis'
+    [ValidateSet('ssis', 'domain')][string]$Naming = 'domain'
 )
 
 $ErrorActionPreference = 'Continue'

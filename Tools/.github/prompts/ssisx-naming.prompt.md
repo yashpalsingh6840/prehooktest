@@ -11,10 +11,10 @@ description: Propose readable domain names for components from the naming packet
 
 ## What this does
 
-`ssisx generate --naming domain` writes `<out>/naming/<Package>.naming-packet.md`. The packet lists every
+`ssisx generate` (domain is the default; `--naming ssis` opts out) writes `<out>/naming/<Package>.naming-packet.md`. The packet lists every
 component with the name the generator would use today, its insight sentence, its output columns and its
 evidence hash. You propose a better PascalCase name for each component that needs one, and write it into
-`<fills>/<Package>.naming.json`. A later `generate --naming domain` applies it.
+`<fills>/<Package>.naming.json`. A later `generate` applies it.
 
 ## Rules (all of them)
 

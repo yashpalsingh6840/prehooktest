@@ -64,8 +64,8 @@ internal static class GenerateCommand
         var framework = "net10.0";
         // local stays the default -- omitting --storage changes nothing for an existing caller.
         var storage = StorageMode.Local;
-        // P3.9 deferred: ssis stays the default; --naming domain is opt-in.
-        var namingMode = "ssis";
+        // P3.9d: domain is the default; --naming ssis is the opt-out that keeps the SSIS component names.
+        var namingMode = "domain";
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -1212,6 +1212,10 @@ internal static class GenerateCommand
                     : g.PacketPath is not null ? $"`{g.PacketPath}`" : "_(none)_";
                 sb.AppendLine($"| {g.Package} | {(g.Tier == GapTier.MissingDatum ? "1 -- datum" : "2 -- logic")} | {g.Kind} | `{g.GapId}` | {packetRef} |");
             }
+            sb.AppendLine();
+            sb.AppendLine("## Names in the generated code (domain is the default)");
+            sb.AppendLine();
+            sb.AppendLine("Generated classes, methods and files use domain names, not SSIS names (for example `CustomerCsvRow`, `ValidateAndLogStart()`, `ByCountryRouter`). `component-map.md` in each package folder maps every SSIS component to its generated name, and each generated method carries `[SsisComponent(\"<SSIS name>\")]`. GapIds, fill provenance hashes, seam signatures and decisions.json keys do not change. A fill or test that CALLS a generated method or class by its old SSIS name must use the name from `component-map.md`. To get the SSIS names back, regenerate with `--naming ssis`.");
             sb.AppendLine();
             sb.AppendLine("## What to actually do for each tier");
             sb.AppendLine();

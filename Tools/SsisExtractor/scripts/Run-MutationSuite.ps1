@@ -59,9 +59,9 @@ param(
     [string]$RbcInputPath = "D:\PoC\SSIS_Packages\SSIS_From_Sandeep\RBC_Demo_ETL\RBC_Demo_ETL",
     [string]$LeInputPath = "D:\PoC\SSIS_Packages\SSIS\LoadEmployees.dtsx",
     [switch]$SkipGenerate,
-    # ssis (default) or domain: which --naming mode to generate with. In domain mode the SSIS-named
+    # domain (default since P3.9d) or ssis: which --naming mode to generate with. In domain mode the SSIS-named
     # mutation target files below are translated through $DomainFileNames.
-    [ValidateSet('ssis','domain')][string]$Naming = 'ssis'
+    [ValidateSet('ssis','domain')][string]$Naming = 'domain'
 )
 $ErrorActionPreference = 'Stop'
 

@@ -111,12 +111,44 @@ a named, non-blocking gap in `generate-report.md` (often a `TEST-ORACLE`/`LOCAL-
 - Does not silently guess at anything it can't derive from the `.dtsx` file. See "Working a gap"
   in the instructions file.
 
+## Naming: domain names are the default
+
+`ssisx generate` names every generated class, method and file for the **domain** by default
+(`--naming domain`). Examples: a CSV source's row type is `CustomerCsvRow` (not
+`StagingCustomersCsvRow`), a package step method is `ValidateAndLogStart()` (not
+`SCR_ValidateAndLogStart`), and a router is `ByCountryRouter` (not `CSPLIT_ByCountryRouter`).
+
+- **Finding a name:** `<out>\generate\<Package>\component-map.md` maps every SSIS component to its
+  generated unit and starter test. Each generated method also carries
+  `[SsisComponent("<SSIS name>")]`, so the SSIS name is still visible in the code.
+- **Opting out:** `--naming ssis` keeps the SSIS component names (`FF_SRC_Customers`,
+  `DFT_LoadCustomers`, ...) exactly as in earlier releases. Pass it on the `generate` call itself.
+  `Run-MutationSuite.ps1` and `Check-GeneratedStyle.ps1` take `-Naming ssis` for the same reason.
+- **What does NOT change:** GapIds, `ssisx-fill` provenance hashes, seam signatures and result types,
+  and `decisions.json` keys. A fill that implements a seam keeps working as it is.
+- **What DOES change:** any fill, test or hand-written code that *calls* a generated method or class
+  by its old SSIS name. Rename the call using `component-map.md`. The mapping rules are:
+  - Row types take the source's domain noun, singularised, plus the format suffix:
+    `StagingCustomersCsvRow` -> `CustomerCsvRow`.
+  - Package step methods drop the component prefix (`DFT_`, `SCR_`, `SQL_`, ...):
+    `package.SCR_ValidateAndLogStart(...)` -> `package.ValidateAndLogStart(...)`.
+  - Execute SQL statement classes keep their SSIS task name in this release (for example
+    `SQL_TruncateTargetStatement`), while the step method on the package class drops the prefix
+    (`TruncateTarget`). Check `component-map.md` for each one.
+  - Routers and multicast classes drop the prefix: `CSPLIT_ByCountryRouter` -> `ByCountryRouter`;
+    `MCAST_FixedRows_MulticastOutput2` -> `FixedRowsMulticastOutput2Transform`.
+  - A file-source key in `appsettings.json`, and the `SampleData`/`TestData` file behind it, are named
+    after the source's domain noun: `StagingCustomers` -> `Customers` (the file is `Customers.csv`).
+  - `component-map.md` is authoritative. If a name in it differs from the rule above, use the name in
+    it.
+- Generated `.cs` files are regenerated, not hand-edited. To keep the old names everywhere, regenerate
+  with `--naming ssis`.
+
 ## What the generated code actually looks like
 
 Each package generates as one class (`{PackageName}Package`, in `{PackageName}.cs`), not a flat
-script -- **one `internal` method per SSIS task or pipeline component**, named after the task/
-component itself and ordered exactly like that package's own control flow, so a method name in
-the code is the same name you'd see in the original `.dtsx`/SSDT designer. `Program.cs` itself is
+script -- **one `internal` method per SSIS task or pipeline component**, named for the domain (see "Naming" below; `--naming ssis` restores the SSIS names) and ordered
+exactly like that package's own control flow. `component-map.md` gives each method's SSIS name. `Program.cs` itself is
 just a few lines of bootstrap that construct the class and call its `RunAsync`. Every method is
 `internal` (not `private`) specifically so the generated `{Package}.Tests` project can call it
 directly and test one task/component in isolation -- this is a deliberate design choice, not an
@@ -141,8 +173,8 @@ DB/ADO NET Source, or a Merge Join/Union/Aggregate that nests one) takes `(IUnit
 because it binds its own connection to the package's active transaction -- a later flow reading a
 table an earlier one just wrote (still uncommitted) would otherwise deadlock. A source that reads
 from a file (CSV, fixed-width, Excel) or writes to a sink takes **no `uow` parameter at all**,
-since it never touches the transaction. Called sites match: `EXCEL_SRC_Drip()`, but
-`OLESRC_CustomerIds(uow)`. If you're calling one of these methods directly from a hand-written
+since it never touches the transaction. Called sites match (domain names): `ReadDrip()`, but
+`ReadCustomerIds(uow)`. If you're calling one of these methods directly from a hand-written
 test, check its own declared signature rather than copying a `(uow)` call from a different
 component.
 
