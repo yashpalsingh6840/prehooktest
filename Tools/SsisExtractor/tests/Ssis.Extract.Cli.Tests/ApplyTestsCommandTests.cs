@@ -244,6 +244,223 @@ public class ApplyTestsCommandTests : IDisposable
         Assert.False(File.Exists(Path.Combine(_root, "generate", $"{Package}.Tests", "MoreTests", "OracleTests.cs")));
     }
 
+    // ---- P4.7 test-quality guard (--strict) -------------------------------------------------
+
+    // The minimal test project references no xunit, so each quality fixture declares its own stubs
+    // (Fact, Trait, Assert) and is compiled alongside them. Each test writes exactly one file.
+    private const string QualityPrelude = """
+        using System;
+        using System.IO;
+        using System.Reflection;
+        using System.Threading;
+        using System.Threading.Tasks;
+        using Stub;
+
+        namespace Stub
+        {
+            public sealed class FactAttribute : Attribute { }
+            public sealed class TraitAttribute : Attribute { public TraitAttribute(string name, string value) { } }
+            public static class Assert
+            {
+                public static void True(bool condition) { }
+                public static void Equal<T>(T expected, T actual) { }
+            }
+        }
+
+        """;
+
+    private static string QualityFile(string provenanceLine, string body) =>
+        provenanceLine + "\n" + QualityPrelude + body;
+
+    private int RunQuality(string fileName, string content, bool strict, string? componentMap = null)
+    {
+        WriteGeneratedPackage();
+        if (componentMap is not null)
+            File.WriteAllText(Path.Combine(_root, "generate", Package, "component-map.md"), componentMap);
+        WriteMoreTest(fileName, content);
+        var args = strict ? new[] { "--out", _root, "--strict" } : new[] { "--out", _root };
+        return ApplyTestsCommand.Run(args);
+    }
+
+    [Fact]
+    public void Strict_FlagsAMethodWithNoAssertion_ExitsOne()
+    {
+        var content = QualityFile("// ssisx-more-test: Author=me Date=2026-12-07", """
+            public class QTests
+            {
+                [Fact]
+                public void NoAssert() { var answer = 1 + 1; }
+            }
+            """);
+
+        var exit = RunQuality("NoAssert.cs", content, strict: true);
+
+        Assert.Equal(1, exit);
+        Assert.Equal(MoreTestStatus.Applied, Assert.Single(ReadManifest()).Status);
+    }
+
+    [Fact]
+    public void Strict_FlagsAMethodWhoseOnlyAssertionIsAssertTrueTrue_ExitsOne()
+    {
+        var content = QualityFile("// ssisx-more-test: Author=me Date=2026-12-07", """
+            public class QTests
+            {
+                [Fact]
+                public void TrivialOnly() { Assert.True(true); }
+            }
+            """);
+
+        var exit = RunQuality("Trivial.cs", content, strict: true);
+
+        Assert.Equal(1, exit);
+        Assert.Equal(MoreTestStatus.Applied, Assert.Single(ReadManifest()).Status);
+    }
+
+    [Fact]
+    public void Strict_FlagsReflection_ExitsOne()
+    {
+        var content = QualityFile("// ssisx-more-test: Author=me Date=2026-12-07", """
+            public class QTests
+            {
+                [Fact]
+                public void Reflects()
+                {
+                    var m = typeof(QTests).GetMethod("Reflects", BindingFlags.NonPublic | BindingFlags.Instance);
+                    Assert.True(m != null);
+                }
+            }
+            """);
+
+        var exit = RunQuality("Reflect.cs", content, strict: true);
+
+        Assert.Equal(1, exit);
+        Assert.Equal(MoreTestStatus.Applied, Assert.Single(ReadManifest()).Status);
+    }
+
+    [Fact]
+    public void Strict_FlagsASleepOf100msOrMore_ExitsOne()
+    {
+        var content = QualityFile("// ssisx-more-test: Author=me Date=2026-12-07", """
+            public class QTests
+            {
+                [Fact]
+                public void Sleeps()
+                {
+                    Thread.Sleep(250);
+                    Assert.True(1 == 1);
+                }
+            }
+            """);
+
+        var exit = RunQuality("Sleep.cs", content, strict: true);
+
+        Assert.Equal(1, exit);
+        Assert.Equal(MoreTestStatus.Applied, Assert.Single(ReadManifest()).Status);
+    }
+
+    [Fact]
+    public void Strict_FlagsRealIoWithoutTheIntegrationTrait_ExitsOne()
+    {
+        var content = QualityFile("// ssisx-more-test: Author=me Date=2026-12-07", """
+            public class QTests
+            {
+                [Fact]
+                public void Touches()
+                {
+                    var exists = File.Exists("x.txt");
+                    Assert.True(exists || !exists);
+                }
+            }
+            """);
+
+        var exit = RunQuality("Io.cs", content, strict: true);
+
+        Assert.Equal(1, exit);
+        Assert.Equal(MoreTestStatus.Applied, Assert.Single(ReadManifest()).Status);
+    }
+
+    [Fact]
+    public void Strict_FlagsATargetsClassMissingFromComponentMap_ExitsOne()
+    {
+        var content = QualityFile("// ssisx-more-test: Author=me Date=2026-12-07 Targets=Missing.Thing", """
+            public class QTests
+            {
+                [Fact]
+                public void Fine() { Assert.True(1 == 1); }
+            }
+            """);
+
+        var exit = RunQuality("Targets.cs", content, strict: true,
+            componentMap: "# Pkg -- component map\n\n| FooTransform | unit+test |\n");
+
+        Assert.Equal(1, exit);
+        Assert.Equal(MoreTestStatus.Applied, Assert.Single(ReadManifest()).Status);
+    }
+
+    [Fact]
+    public void Strict_TreatsRuleFAsNotEvaluable_WhenNeitherComponentMapNorReadmeExists_ExitsZero()
+    {
+        var content = QualityFile("// ssisx-more-test: Author=me Date=2026-12-07 Targets=Missing.Thing", """
+            public class QTests
+            {
+                [Fact]
+                public void Fine() { Assert.True(1 == 1); }
+            }
+            """);
+
+        var exit = RunQuality("NotEvaluable.cs", content, strict: true);
+
+        Assert.Equal(0, exit);
+        Assert.Equal(MoreTestStatus.Applied, Assert.Single(ReadManifest()).Status);
+    }
+
+    [Fact]
+    public void Strict_PassesACleanFile_ExitsZero()
+    {
+        var content = QualityFile("// ssisx-more-test: Author=me Date=2026-12-07 Targets=FooTransform.Bar", """
+            public class QTests
+            {
+                [Fact]
+                public void Clean()
+                {
+                    Thread.Sleep(50);
+                    Assert.Equal(2, 1 + 1);
+                }
+
+                [Fact]
+                [Trait("Category", "Integration")]
+                public void RealRead()
+                {
+                    var exists = File.Exists("x.txt");
+                    Assert.True(exists || !exists);
+                }
+            }
+            """);
+
+        var exit = RunQuality("Clean.cs", content, strict: true,
+            componentMap: "# Pkg -- component map\n\n| FooTransform | unit+test |\n");
+
+        Assert.Equal(0, exit);
+        Assert.Equal(MoreTestStatus.Applied, Assert.Single(ReadManifest()).Status);
+    }
+
+    [Fact]
+    public void NonStrict_ReportsTheSameFindingButKeepsTheExitCodeAtZero()
+    {
+        var content = QualityFile("// ssisx-more-test: Author=me Date=2026-12-07", """
+            public class QTests
+            {
+                [Fact]
+                public void NoAssert() { var answer = 1 + 1; }
+            }
+            """);
+
+        var exit = RunQuality("NoAssertNonStrict.cs", content, strict: false);
+
+        Assert.Equal(0, exit);
+        Assert.Equal(MoreTestStatus.Applied, Assert.Single(ReadManifest()).Status);
+    }
+
     [Fact]
     public void Run_RequiresOut()
     {

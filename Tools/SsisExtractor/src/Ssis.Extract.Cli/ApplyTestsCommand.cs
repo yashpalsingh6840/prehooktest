@@ -43,6 +43,7 @@ internal static class ApplyTestsCommand
     {
         string? outDir = null;
         string? fillsDir = null;
+        bool strict = false;
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -50,6 +51,7 @@ internal static class ApplyTestsCommand
             {
                 case "--out": outDir = RequireValue(args, ref i, "--out"); break;
                 case "--fills": fillsDir = RequireValue(args, ref i, "--fills"); break;
+                case "--strict": strict = true; break;
                 default:
                     Console.Error.WriteLine($"error: unknown option '{args[i]}'. Run 'ssisx --help'.");
                     return 2;
@@ -86,6 +88,8 @@ internal static class ApplyTestsCommand
         var noTestProject = new List<string>();
         var records = new List<MoreTestRecordSpec>();
         var unresolvedTargets = new List<string>();
+        var qualityFindings = new List<MoreTestQuality.Finding>();
+        var qualityNotes = new List<string>();
 
         if (Directory.Exists(fillsDir))
         {
@@ -114,14 +118,27 @@ internal static class ApplyTestsCommand
 
                 var targetDir = Path.Combine(testProjectDir, "MoreTests");
                 var copied = new List<(string FileName, MoreTestProvenance? Provenance)>();
+                var sources = new List<(string FileName, string Content)>();
                 foreach (var file in Directory.EnumerateFiles(moreTestsDir, "*.cs").OrderBy(f => f, StringComparer.Ordinal))
                 {
                     var fileName = Path.GetFileName(file);
                     Directory.CreateDirectory(targetDir);
                     File.Copy(file, Path.Combine(targetDir, fileName), overwrite: true);
-                    copied.Add((fileName, ExtractLeadingProvenance(File.ReadAllText(file))));
+                    var content = File.ReadAllText(file);
+                    copied.Add((fileName, ExtractLeadingProvenance(content)));
+                    sources.Add((fileName, content));
                 }
                 if (copied.Count == 0) continue;
+
+                // P4.7: the test-quality guard reads the source copy under fills/ (never generate/), before any build.
+                var mapTexts = new[]
+                {
+                    ReadTextIfExists(Path.Combine(generateDir, packageName, "component-map.md")),
+                    ReadTextIfExists(Path.Combine(generateDir, packageName, "README.md")),
+                };
+                foreach (var (sourceName, content) in sources)
+                    MoreTestQuality.Check(packageName, sourceName, content, ExtractLeadingProvenance(content),
+                        mapTexts, qualityFindings, qualityNotes);
 
                 // Verify the package's test project with the copies in place. A file the compiler
                 // blames is removed again from generate/ (the original under fills/ is never
@@ -176,9 +193,11 @@ internal static class ApplyTestsCommand
             manifestPath);
 
         Report(fillsDir, manifestPath, applied, unattributed, rejected, unverified, unverifiedReasons,
-            unknownPackages, noTestProject, unresolvedTargets);
+            unknownPackages, noTestProject, unresolvedTargets, qualityFindings, qualityNotes, strict);
 
         if (unknownPackages.Count > 0) return 1;
+        // P4.7: --strict turns any test-quality finding into exit 1. Without it findings are only reported.
+        if (strict && qualityFindings.Count > 0) return 1;
         // 3 = some files were not applied (rejected) or could not be verified: a warning for the
         // caller, the same meaning it has for apply-fills. Not a crash, and the package still builds.
         return rejected.Count > 0 || unverified.Count > 0 ? ExitCodes.BlockingGaps : 0;
@@ -354,7 +373,8 @@ internal static class ApplyTestsCommand
     private static void Report(
         string fillsDir, string manifestPath, List<string> applied, List<string> unattributed,
         List<string> rejected, List<string> unverified, Dictionary<string, string> unverifiedReasons,
-        List<string> unknownPackages, List<string> noTestProject, List<string> unresolvedTargets)
+        List<string> unknownPackages, List<string> noTestProject, List<string> unresolvedTargets,
+        List<MoreTestQuality.Finding> qualityFindings, List<string> qualityNotes, bool strict)
     {
         var sb = new StringBuilder();
         sb.AppendLine($"apply-tests: {applied.Count + unattributed.Count} file(s) applied from {fillsDir}");
@@ -404,9 +424,113 @@ internal static class ApplyTestsCommand
             sb.AppendLine("  (no fills[-library]/<Package>/MoreTests/*.cs found)");
 
         sb.AppendLine();
+        if (qualityFindings.Count > 0 || qualityNotes.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine(qualityFindings.Count == 0
+                ? "test quality: no findings"
+                : $"test quality: {qualityFindings.Count} finding(s)"
+                  + (strict ? " -- exit 1 (--strict)" : " -- advisory only; pass --strict to exit 1"));
+            foreach (var finding in qualityFindings)
+                sb.AppendLine($"  ! {finding.Label} :: {finding.Method}: {finding.Rule} -- {finding.Detail}");
+            foreach (var note in qualityNotes) sb.AppendLine($"  . {note}");
+        }
+
         sb.AppendLine($"Full audit trail: {manifestPath}");
 
         Console.Write(sb.ToString());
+    }
+
+    private static string? ReadTextIfExists(string path) => File.Exists(path) ? File.ReadAllText(path) : null;
+
+    /// <summary>
+    /// P4.7 test-quality guard. Heuristic, regex-based checks over every [Fact]/[Theory] method in an
+    /// applied more-test file. Findings are always reported; only --strict turns them into exit 1.
+    /// A method body runs from its test attribute to the next one (trimmed back to the last '}'). This
+    /// is good enough for generated-style test classes; it is not a C# parser.
+    /// </summary>
+    private static class MoreTestQuality
+    {
+        public sealed record Finding(string Label, string Method, string Rule, string Detail);
+
+        private static readonly Regex TestAttribute = new(@"\[(Fact|Theory)\b[^\]]*\]", RegexOptions.Compiled);
+        private static readonly Regex MethodName = new(@"\b(?:void|Task|ValueTask)\s+(?<name>\w+)\s*\(", RegexOptions.Compiled);
+        private static readonly Regex IntegrationTrait = new(@"\[\s*Trait\s*\(\s*""Category""\s*,\s*""Integration""\s*\)\s*\]", RegexOptions.Compiled);
+        private static readonly Regex ClassDecl = new(@"\bclass\s+\w+", RegexOptions.Compiled);
+        private static readonly Regex AnyAssertion = new(@"\bAssert\.|\.Should\b|\bVerify\(", RegexOptions.Compiled);
+        private static readonly Regex TrivialAssertion = new(@"\bAssert\.True\(\s*true\s*\)", RegexOptions.Compiled);
+        private static readonly Regex ReflectionUse = new(@"GetMethod\(|GetField\(|BindingFlags\.NonPublic|Activator\.CreateInstance", RegexOptions.Compiled);
+        private static readonly Regex SleepCall = new(@"\b(?:Thread\.Sleep|Task\.Delay)\(\s*(?<ms>\d[\d_]*)", RegexOptions.Compiled);
+        private static readonly Regex RealIo = new(@"SqlConnection|\bFile\.|\bDirectory\.|new\s+LocalFileStore\b", RegexOptions.Compiled);
+
+        public static void Check(string packageName, string fileName, string content, MoreTestProvenance? provenance,
+            IReadOnlyList<string?> packageTexts, List<Finding> findings, List<string> notes)
+        {
+            var label = $"{packageName}/MoreTests/{fileName}";
+            var classMatch = ClassDecl.Match(content);
+            var classTagged = classMatch.Success
+                && IntegrationTrait.Matches(content).Any(m => m.Index < classMatch.Index);
+
+            var attributes = TestAttribute.Matches(content);
+            for (var i = 0; i < attributes.Count; i++)
+            {
+                var start = attributes[i].Index;
+                var end = i + 1 < attributes.Count ? attributes[i + 1].Index : content.Length;
+                if (i + 1 < attributes.Count)
+                {
+                    // The next method's own [Trait] sits between this body's last '}' and its [Fact].
+                    var close = content.LastIndexOf('}', end - 1, end - start);
+                    if (close > start) end = close + 1;
+                }
+                var body = content[start..end];
+                var previousClose = start > 0 ? content.LastIndexOf('}', start - 1) : -1;
+                var header = content[(previousClose + 1)..start];
+                var tagged = classTagged || IntegrationTrait.IsMatch(header + body);
+                var nameMatch = MethodName.Match(body);
+                var method = nameMatch.Success ? nameMatch.Groups["name"].Value : "(unnamed)";
+
+                void Add(string rule, string detail) => findings.Add(new Finding(label, method, rule, detail));
+
+                var assertions = AnyAssertion.Matches(body).Count;
+                if (assertions == 0)
+                    Add("(a) no assertion", "no Assert., .Should or Verify( call");
+                else if (TrivialAssertion.Matches(body).Count == assertions)
+                    Add("(b) trivial assertion", "its only assertion is Assert.True(true)");
+
+                var reflection = ReflectionUse.Match(body);
+                if (reflection.Success)
+                    Add("(c) reflection", $"uses {reflection.Value.TrimEnd('(')}");
+
+                foreach (Match sleep in SleepCall.Matches(body))
+                {
+                    if (long.TryParse(sleep.Groups["ms"].Value.Replace("_", ""), out var ms) && ms >= 100)
+                        Add("(d) long sleep", $"waits {ms} ms");
+                }
+
+                var io = RealIo.Match(body);
+                if (io.Success && !tagged)
+                    Add("(e) real I/O", $"uses {io.Value} without [Trait(\"Category\", \"Integration\")]");
+            }
+
+            // Rule (f) is per file: Targets= is a file-level provenance claim.
+            var targets = provenance?.Targets;
+            if (string.IsNullOrWhiteSpace(targets)) return;
+            var available = packageTexts.Where(t => t is not null).Select(t => t!).ToList();
+            if (available.Count == 0)
+            {
+                notes.Add($"{label}: Targets rule (f) not evaluable -- neither component-map.md nor README.md exists under generate/{packageName}");
+                return;
+            }
+            foreach (var raw in targets.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                var target = raw.Trim();
+                var cls = target.Contains('.') ? target[..target.IndexOf('.')] : target;
+                if (cls.Length == 0) continue;
+                if (!available.Any(text => ContainsIdentifier(text, cls)))
+                    findings.Add(new Finding(label, "(provenance)", "(f) unknown Targets class",
+                        $"Targets '{target}' names class '{cls}', which appears in neither component-map.md nor README.md"));
+            }
+        }
     }
 
     private static string RequireValue(string[] args, ref int i, string flag)

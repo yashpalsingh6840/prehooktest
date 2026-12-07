@@ -343,7 +343,12 @@ internal static class Program
             for exactly this kind of "ran apply-fills, nothing happened, no idea why" case.
             Exits 1 on an orphan, 3 while any seam is unfilled or stale.
 
-              ssisx apply-tests --out <dir> [--fills <dir>]
+              ssisx apply-tests --out <dir> [--fills <dir>] [--strict]
+              --strict (apply-tests): every more-test is also checked for test quality: no
+              assertion, only Assert.True(true), reflection, Thread.Sleep/Task.Delay of 100 ms
+              or more, real file/SQL I/O without the Integration trait, or a Targets= class
+              absent from component-map.md and README.md. Findings are always reported; --strict
+              makes any finding exit 1. Without --strict the exit code is unchanged.
 
             apply-tests options: NOT part of the gap-fill workflow above -- see
             Docs/AI-Test-Enrichment-Plan.md. Voluntary enrichment of an already-green, already-
