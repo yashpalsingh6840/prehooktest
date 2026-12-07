@@ -256,6 +256,9 @@ public static partial class PackageGenerator
         // FileSystemStep is still directly in scope) so PackageHarness's own FileSourceOptions can
         // wire up a real, isolated temp path for each -- see TestDoublesEmitter's own doc comment.
         var fileSystemTaskKeys = new List<string>();
+        // P4.1: the File System Task SOURCE keys only -- the happy-path starter test seeds each one
+        // in the harness's own store before RunAsync, so the Copy has a real file to read.
+        var fileSystemSourceKeys = new List<string>();
         var secondaryConnections = new Dictionary<string, SecondaryConnectionRequest>();
         // P2.1: every OLE DB Destination's fast-load settings, from the .dtsx; also reports unrecognised FastLoadOptions tokens.
         var destinations = BulkCopySettings.CollectDestinations(package, gaps);
@@ -504,7 +507,7 @@ public static partial class PackageGenerator
                 case FileSystemStep fileSystemStep:
                     RegisterFileSystemActionPaths(package, fileSystemStep.Action, fileSourceEntries, gaps);
                     programSteps.Add(new ProgramFileSystemStep(fileSystemStep.TaskName, fileSystemStep.Action));
-                    if (fileSystemStep.Action.SourceConnectionName is { } fstSourceKey) fileSystemTaskKeys.Add(fstSourceKey);
+                    if (fileSystemStep.Action.SourceConnectionName is { } fstSourceKey) { fileSystemTaskKeys.Add(fstSourceKey); fileSystemSourceKeys.Add(fstSourceKey); }
                     if (fileSystemStep.Action.DestinationConnectionName is { } fstDestKey) fileSystemTaskKeys.Add(fstDestKey);
                     // Gated on willWire -- this test's own generated code calls
                     // package.{safeTaskName}(...), a method that only exists once PackageClassEmitter
@@ -760,7 +763,7 @@ public static partial class PackageGenerator
             .Where(m => m.Kind == "Lookup" && m.Lookup is not null)
             .Select(m => (FieldName: m.MethodName, Lookup: m.Lookup!))
             .ToList();
-        var runAsyncTest = RunAsyncFailureTestEmitter.Emit(ns, className, plan.FailureHandlers.Count > 0, supportsFakeHappyPath, usesLookupPreload, firstWaveIsConcurrent, includeNotifications, fakeOverrideEntries, lookupOverrideEntries);
+        var runAsyncTest = RunAsyncFailureTestEmitter.Emit(ns, className, plan.FailureHandlers.Count > 0, supportsFakeHappyPath, usesLookupPreload, firstWaveIsConcurrent, includeNotifications, fakeOverrideEntries, lookupOverrideEntries, fileSystemSourceKeys.Distinct().ToList());
             var runAsyncTestFinal = runAsyncTest with { RelativePath = $"{package.ObjectName}.Tests/{runAsyncTest.RelativePath}" };
             testFiles.Add(runAsyncTestFinal);
             NoteTest(testCoverageNotes, runAsyncTestFinal, "RunAsync",

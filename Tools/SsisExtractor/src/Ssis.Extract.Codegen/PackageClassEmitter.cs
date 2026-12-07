@@ -253,18 +253,16 @@ public static class PackageClassEmitter
             || request.Steps.OfType<ProgramSqlStep>().Any() || request.Steps.OfType<ProgramSecondaryConnectionSqlStep>().Any()
             || request.Steps.OfType<ProgramForEachFileLoopStep>().Any() || oleDbCommands.Count > 0;
         var usesScriptTasks = request.Steps.Any(s => s is ProgramScriptTaskStep);
-        var usesFileSystemTask = request.Steps.Any(s => s is ProgramFileSystemStep);
-
         // Phase 6.9: a direct SQL or an Excel source is no longer a disqualifier on its own -- each
         // gets its own {Method}FakeOverride seam from EmitSourceMethod below. U1 (Wave U): a composite
         // source's own sides are separate source methods too (see PreEmitNestedSources), each with
         // its own seam, so a composite is no longer a disqualifier either. What's still unfakeable
         // is everything the overload's own doc comment already names (Lookup preload, secondary
-        // connection, XML, Script Task, File System Task, SCD, a ForEach/ForEach-Data-Flow loop).
+        // connection, XML, Script Task, SCD, a ForEach/ForEach-Data-Flow loop).
         // U5: a Lookup preload is fakeable too (its {Field}FakeOverride seam, see the preload loop), so it
         // no longer disqualifies the happy path.
         supportsFakeHappyPath = !usesXml && scds.Count == 0 && secondaryConnectionNames.Count == 0
-            && !usesScriptTasks && !usesFileSystemTask && dataFlowLoops.Count == 0 && forLoops.Count == 0;
+            && !usesScriptTasks && dataFlowLoops.Count == 0 && forLoops.Count == 0;
 
         var ns = request.RootNamespace;
         var className = ClassName(request.PackageName);

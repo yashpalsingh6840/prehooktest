@@ -67,3 +67,6 @@ Tests: Codegen 569, Cli 57, Svk 14, Extract/Expr pass, Etl.Core 261, LoadEmploye
 
 ## Wave 3 gate
 Tests: Expr 181, Extract 181, Svk 14, Cli 57, Codegen 649, Etl.Core 263 (sibling, mirror hash 0 diffs over 97 files), LoadEmployees 11, LoadReferenceData 7. RBC build 0 errors; Package 18, Advanced 18, Exports 16, Legacy 11, Transforms 53 green. Own-code coverage: Package 88.8, Advanced 77.6, Exports 83.7, Legacy 94.4, Transforms 85.1. Mutation 14/18 (4 known survivors). Determinism DETERMINISTIC (357 files). Style gate (ssis) PASS, 0 lines >160, 0 D8 paths. Domain-mode RBC (informational): 3 build errors, all from the external Package fill still using old names; other 4 packages green.
+
+## Wave 4
+| P4.1 | DONE | wave4 | Codegen 649, SyntheticFileSystemTask 14/14, RBC 0/0 (Package_Advanced now 20 tests), goldens unchanged | Own-code: Package 88.8, Advanced 79.1 (was 77.6; still <80), Exports 83.7, Legacy 94.4, Transforms 85.1. Helper is harness.FileSystemTaskPath (plan said package.). P4.2-P4.4 reassessed: only Package_Advanced is <80 |
