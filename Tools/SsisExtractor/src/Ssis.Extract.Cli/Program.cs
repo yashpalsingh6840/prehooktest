@@ -43,6 +43,7 @@ internal static class Program
             "generate" => GenerateCommand.Run(rest),
             "apply-fills" => ApplyFillsCommand.Run(rest),
             "apply-tests" => ApplyTestsCommand.Run(rest),
+            "review-packet" => ReviewPacketCommand.Run(rest),
             "coverage-gaps" => CoverageGapsCommand.Run(rest),
             // Merged into 'extract' (2026-09) -- all five always re-parsed the same --input
             // independently and never depended on one another, so they no longer exist as
@@ -70,7 +71,13 @@ internal static class Program
 
             Usage:
               ssisx extract --input <dir|file.dtsx|file.dtproj> --out <dir> [options]
+              ssisx review-packet --out <dir> [--fills <dir>] [--package <name>]
               ssisx --help
+
+            'review-packet' (optional, read-only) writes <out>/review/<Package>.review-packet.md
+            for a human or AI reviewer: applied fills beside their original script source,
+            conformance claim counts, the performance table, the coverage row, regex hazards
+            found in fills, and a fixed checklist. Capped at 20,000 characters.
 
             Four commands, in the order you'd normally use them: 'extract' (survey),
             'generate' (produce C#), 'apply-fills' (bring in hand-ported Tier-1/2 work),

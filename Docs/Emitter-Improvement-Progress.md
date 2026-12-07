@@ -85,3 +85,6 @@ Open: apply-tests --strict 4 legacy Targets findings (human); P4.2/P4.3 skipped 
 
 ## Wave X
 | X7 | DONE | waveX | DeploymentEmitterTests 7/7, Codegen 657, Run-Tests exit 0, goldens: 2 README +new Dockerfile/cronjob pairs | Orchestrator (autopilot): allowed small PackageGenerator.cs edit (Generate gets framework param, emits deployment files, feeds README) since goldens only see Generate. Names lowercased with non-[a-z0-9] -> '-'. No appsettings.json => no Dockerfile/cronjob. X8 needs push (human), X9 needs Docker (human) |
+
+## Wave 5
+| P5.1 | DONE | wave5 | ReviewPacketCommandTests 4/4, Cli 78/78, build 0/0, no goldens | Orchestrator (autopilot): section 4 reduced to coverage-report row + fixed 'apply-tests --strict prints to console only' line (ApplyTestsCommand untouched). Real paths: metadata/conformance/claims, generate/coverage-report.md. Per-Lookup strategy not extracted (README table only) |
