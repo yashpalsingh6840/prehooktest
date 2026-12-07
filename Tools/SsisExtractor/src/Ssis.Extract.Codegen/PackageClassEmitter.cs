@@ -581,7 +581,7 @@ public static class PackageClassEmitter
                     w.Blank();
                     w.Line($"{assignPrefix}{cacheField} is BatchedLookupCache<{keyType}, {cacheClass}.ReferenceRow> {batchedName}");
                     w.Indent();
-                    w.Line($"? new BatchedLookupPrefetchSource<{rowTypeName}, {keyType}, {cacheClass}.ReferenceRow>({Str(prefetch.ComponentName)}, BuildPrefetchInner(),");
+                    w.Line($"? new BatchedLookupPrefetchSource<{rowTypeName}, {keyType}, {cacheClass}.ReferenceRow>({Str(prefetch.Lookup.LookupName)}, BuildPrefetchInner(),");
                     w.Line($"    r => r.{PackageGenerator.SanitizeIdentifier(prefetch.JoinInputPropertyName)},");
                     w.Line($"    (keys, c) => {cacheClass}.FetchAsync(SqlConnectionStringFactory.Build(Db()), keys, c), {batchedName},");
                     w.Line($"    Config().GetValue<int>({Str("Lookups:" + prefetch.Lookup.LookupName + ":BatchSize")}, 10000))");

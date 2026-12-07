@@ -294,6 +294,7 @@ public class LookupFlowTests
         Assert.Contains("LookupStrategySelector.CountAsync(", classFile);
         WrappedText.Contains("LookupStrategySelector.Choose(0,", classFile);
         Assert.Contains("BatchedLookupPrefetchSource<", classFile);
+        Assert.Contains("\"LKP_Country\", BuildPrefetchInner()", classFile);
         Assert.Contains("Config().GetSection(\"Lookups:LKP_Country\")", classFile);
 
         var appSettings = result.Files.Single(f => f.RelativePath.EndsWith("appsettings.json", StringComparison.Ordinal)).Content;

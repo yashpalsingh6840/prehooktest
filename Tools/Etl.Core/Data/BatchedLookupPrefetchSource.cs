@@ -31,6 +31,12 @@ public sealed class BatchedLookupCache<TKey, TValue> : ILookupCache<TKey, TValue
 /// Ordinal versus SQL-collation matching is decided by which key <paramref name="fetch"/> returns: a
 /// reference-keyed fetch publishes under the reference key (ordinal), an incoming-keyed fetch publishes
 /// under the incoming key (SQL collation decides the match). There is no separate flag.
+///
+/// <paramref name="name"/> is the Lookup's own name (its SSIS component name). It appears in the error raised
+/// when one fetched batch returns the same reference key more than once. Such a batch is refused rather than
+/// resolved: FullCache keeps the first duplicate in SSIS's own read order, and a batch fetch cannot promise
+/// that order, so this source fails loudly and names the strategy setting that switches the Lookup to FullCache.
+/// Duplicates are checked within one fetched batch only; the same key in two different batches is not an error.
 /// </summary>
 public sealed class BatchedLookupPrefetchSource<TRow, TKey, TValue>(
     string name,
@@ -68,7 +74,13 @@ public sealed class BatchedLookupPrefetchSource<TRow, TKey, TValue>(
         if (keys.Count > 0)
         {
             foreach (var (k, v) in await fetch(keys, ct))
-                dict.TryAdd(k, v); // first duplicate in the FETCH'S result order wins. That order is SQL Server's own (the OPENJSON join has no ORDER BY), so Batched matches SSIS's first-wins only when the reference query has no duplicate keys or returns them in a stable order. FullCache reads the same reference query in one scan, so the two strategies can differ on duplicated keys.
+            {
+                if (!dict.TryAdd(k, v))
+                    throw new InvalidOperationException(
+                        $"Lookup '{name}': reference key '{k}' was returned more than once in one batch, and the Batched strategy will not pick a winner. " +
+                        "FullCache keeps the first duplicate in SSIS's own read order, which a batch fetch cannot reproduce. " +
+                        $"Use FullCache for this Lookup via its strategy setting (Lookups:{name}:Strategy = FullCache), or remove the duplicate reference rows.");
+            }
         }
 
         cache.Publish(dict);
