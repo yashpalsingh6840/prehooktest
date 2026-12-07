@@ -253,6 +253,8 @@ public static partial class PackageGenerator
         // wire up a real, isolated temp path for each -- see TestDoublesEmitter's own doc comment.
         var fileSystemTaskKeys = new List<string>();
         var secondaryConnections = new Dictionary<string, SecondaryConnectionRequest>();
+        // P2.1: every OLE DB Destination's fast-load settings, from the .dtsx; also reports unrecognised FastLoadOptions tokens.
+        var destinations = BulkCopySettings.CollectDestinations(package, gaps);
         var functionsUsed = new HashSet<string>();
         // 1-to-1 component-to-function mapping round (2026-09): one registry shared across EVERY
         // TransformEmitter.Emit call for this whole package -- see ComponentHolderRegistry's own
@@ -1113,7 +1115,8 @@ public static partial class PackageGenerator
                 DatabaseAuth: new DatabaseAuthRequest(ctx.AuthMode, ctx.UserId),
                 OnSuccessRecipients: [],
                 OnFailureRecipients: [],
-                SecondaryConnections: secondaryConnections.Values.ToList())
+                SecondaryConnections: secondaryConnections.Values.ToList(),
+                Destinations: destinations.ToList())
             {
                 IncludeNotifications = includeNotifications,
                 UseS3Storage = storage == StorageMode.S3,
@@ -1526,7 +1529,7 @@ public static partial class PackageGenerator
                     }
                     else
                     {
-                        sink = new SqlFlowSink(flow.DestinationComponent.Name);
+                        sink = new SqlFlowSink(flow.DestinationComponent.Name, BulkCopySettings.Parse(flow.DestinationComponent.OleDbDestination));
                     }
                 }
 
@@ -2129,7 +2132,7 @@ public static partial class PackageGenerator
         if (authMode is null && ResolveDatabaseAuth(package, flow.DestinationComponent) is { } auth)
             (authMode, userId, targetServer, targetDatabase) = auth;
 
-        return new ProgramFlowSpec(flow.TaskName, mergeJoinSource, rowTypeName, entityName, transformClassName, new SqlFlowSink(flow.DestinationComponent.Name));
+        return new ProgramFlowSpec(flow.TaskName, mergeJoinSource, rowTypeName, entityName, transformClassName, new SqlFlowSink(flow.DestinationComponent.Name, BulkCopySettings.Parse(flow.DestinationComponent.OleDbDestination)));
     }
 
     /// <summary>
@@ -2218,7 +2221,7 @@ public static partial class PackageGenerator
         {
             primaryKeysByDestination.TryGetValue(flow.DestinationComponent.RefId, out var primaryKey);
             tables.Add(new DbContextEmitter.TableSpec(entityName, flow.DestinationComponent, primaryKey));
-            sink = new SqlFlowSink(flow.DestinationComponent.Name);
+            sink = new SqlFlowSink(flow.DestinationComponent.Name, BulkCopySettings.Parse(flow.DestinationComponent.OleDbDestination));
         }
 
         string? keyPropertyName = null;
@@ -2423,7 +2426,7 @@ public static partial class PackageGenerator
             gaps.AddRange(branchTestResult.Gaps);
             branchTestFiles.AddRange(branchTestResult.Files);
 
-            branches.Add(new ProgramConditionalSplitBranch(branch.OutputName, entityName, branchTransformClassName));
+            branches.Add(new ProgramConditionalSplitBranch(branch.OutputName, entityName, branchTransformClassName, branch.Destination?.Name));
 
             if (resolvedAuth is null && ResolveDatabaseAuth(package, branchDestination) is { } auth)
                 resolvedAuth = auth;
@@ -2582,7 +2585,7 @@ public static partial class PackageGenerator
                 {
                     primaryKeysByDestination.TryGetValue(branchDestination.RefId, out var primaryKey);
                     branchTables.Add(new DbContextEmitter.TableSpec(entityName, branchDestination, primaryKey));
-                    sink = new SqlFlowSink(branchDestination.Name);
+                    sink = new SqlFlowSink(branchDestination.Name, BulkCopySettings.Parse(branchDestination.OleDbDestination));
                 }
             }
 
@@ -2639,7 +2642,7 @@ public static partial class PackageGenerator
             // real data.
             sink ??= isFlatFile
                 ? new FlatFileFlowSink(branchDestination.Name, entityName, false, null, [])
-                : new SqlFlowSink(branchDestination.Name);
+                : new SqlFlowSink(branchDestination.Name, BulkCopySettings.Parse(branchDestination.OleDbDestination));
 
             branches.Add(new ProgramMulticastBranch(branch.OutputName, entityName, branchTransformClassName, sink));
 
@@ -2826,7 +2829,7 @@ public static partial class PackageGenerator
             gaps.AddRange(branchTestResult.Gaps);
             branchTestFiles.AddRange(branchTestResult.Files);
 
-            branches.Add(new ProgramConditionalSplitBranch(branch.OutputName, entityName, branchTransformClassName));
+            branches.Add(new ProgramConditionalSplitBranch(branch.OutputName, entityName, branchTransformClassName, branch.Destination?.Name));
 
             if (resolvedAuth is null && ResolveDatabaseAuth(package, branchDestination) is { } auth)
                 resolvedAuth = auth;
@@ -3111,7 +3114,7 @@ public static partial class PackageGenerator
                     Merge(branchFiles, gaps, EntityEmitter.Emit($"{ns}.Model", entityName, destination, nullableColumnNames));
                     primaryKeysByDestination.TryGetValue(destination.RefId, out var primaryKey);
                     branchTables.Add(new DbContextEmitter.TableSpec(entityName, destination, primaryKey));
-                    sink = new SqlFlowSink(destination.Name);
+                    sink = new SqlFlowSink(destination.Name, BulkCopySettings.Parse(destination.OleDbDestination));
                 }
                 else
                 {
@@ -3119,7 +3122,7 @@ public static partial class PackageGenerator
                     // earlier branch already emitted the entity/table/sink. Same type-correct
                     // placeholder GenerateMulticastFlow uses; PackageClassEmitter emits one sink
                     // method per distinct destination component regardless.
-                    sink = new SqlFlowSink(destination.Name);
+                    sink = new SqlFlowSink(destination.Name, BulkCopySettings.Parse(destination.OleDbDestination));
                 }
 
                 var derivedColumns = new List<PipelineComponentSpec>();
@@ -3647,7 +3650,7 @@ public static partial class PackageGenerator
         // the LookupJoin: null comment above) -- the cache is still preloaded (needed by the
         // FilteringRowSource wrap around programSource), just never passed into the transform.
         return new ProgramFlowSpec(flow.TaskName, programSource, rowTypeName, entityName, transformClassName,
-            new SqlFlowSink(flow.DestinationComponent.Name), preload, TransformNeedsLookupCache: !liveOutputIsNoMatch);
+            new SqlFlowSink(flow.DestinationComponent.Name, BulkCopySettings.Parse(flow.DestinationComponent.OleDbDestination)), preload, TransformNeedsLookupCache: !liveOutputIsNoMatch);
     }
 
     // internal, not private -- reused by TransformEmitter for a Script-Component combined-seam
@@ -3741,7 +3744,7 @@ public static partial class PackageGenerator
                 groupByFields[0].OutputPropertyName, groupByFields[0].ClrType, testFunctions));
         }
 
-        return new ProgramFlowSpec(flow.TaskName, emitted.Value.Source, emitted.Value.RowTypeName, entityName, emitted.Value.TransformClassName, new SqlFlowSink(flow.DestinationComponent.Name));
+        return new ProgramFlowSpec(flow.TaskName, emitted.Value.Source, emitted.Value.RowTypeName, entityName, emitted.Value.TransformClassName, new SqlFlowSink(flow.DestinationComponent.Name, BulkCopySettings.Parse(flow.DestinationComponent.OleDbDestination)));
     }
 
     /// <summary>
@@ -3888,7 +3891,7 @@ public static partial class PackageGenerator
         // The transform is a plain TrustAllPassthroughColumns mapping (EmitAggregateRowEntityAndTransform
         // never passes a LookupJoin) -- the cache is already fully consumed upstream, by
         // AggregateFlowSource's own key selector/filter, so it takes no constructor argument.
-        return new ProgramFlowSpec(flow.TaskName, emitted.Value.Source, emitted.Value.RowTypeName, entityName, emitted.Value.TransformClassName, new SqlFlowSink(flow.DestinationComponent.Name), preload, TransformNeedsLookupCache: false);
+        return new ProgramFlowSpec(flow.TaskName, emitted.Value.Source, emitted.Value.RowTypeName, entityName, emitted.Value.TransformClassName, new SqlFlowSink(flow.DestinationComponent.Name, BulkCopySettings.Parse(flow.DestinationComponent.OleDbDestination)), preload, TransformNeedsLookupCache: false);
     }
 
     /// <summary>Shared core of an Aggregate flow's own row/entity/transform emission -- reused by
@@ -4558,7 +4561,7 @@ public static partial class PackageGenerator
         if (transformResult.Result.Files.Count == 0) return null; // TransformEmitter already gapped why
 
         return new ProgramFlatFileErrorOutputRoute(errorRowTypeName, errorEntityName, errorTransformClassName,
-            new SqlFlowSink(errorDestination.Name));
+            new SqlFlowSink(errorDestination.Name, BulkCopySettings.Parse(errorDestination.OleDbDestination)));
     }
 
     private static FlatFileFlowSink? ResolveFlatFileSink(
@@ -4663,7 +4666,7 @@ public static partial class PackageGenerator
             gaps.Add(new GenerationGap(taskName,
                 $"Flat File Destination '{destination.Name}' appends to its file (Overwrite=false), but an S3 object cannot be appended to -- with --storage s3 the object is REPLACED on every run, dropping what a previous run wrote", IsBlocking: false));
 
-        return new FlatFileFlowSink(destination.Name, fileSourceKey, payload.Overwrite == true, headerLine, columns);
+        return new FlatFileFlowSink(destination.Name, fileSourceKey, payload.Overwrite == true, headerLine, columns, format.CodePage ?? 65001, format.Unicode ?? false);
     }
 
     /// <summary>"SqlLogin" (ConnectionManagerSpec.Parsed.AuthMode) -> SqlServer auth (user
@@ -4986,7 +4989,7 @@ public static partial class PackageGenerator
         return new ProgramForEachDataFlowLoopStep(
             loop.TaskName, loop.Folder, loop.FileSpec, loop.Recurse, nameMode,
             "currentFile", ((TranslatedOk)translated).CSharpExpression,
-            flow.FlatFileSource.Name, rowTypeName, entityName, transformClassName, fileSourceKey);
+            flow.FlatFileSource.Name, rowTypeName, entityName, transformClassName, fileSourceKey, flow.DestinationComponent.Name);
     }
 
     /// <summary>
@@ -5102,6 +5105,6 @@ public static partial class PackageGenerator
             loop.TaskName, loop.CounterVariableName, loop.CounterClrTypeName,
             loop.InitCSharpExpression, loop.EvalCSharpPredicate, loop.AssignCSharpValueExpression,
             ((TranslatedOk)translated).CSharpExpression,
-            flow.FlatFileSource.Name, rowTypeName, entityName, transformClassName);
+            flow.FlatFileSource.Name, rowTypeName, entityName, transformClassName, flow.DestinationComponent.Name);
     }
 }

@@ -9,6 +9,7 @@ using Etl.Core.Storage;
 using LoadReferenceData.Csv;
 using LoadReferenceData.Mapping;
 using LoadReferenceData.Model;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -26,6 +27,7 @@ internal sealed partial class LoadReferenceDataPackage(IServiceProvider services
 
     internal ILogger<T> Log<T>() => services.GetRequiredService<ILogger<T>>();
     internal IOptions<T> Opt<T>() where T : class => services.GetRequiredService<IOptions<T>>();
+    internal IOptions<BulkCopyOptions> Destination(string name) => Options.Create(services.GetService<IConfiguration>()?.GetSection($"Destinations:{name}").Get<BulkCopyOptions>() ?? Opt<BulkCopyOptions>().Value);
     private DatabaseOptions Db() => Opt<DatabaseOptions>().Value;
     private string File(string key) => Opt<FileSourceOptions>().Value[key].ResolvedPath;
     internal IFileStore Files() => services.GetRequiredService<IFileStore>();
@@ -108,7 +110,7 @@ internal sealed partial class LoadReferenceDataPackage(IServiceProvider services
 
     internal IBulkSink<Department> OLEDST_Department()
     {
-        return new SqlBulkSink<Department>(Opt<BulkCopyOptions>(), Log<SqlBulkSink<Department>>());
+        return new SqlBulkSink<Department>(Destination("OLEDST_Department"), Log<SqlBulkSink<Department>>());
     }
 
     internal IRowSource<DesignationCsvRow> FF_SRC_Designation()
@@ -118,7 +120,7 @@ internal sealed partial class LoadReferenceDataPackage(IServiceProvider services
 
     internal IBulkSink<Designation> OLEDST_Designation()
     {
-        return new SqlBulkSink<Designation>(Opt<BulkCopyOptions>(), Log<SqlBulkSink<Designation>>());
+        return new SqlBulkSink<Designation>(Destination("OLEDST_Designation"), Log<SqlBulkSink<Designation>>());
     }
 
 }

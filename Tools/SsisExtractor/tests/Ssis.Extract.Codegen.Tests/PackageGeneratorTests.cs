@@ -396,7 +396,7 @@ public class PackageGeneratorTests
             classFile.Content);
         Assert.Contains("OLEDST_Errors(), SyntheticErrorRedirectTargetErrorMap.Map,", classFile.Content);
         Assert.Contains(
-            "return new SqlBulkSink<SyntheticErrorRedirectTargetError>(Opt<BulkCopyOptions>(), Log<SqlBulkSink<SyntheticErrorRedirectTargetError>>());",
+            "return new SqlBulkSink<SyntheticErrorRedirectTargetError>(Destination(\"OLEDST_Errors\"), Log<SqlBulkSink<SyntheticErrorRedirectTargetError>>());",
             classFile.Content);
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 
@@ -869,7 +869,7 @@ public class PackageGeneratorTests
         Assert.Contains("new CSPLIT_Amount_High(),", classFile.Content);
         Assert.Contains("new CSPLIT_Amount_Low(),", classFile.Content);
         // Both branches share the one shared table, each constructing its own sink.
-        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(classFile.Content, "new SqlBulkSink<SyntheticRemergeTarget>\\(Opt<BulkCopyOptions>\\(\\), Log<SqlBulkSink<SyntheticRemergeTarget>>\\(\\)\\)").Count);
+        Assert.Equal(2, classFile.Content.Split("new SqlBulkSink<SyntheticRemergeTarget>(Destination(\"OLE DB Destination\"), Log<SqlBulkSink<SyntheticRemergeTarget>>())").Length - 1);
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 
         // Only the two unavoidable/non-blocking gaps -- the SqlCommand column-name assumption
@@ -970,8 +970,8 @@ public class PackageGeneratorTests
         // Each branch's own sink is constructed directly -- a Conditional Split branch is always
         // SQL-sunk (no Sink field at all on the branch record), so no AddBulkSink<>()/DI
         // resolution is needed for either one.
-        Assert.Contains("new SqlBulkSink<SyntheticHighValue>(Opt<BulkCopyOptions>(), Log<SqlBulkSink<SyntheticHighValue>>())", classFile.Content);
-        Assert.Contains("new SqlBulkSink<SyntheticLowValue>(Opt<BulkCopyOptions>(), Log<SqlBulkSink<SyntheticLowValue>>())", classFile.Content);
+        Assert.Contains("new SqlBulkSink<SyntheticHighValue>(Destination(\"", classFile.Content);
+        Assert.Contains("new SqlBulkSink<SyntheticLowValue>(Destination(\"", classFile.Content);
         Assert.Contains("new ConditionalSplitRouter()", classFile.Content);
         // No IRowTransform<> DI registration at all any more -- each branch's transform is
         // constructed directly (`new`), since two branches can share EntityName (a Union All
@@ -1029,7 +1029,7 @@ public class PackageGeneratorTests
         // the SQL destination's own sink is likewise constructed directly now, not via
         // AddBulkSink<T>()/DI.
         Assert.DoesNotContain("AddBulkSink", classFile.Content);
-        Assert.Contains("new SqlBulkSink<SyntheticFlatFileDestinationLog>(Opt<BulkCopyOptions>(), Log<SqlBulkSink<SyntheticFlatFileDestinationLog>>())", classFile.Content);
+        Assert.Contains("new SqlBulkSink<SyntheticFlatFileDestinationLog>(Destination(\"OLE DB Destination\"), Log<SqlBulkSink<SyntheticFlatFileDestinationLog>>())", classFile.Content);
         Assert.Contains("internal async Task DFT_ExportDelimited(IUnitOfWork uow, CancellationToken ct)", classFile.Content);
         Assert.Contains("new FlatFileColumnFormat(\"CustomerID\", null, \",\")", classFile.Content);
         Assert.Contains("new FlatFileColumnFormat(\"CleanEmail\", null, \"\\r\\n\")", classFile.Content);
@@ -1236,7 +1236,7 @@ public class PackageGeneratorTests
             "currentFile => new CsvRowSource<SyntheticForEachDataFlowLoopTargetCsvRow>(\"Flat File Source\", new CsvSourceOptions { FilePath = currentFile }, new SyntheticForEachDataFlowLoopTargetCsvRowMap(), Files()),",
             classFile.Content);
         Assert.Contains("new SyntheticForEachDataFlowLoopTargetTransform(),", classFile.Content);
-        Assert.Contains("new SqlBulkSink<SyntheticForEachDataFlowLoopTarget>(Opt<BulkCopyOptions>(), Log<SqlBulkSink<SyntheticForEachDataFlowLoopTarget>>()),", classFile.Content);
+        Assert.Contains("new SqlBulkSink<SyntheticForEachDataFlowLoopTarget>(Destination(\"OLE DB Destination\"), Log<SqlBulkSink<SyntheticForEachDataFlowLoopTarget>>()),", classFile.Content);
         Assert.Contains("Log<DataFlowStep<SyntheticForEachDataFlowLoopTargetCsvRow, SyntheticForEachDataFlowLoopTarget>>(),", classFile.Content);
         Assert.Contains("Files());", classFile.Content);
         Assert.Contains("await FEL_SampleFiles(uow, ct);", classFile.Content); // referenced in RunAsync
@@ -1296,7 +1296,7 @@ public class PackageGeneratorTests
         Assert.Contains("() => new CsvRowSource<SyntheticForLoopTargetCsvRow>(\"Flat File Source\", new CsvSourceOptions { FilePath =", classFile.Content);
         Assert.Contains("packageVariables.GetRequired<int>(\"User::Part\")", classFile.Content);
         Assert.Contains("new SyntheticForLoopTargetTransform(),", classFile.Content);
-        Assert.Contains("new SqlBulkSink<SyntheticForLoopTarget>(Opt<BulkCopyOptions>(), Log<SqlBulkSink<SyntheticForLoopTarget>>()),", classFile.Content);
+        Assert.Contains("new SqlBulkSink<SyntheticForLoopTarget>(Destination(\"OLE DB Destination\"), Log<SqlBulkSink<SyntheticForLoopTarget>>()),", classFile.Content);
         Assert.Contains("Log<DataFlowStep<SyntheticForLoopTargetCsvRow, SyntheticForLoopTarget>>());", classFile.Content);
         Assert.Contains("await ForLoopContainer(uow, ct);", classFile.Content); // referenced in RunAsync
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
@@ -1716,7 +1716,7 @@ public class PackageGeneratorTests
         var classFile = Assert.Single(result.Files, f => f.RelativePath == "SyntheticMulticast.cs");
         Assert.Contains("internal async Task DFT_FixedWidthImport(IUnitOfWork uow, CancellationToken ct)", classFile.Content);
         Assert.Contains("var step = new MulticastStep<DFT_FixedWidthImportSqlRow>(", classFile.Content);
-        Assert.Contains("new SqlBulkSink<SyntheticMulticastTarget>(Opt<BulkCopyOptions>(), Log<SqlBulkSink<SyntheticMulticastTarget>>())", classFile.Content);
+        Assert.Contains("new SqlBulkSink<SyntheticMulticastTarget>(Destination(\"OLE DB Destination\"), Log<SqlBulkSink<SyntheticMulticastTarget>>())", classFile.Content);
         Assert.Contains("new FlatFileBulkSink<DFT_FixedWidthImportFFDST_AuditTrail_APPEND>(", classFile.Content);
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 
@@ -1754,8 +1754,8 @@ public class PackageGeneratorTests
         Assert.Contains("new PCTSAMP_TenPercentSamplingRouter(),", classFile.Content);
         Assert.Contains("new ConditionalSplitBranch<DFT_SampleSqlRow, SyntheticPctSamplingSampled>(", classFile.Content);
         Assert.Contains("new ConditionalSplitBranch<DFT_SampleSqlRow, SyntheticPctSamplingNotSampled>(", classFile.Content);
-        Assert.Contains("new SqlBulkSink<SyntheticPctSamplingSampled>(Opt<BulkCopyOptions>(), Log<SqlBulkSink<SyntheticPctSamplingSampled>>())", classFile.Content);
-        Assert.Contains("new SqlBulkSink<SyntheticPctSamplingNotSampled>(Opt<BulkCopyOptions>(), Log<SqlBulkSink<SyntheticPctSamplingNotSampled>>())", classFile.Content);
+        Assert.Contains("new SqlBulkSink<SyntheticPctSamplingSampled>(Destination(\"", classFile.Content);
+        Assert.Contains("new SqlBulkSink<SyntheticPctSamplingNotSampled>(Destination(\"", classFile.Content);
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 
         var routerFile = Assert.Single(result.Files, f => f.RelativePath == "Mapping/PCTSAMP_TenPercentSamplingRouter.cs");
@@ -2126,5 +2126,27 @@ public class PackageGeneratorTests
         Assert.DoesNotContain(result.Gaps, g => g.Kind == GapKind.TestOracle);
         Assert.DoesNotContain(result.Gaps, g => g.Kind == GapKind.Unclassified && g.IsBlocking);
         Assert.True(result.Gaps.All(g => !g.IsBlocking), $"expected zero blocking gaps, got: {string.Join(", ", result.Gaps.Where(g => g.IsBlocking).Select(g => g.Reason))}");
+    }
+
+    [Fact]
+    public void Generate_EmitsPerDestinationBulkSettings()
+    {
+        // SyntheticOleDbSourceTransform.dtsx's own OLE DB Destination has an empty FastLoadOptions,
+        // so every fast-load flag reads as off. P2.1: the package class must bind that destination's
+        // BulkCopyOptions through Destination("..."), and appsettings.json must carry the section.
+        var package = LoadSyntheticFixture("SyntheticOleDbSourceTransform.dtsx");
+
+        var result = PackageGenerator.Generate(package, namespacePrefix: null);
+
+        var classFile = Assert.Single(result.Files, f => f.RelativePath == "SyntheticOleDbSourceTransform.cs");
+        Assert.Contains("Destination(\"", classFile.Content);
+        Assert.DoesNotContain("(Opt<BulkCopyOptions>(), Log<", classFile.Content);
+        Assert.Contains("internal IOptions<BulkCopyOptions> Destination(string name)", classFile.Content);
+        CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
+
+        var appSettingsFile = Assert.Single(result.Files, f => f.RelativePath == "appsettings.json");
+        Assert.Contains("\"Destinations\": {", appSettingsFile.Content);
+        Assert.Contains("\"UseTableLock\": false", appSettingsFile.Content);
+        Assert.Contains("\"CheckConstraints\": false", appSettingsFile.Content);
     }
 }

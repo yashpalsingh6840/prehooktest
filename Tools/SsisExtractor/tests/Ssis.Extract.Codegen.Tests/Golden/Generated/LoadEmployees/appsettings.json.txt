@@ -11,5 +11,15 @@
     "AuthMode": "SqlServer",
     "UserId": "ssis_loader",
     "ApplicationName": "LoadEmployees"
+  },
+  "Destinations": {
+    "OLEDST_Employee": {
+      "UseTableLock": false,
+      "CheckConstraints": false,
+      "FireTriggers": false,
+      "KeepIdentity": false,
+      "KeepNulls": false,
+      "BatchSize": 0
+    }
   }
 }

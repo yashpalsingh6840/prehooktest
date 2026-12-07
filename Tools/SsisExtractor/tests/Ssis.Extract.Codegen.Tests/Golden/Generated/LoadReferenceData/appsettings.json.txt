@@ -14,5 +14,23 @@
   "TargetDatabase": {
     "AuthMode": "Windows",
     "ApplicationName": "LoadReferenceData"
+  },
+  "Destinations": {
+    "OLEDST_Department": {
+      "UseTableLock": false,
+      "CheckConstraints": false,
+      "FireTriggers": false,
+      "KeepIdentity": false,
+      "KeepNulls": false,
+      "BatchSize": 0
+    },
+    "OLEDST_Designation": {
+      "UseTableLock": false,
+      "CheckConstraints": false,
+      "FireTriggers": false,
+      "KeepIdentity": false,
+      "KeepNulls": false,
+      "BatchSize": 0
+    }
   }
 }

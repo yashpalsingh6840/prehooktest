@@ -30,11 +30,16 @@ public sealed record ProjectRequest(
     DatabaseAuthRequest DatabaseAuth,
     List<string> OnSuccessRecipients,
     List<string> OnFailureRecipients,
-    List<SecondaryConnectionRequest>? SecondaryConnections = null)
+    List<SecondaryConnectionRequest>? SecondaryConnections = null,
+    List<(string Name, BulkCopySettings Bulk)>? Destinations = null)
 {
     /// <summary>Defaults to empty so every pre-existing call site (none of which knows about
     /// secondary connections) keeps compiling unchanged.</summary>
     public List<SecondaryConnectionRequest> SecondaryConnections { get; init; } = SecondaryConnections ?? [];
+
+    /// <summary>P2.1: one entry per OLE DB Destination, written as the "Destinations" section that the
+    /// generated Destination(name) helper binds BulkCopyOptions from. Empty = no section written.</summary>
+    public List<(string Name, BulkCopySettings Bulk)> Destinations { get; init; } = Destinations ?? [];
 
     /// <summary>Mirrors ProgramRequest's own flag of the same name -- when false (the default),
     /// no "Notification" section is written into appsettings.json at all, since nothing in the
@@ -196,6 +201,25 @@ public static class ProjectEmitter
                 secondaryConnections[secondary.ConnectionManagerName] = entry;
             }
             root["SecondaryConnections"] = secondaryConnections;
+        }
+
+        // P2.1: fast-load settings per OLE DB Destination, read from the .dtsx (see BulkCopySettings).
+        if (request.Destinations.Count > 0)
+        {
+            var destinations = new JsonObject();
+            foreach (var (name, bulk) in request.Destinations)
+            {
+                destinations[name] = new JsonObject
+                {
+                    ["UseTableLock"] = bulk.TableLock,
+                    ["CheckConstraints"] = bulk.CheckConstraints,
+                    ["FireTriggers"] = bulk.FireTriggers,
+                    ["KeepIdentity"] = bulk.KeepIdentity,
+                    ["KeepNulls"] = bulk.KeepNulls,
+                    ["BatchSize"] = bulk.BatchSize,
+                };
+            }
+            root["Destinations"] = destinations;
         }
 
         // JsonNode.ToJsonString's line endings/indentation are a serializer implementation

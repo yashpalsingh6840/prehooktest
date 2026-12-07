@@ -313,19 +313,24 @@ public static class PackageClassEmitter
             };
         }
 
+        // P2.1: a destination with a known component name reads its own fast-load settings through
+        // the generated Destination(name) helper; a sink with no name stays on the shared default.
+        string BulkOptionsExpr(string? destinationName) =>
+            destinationName is null ? "Opt<BulkCopyOptions>()" : $"Destination({Str(destinationName)})";
+
         string BuildFlatFileSinkExpr(string entityName, FlatFileFlowSink sink)
         {
             var columns = string.Join(", ", sink.Columns.Select(c =>
                 $"new FlatFileColumnFormat({Str(c.PropertyName)}, {(c.FixedWidth is { } w ? w.ToString() : "null")}, {Str(c.Delimiter)})"));
             var header = sink.HeaderLine is null ? "null" : Str(sink.HeaderLine);
-            return $"new FlatFileBulkSink<{entityName}>(File({Str(sink.FileSourceKey)}), {(sink.Overwrite ? "true" : "false")}, {header}, [{columns}], Log<FlatFileBulkSink<{entityName}>>(), Files())";
+            return $"new FlatFileBulkSink<{entityName}>(File({Str(sink.FileSourceKey)}), {(sink.Overwrite ? "true" : "false")}, {header}, [{columns}], Log<FlatFileBulkSink<{entityName}>>(), Files(), {sink.CodePage}, {(sink.Unicode ? "true" : "false")})";
         }
 
         void EmitSinkConstruction(CodeWriter w, string entityName, FlowSinkSpec sink, string assignPrefix)
         {
             var expr = sink is FlatFileFlowSink ffs
                 ? BuildFlatFileSinkExpr(entityName, ffs)
-                : $"new SqlBulkSink<{entityName}>(Opt<BulkCopyOptions>(), Log<SqlBulkSink<{entityName}>>())";
+                : $"new SqlBulkSink<{entityName}>({BulkOptionsExpr(sink.ComponentName)}, Log<SqlBulkSink<{entityName}>>())";
             w.Line($"{assignPrefix}{expr};");
         }
 
@@ -686,7 +691,7 @@ public static class PackageClassEmitter
 
                 var errorSignature = MethodSignatures.ForSink(errorName, redirect.ErrorEntityName);
                 componentMethods.OpenBlock(errorSignature);
-                componentMethods.Line($"return new SqlBulkSink<{redirect.ErrorEntityName}>(Opt<BulkCopyOptions>(), Log<SqlBulkSink<{redirect.ErrorEntityName}>>());");
+                componentMethods.Line($"return new SqlBulkSink<{redirect.ErrorEntityName}>({BulkOptionsExpr(redirect.ErrorComponentName)}, Log<SqlBulkSink<{redirect.ErrorEntityName}>>());");
                 componentMethods.CloseBlock();
                 componentMethods.Blank();
                 inventory.Add(new ComponentMethodEntry("Sink", redirect.ErrorComponentName, errorName, errorSignature, EntityName: redirect.ErrorEntityName));
@@ -816,7 +821,7 @@ public static class PackageClassEmitter
                     methods.Line($"new {dfStep.TransformClassName}(),");
                     // A ForEach-Data-Flow-Loop is always SQL-sunk -- PlanForEachDataFlowLoop's own
                     // gate requires it, matching the old emitter's usesSql-detection comment.
-                    methods.Line($"new SqlBulkSink<{dfStep.EntityName}>(Opt<BulkCopyOptions>(), Log<SqlBulkSink<{dfStep.EntityName}>>()),");
+                    methods.Line($"new SqlBulkSink<{dfStep.EntityName}>({BulkOptionsExpr(dfStep.DestinationComponentName)}, Log<SqlBulkSink<{dfStep.EntityName}>>()),");
                     methods.Line($"Log<DataFlowStep<{dfStep.RowTypeName}, {dfStep.EntityName}>>(),");
                     methods.Line("Files());");
                     methods.Dedent();
@@ -843,7 +848,7 @@ public static class PackageClassEmitter
                     methods.Line($"new {forStep.TransformClassName}(),");
                     // A For Loop Container's own body is always SQL-sunk -- PlanForLoop's own
                     // gate requires a fast-load-configured, non-Flat-File destination.
-                    methods.Line($"new SqlBulkSink<{forStep.EntityName}>(Opt<BulkCopyOptions>(), Log<SqlBulkSink<{forStep.EntityName}>>()),");
+                    methods.Line($"new SqlBulkSink<{forStep.EntityName}>({BulkOptionsExpr(forStep.DestinationComponentName)}, Log<SqlBulkSink<{forStep.EntityName}>>()),");
                     methods.Line($"Log<DataFlowStep<{forStep.RowTypeName}, {forStep.EntityName}>>());");
                     methods.Dedent();
                     methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
@@ -873,7 +878,7 @@ public static class PackageClassEmitter
                         methods.Indent();
                         methods.Line($"{Str(branch.OutputName)},");
                         methods.Line($"new {branch.TransformClassName}(),");
-                        methods.Line($"new SqlBulkSink<{branch.EntityName}>(Opt<BulkCopyOptions>(), Log<SqlBulkSink<{branch.EntityName}>>())){comma}");
+                        methods.Line($"new SqlBulkSink<{branch.EntityName}>({BulkOptionsExpr(branch.DestinationComponentName)}, Log<SqlBulkSink<{branch.EntityName}>>())){comma}");
                         methods.Dedent();
                     }
                     methods.Dedent();
@@ -899,7 +904,7 @@ public static class PackageClassEmitter
                         var comma = i < multicastStep.Branches.Count - 1 ? "," : "";
                         var sinkExpr = branch.Sink is FlatFileFlowSink ffs
                             ? BuildFlatFileSinkExpr(branch.EntityName, ffs)
-                            : $"new SqlBulkSink<{branch.EntityName}>(Opt<BulkCopyOptions>(), Log<SqlBulkSink<{branch.EntityName}>>())";
+                            : $"new SqlBulkSink<{branch.EntityName}>({BulkOptionsExpr(branch.Sink.ComponentName)}, Log<SqlBulkSink<{branch.EntityName}>>())";
                         methods.Line($"new ConditionalSplitBranch<{multicastStep.RowTypeName}, {branch.EntityName}>(");
                         methods.Indent();
                         methods.Line($"{Str(branch.OutputName)},");
@@ -1367,7 +1372,7 @@ public static class PackageClassEmitter
         if (usesMapping) w2.Line($"using {ns}.Mapping;");
         if (usesScriptTasks) w2.Line($"using {ns}.ScriptTasks;");
         w2.Line($"using {ns}.Model;");
-        if (secondaryConnectionNames.Count > 0) w2.Line("using Microsoft.Extensions.Configuration;");
+        if (secondaryConnectionNames.Count > 0 || usesSqlSink) w2.Line("using Microsoft.Extensions.Configuration;");
         w2.Line("using Microsoft.Extensions.DependencyInjection;");
         w2.Line("using Microsoft.Extensions.Logging;");
         w2.Line("using Microsoft.Extensions.Options;");
@@ -1405,6 +1410,10 @@ public static class PackageClassEmitter
         // its InternalsVisibleTo'd .Tests project) -- no change to the package's own public API.
         w2.Line("internal ILogger<T> Log<T>() => services.GetRequiredService<ILogger<T>>();");
         w2.Line("internal IOptions<T> Opt<T>() where T : class => services.GetRequiredService<IOptions<T>>();");
+        // P2.1: per-destination BulkCopyOptions from appsettings.json "Destinations:<name>", falling
+        // back to the shared default for a destination the .dtsx never configured.
+        if (usesSqlSink)
+            w2.Line("internal IOptions<BulkCopyOptions> Destination(string name) => Options.Create(services.GetService<IConfiguration>()?.GetSection($\"Destinations:{name}\").Get<BulkCopyOptions>() ?? Opt<BulkCopyOptions>().Value);");
         w2.Line("private DatabaseOptions Db() => Opt<DatabaseOptions>().Value;");
         w2.Line("private string File(string key) => Opt<FileSourceOptions>().Value[key].ResolvedPath;");
         // Local filesystem or S3, per how Program.cs registered IFileStore (see --storage).

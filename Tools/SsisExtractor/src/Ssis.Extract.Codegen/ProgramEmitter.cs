@@ -175,8 +175,8 @@ public sealed record FlatFileColumnFormatSpec(string PropertyName, int? FixedWid
 /// component instead of the entity it lands ("{Entity}Destination"), the same traceability every
 /// source method already had.</summary>
 public abstract record FlowSinkSpec(string ComponentName);
-public sealed record SqlFlowSink(string ComponentName) : FlowSinkSpec(ComponentName);
-public sealed record FlatFileFlowSink(string ComponentName, string FileSourceKey, bool Overwrite, string? HeaderLine, IReadOnlyList<FlatFileColumnFormatSpec> Columns) : FlowSinkSpec(ComponentName);
+public sealed record SqlFlowSink(string ComponentName, BulkCopySettings? Bulk = null) : FlowSinkSpec(ComponentName);
+public sealed record FlatFileFlowSink(string ComponentName, string FileSourceKey, bool Overwrite, string? HeaderLine, IReadOnlyList<FlatFileColumnFormatSpec> Columns, int CodePage = 65001, bool Unicode = false) : FlowSinkSpec(ComponentName);
 
 /// <summary>A destination whose own input is configured ErrorRowDisposition=RedirectRow -- a row
 /// that fails to insert is redirected to a second, named destination (ErrorEntityName/table)
@@ -273,7 +273,7 @@ public sealed record LookupPreload(
 /// <summary>One branch of a generated Conditional Split step -- its own (RowType, EntityName)
 /// transform pair, same naming convention EntityEmitter/TransformEmitter use for a
 /// single-destination flow, just once per branch instead of once per flow.</summary>
-public sealed record ProgramConditionalSplitBranch(string OutputName, string EntityName, string TransformClassName);
+public sealed record ProgramConditionalSplitBranch(string OutputName, string EntityName, string TransformClassName, string? DestinationComponentName = null);
 
 /// <summary>One entry in a package's step sequence, in execution order -- a data flow, an
 /// Execute SQL Task or File System Task, or a Conditional Split (one source routed to N branches,
@@ -391,7 +391,7 @@ public sealed record ProgramForEachDataFlowLoopStep(
     string StepName, string Folder, string FileSpec, bool Recurse, string NameMode,
     string CurrentFileParamName, string FilePathExpression,
     string SourceComponentName, string RowTypeName, string EntityName, string TransformClassName,
-    string FileSourceKey) : ProgramStep;
+    string FileSourceKey, string? DestinationComponentName = null) : ProgramStep;
 
 /// <summary>A <c>STOCK:FORLOOP</c> whose body is a Data Flow Task -- Phase 3 of the
 /// unsupported-component-types plan, structurally the counter-driven sibling of
@@ -417,7 +417,7 @@ public sealed record ProgramForLoopStep(
     string StepName, string CounterVariableName, string CounterClrTypeName,
     string? InitCSharpExpression, string EvalCSharpPredicate, string AssignCSharpValueExpression,
     string FilePathExpression,
-    string SourceComponentName, string RowTypeName, string EntityName, string TransformClassName) : ProgramStep;
+    string SourceComponentName, string RowTypeName, string EntityName, string TransformClassName, string? DestinationComponentName = null) : ProgramStep;
 
 public sealed record ProgramConditionalSplitStep(
     string StepName,
