@@ -27,7 +27,8 @@ public sealed record ReadmeRequest(
     IReadOnlyList<GenerationGap> Gaps,
     IReadOnlyList<DestinationRerunSafety>? RerunSafety = null,
     PackageTransactionMode? TransactionMode = null,
-    IReadOnlyList<PerformanceAdvisoryRow>? PerformanceRows = null);
+    IReadOnlyList<PerformanceAdvisoryRow>? PerformanceRows = null,
+    DeploymentFacts? Deployment = null);
 
 /// <summary>
 /// Emits <c>generate/&lt;Package&gt;/README.md</c> -- the primary token-saving artifact for a
@@ -241,6 +242,14 @@ public static class PackageReadmeEmitter
             Line("|---|---|---|");
             foreach (var g in request.Gaps)
                 Line($"| {EscapeCell(g.Location)} | {EscapeCell(g.Reason)} | {(g.IsBlocking ? "yes" : "no")} |");
+            Line();
+        }
+
+        // X7: the OCP4/Linux section, present only when a deployment was generated for this package.
+        if (request.Deployment is { } deployment)
+        {
+            foreach (var deploymentLine in DeploymentEmitter.RenderReadmeSection(deployment))
+                Line(deploymentLine);
             Line();
         }
 

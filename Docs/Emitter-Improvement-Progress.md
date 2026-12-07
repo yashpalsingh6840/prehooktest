@@ -82,3 +82,6 @@ Tests: Expr 181, Extract 181, Svk 14, Cli 57, Codegen 649, Etl.Core 263 (sibling
 PASS. Expr 181, Extract 181, Svk 14, Cli 74, Codegen 650; Etl.Core 263 isolated (Run-Tests shows 2 known flaky 'Globalization Invariant Mode' failures), LoadEmployees 11, LoadReferenceData 7. RBC 48 gaps, build 0 err; Package 19, Advanced 21, Exports 17, Legacy 12, Transforms 54 green. Own-code: 89.9/82.1/85.3/97.2/85.4. Mutation 14/18 (same 4 survivors). Determinism DETERMINISTIC (357 files).
 Open: apply-tests --strict 4 legacy Targets findings (human); P4.2/P4.3 skipped as optional.
 
+
+## Wave X
+| X7 | DONE | waveX | DeploymentEmitterTests 7/7, Codegen 657, Run-Tests exit 0, goldens: 2 README +new Dockerfile/cronjob pairs | Orchestrator (autopilot): allowed small PackageGenerator.cs edit (Generate gets framework param, emits deployment files, feeds README) since goldens only see Generate. Names lowercased with non-[a-z0-9] -> '-'. No appsettings.json => no Dockerfile/cronjob. X8 needs push (human), X9 needs Docker (human) |

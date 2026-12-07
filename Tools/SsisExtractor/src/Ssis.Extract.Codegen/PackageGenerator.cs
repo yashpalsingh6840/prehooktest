@@ -151,7 +151,7 @@ public static partial class PackageGenerator
     /// package never had any equivalent of, on the strength of nothing but "maybe someone
     /// configures it later." Opt in via `ssisx generate --notifications` once real recipients/SMTP
     /// settings actually exist.</param>
-    public static PackageGenerateResult Generate(PackageSpec package, string? namespacePrefix, GapDecisions? decisions = null, bool emitSeams = false, bool skipTests = false, bool includeNotifications = false, StorageMode storage = StorageMode.Local, NamingService? naming = null)
+    public static PackageGenerateResult Generate(PackageSpec package, string? namespacePrefix, GapDecisions? decisions = null, bool emitSeams = false, bool skipTests = false, bool includeNotifications = false, StorageMode storage = StorageMode.Local, NamingService? naming = null, string framework = "net10.0")
     {
         decisions ??= GapDecisions.None;
         var ns = namespacePrefix is null ? package.ObjectName : $"{namespacePrefix}.{package.ObjectName}";
@@ -1267,6 +1267,15 @@ public static partial class PackageGenerator
         // "nothing wired" package's own standalone SQL statements deserve a README describing
         // them, the same as any other package's.
         IReadOnlyList<ComponentMapRow>? componentMapRows = null;
+        // X7: Dockerfile + deploy/cronjob.yaml, built from the appsettings.json this package just
+        // emitted (so they cannot disagree with it). Only when the project itself exists.
+        DeploymentFacts? deployment = null;
+        var generatedAppSettings = files.FirstOrDefault(f => f.RelativePath == "appsettings.json");
+        if (generatedAppSettings is not null)
+        {
+            deployment = DeploymentFacts.FromAppSettings(package.ObjectName, framework, generatedAppSettings.Content);
+            files.AddRange(DeploymentEmitter.Emit(deployment));
+        }
         var readmeInventory = methodInventory.Concat(ctx.ComponentHolders.Units.Select(unit => new ComponentMethodEntry("Holder", unit.SsisName, unit.Unit, string.Empty))).ToList();
         var readmeRequest = new ReadmeRequest(
             PackageName: package.ObjectName,
@@ -1278,7 +1287,8 @@ public static partial class PackageGenerator
             Gaps: gaps,
             RerunSafety: plan.RerunSafety,
             TransactionMode: plan.TransactionMode,
-            PerformanceRows: performanceAdvisories.Select(a => a.Row).ToList());
+            PerformanceRows: performanceAdvisories.Select(a => a.Row).ToList(),
+            Deployment: deployment);
         files.Add(PackageReadmeEmitter.Emit(readmeRequest));
 
         // U8 (Docs/Emitter-Improvement-Plan.md): component-map.md -- one row per SSIS component with

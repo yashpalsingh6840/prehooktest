@@ -98,3 +98,21 @@ Transaction mode: PerTask -- every destination is rerun-safe, so each task commi
 | Employee | 'Employee' has no real data yet -- its own Integration-tagged read test needs a REALISTIC file matching this connection manager's own declared schema at `TestData/Employees.csv` (see the LOCAL-DATA work packet; a schema-correct but synthetic reference was written to `SampleData/Employee.csv` as a starting point, not a substitute). | no |
 | LoadEmployees.Notification | no notification wiring was generated (IPackageResultNotifier/AddEmailNotifications) -- a .dtsx carries no notification-recipient information at all, so this is opt-in; re-run with --notifications once real recipients/SMTP settings exist | no |
 
+## Running on OCP4/Linux
+
+Build the image from the `generate/` folder (the build context must contain `Etl.Core` and `Shared`):
+
+```
+docker build -f LoadEmployees/Dockerfile -t loademployees .
+```
+
+Override these appsettings keys for Linux (the values shown are the Windows defaults generated here):
+
+- `FileSource:Files:Employee:SourceFolder` -> mount a volume and point it at `/data/Employee`.
+
+SIGTERM: the running step is cancelled and the whole-package transaction rolls back; the pod has a 300 s grace period (`terminationGracePeriodSeconds` in `deploy/cronjob.yaml`) to do so.
+
+Memory sizing: see the Performance advisories table above, if this package has one; `deploy/cronjob.yaml` starts at 1Gi request / 4Gi limit.
+
+Do not use Alpine images: the .NET runtime and SQL client need glibc (the image here is Debian-based).
+

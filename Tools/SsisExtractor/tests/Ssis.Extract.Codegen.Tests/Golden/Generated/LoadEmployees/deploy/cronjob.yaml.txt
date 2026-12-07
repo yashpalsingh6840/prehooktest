@@ -1,0 +1,25 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: loademployees }
+spec:
+  schedule: "0 2 * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          terminationGracePeriodSeconds: 300
+          containers:
+            - name: loademployees
+              image: <registry>/loademployees:latest
+              resources: { requests: { memory: "1Gi", cpu: "500m" }, limits: { memory: "4Gi" } }
+              env:
+                - { name: DOTNET_ENVIRONMENT, value: Production }
+                - { name: Package__TimeZoneId, value: "America/Toronto" }
+                - name: TargetDatabase__Password
+                  valueFrom: { secretKeyRef: { name: loademployees-db, key: password } }
+                # set FileSource__Files__Employee__SourceFolder=/data/Employee
+              volumeMounts: [ { name: data, mountPath: /data } ]
+          volumes: [ { name: data, persistentVolumeClaim: { claimName: loademployees-data } } ]

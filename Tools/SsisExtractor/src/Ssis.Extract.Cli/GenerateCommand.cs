@@ -246,7 +246,7 @@ internal static class GenerateCommand
                 var naming = namingMode == "domain"
                     ? Ssis.Extract.Codegen.NamingComponentBuilder.Build(package, nameOverrides!.Applied)
                     : null;
-                result = PackageGenerator.Generate(package, namespacePrefix, decisions, seams, skipTests, includeNotifications, storage, naming);
+                result = PackageGenerator.Generate(package, namespacePrefix, decisions, seams, skipTests, includeNotifications, storage, naming, framework);
                 if (naming is not null)
                 {
                     // P3.7: the packet a reviewer (or the ssisx-naming prompt) answers from. Read-only output.

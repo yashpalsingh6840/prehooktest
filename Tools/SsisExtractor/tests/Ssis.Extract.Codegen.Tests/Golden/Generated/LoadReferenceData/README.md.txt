@@ -116,3 +116,23 @@ Transaction mode: PerTask -- every destination is rerun-safe, so each task commi
 | Designation | 'Designation' has no real data yet -- its own Integration-tagged read test needs a REALISTIC file matching this connection manager's own declared schema at `TestData/Designations.csv` (see the LOCAL-DATA work packet; a schema-correct but synthetic reference was written to `SampleData/Designation.csv` as a starting point, not a substitute). | no |
 | LoadReferenceData.Notification | no notification wiring was generated (IPackageResultNotifier/AddEmailNotifications) -- a .dtsx carries no notification-recipient information at all, so this is opt-in; re-run with --notifications once real recipients/SMTP settings exist | no |
 
+## Running on OCP4/Linux
+
+Build the image from the `generate/` folder (the build context must contain `Etl.Core` and `Shared`):
+
+```
+docker build -f LoadReferenceData/Dockerfile -t loadreferencedata .
+```
+
+Override these appsettings keys for Linux (the values shown are the Windows defaults generated here):
+
+- `FileSource:Files:Department:SourceFolder` -> mount a volume and point it at `/data/Department`.
+- `FileSource:Files:Designation:SourceFolder` -> mount a volume and point it at `/data/Designation`.
+- `TargetDatabase:AuthMode` is `Windows`; Windows authentication does not work in a Linux container, so switch to `SqlServer` and supply the password via `TargetDatabase__Password`.
+
+SIGTERM: the running step is cancelled and the whole-package transaction rolls back; the pod has a 300 s grace period (`terminationGracePeriodSeconds` in `deploy/cronjob.yaml`) to do so.
+
+Memory sizing: see the Performance advisories table above, if this package has one; `deploy/cronjob.yaml` starts at 1Gi request / 4Gi limit.
+
+Do not use Alpine images: the .NET runtime and SQL client need glibc (the image here is Debian-based).
+
