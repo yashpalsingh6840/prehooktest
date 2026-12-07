@@ -1047,7 +1047,7 @@ public static class PackageClassEmitter
                     methods.CallWithArgs($"var step = new ConditionalSplitStep<{splitStep.RowTypeName}>",
                         [Str(splitStep.StepName), "source", $"new {splitStep.RouterClassName}()", string.Join("\n", splitBranches.Lines),
                          $"Log<ConditionalSplitStep<{splitStep.RowTypeName}>>()", "flushThreshold: Pipeline().BranchFlushRows", "failOnEmptySource: Pipeline().FailOnEmptySource"], ";");
-                    methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");                    methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
+                    methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
                     break;
                 }
                 case ProgramMulticastStep multicastStep:
@@ -1076,7 +1076,7 @@ public static class PackageClassEmitter
                     methods.CallWithArgs($"var step = new MulticastStep<{multicastStep.RowTypeName}>",
                         [Str(multicastStep.StepName), "source", string.Join("\n", multicastBranches.Lines),
                          $"Log<MulticastStep<{multicastStep.RowTypeName}>>()", "flushThreshold: Pipeline().BranchFlushRows", "failOnEmptySource: Pipeline().FailOnEmptySource"], ";");
-                    methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");                    methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
+                    methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
                     break;
                 }
                 case ProgramScdStep scdStep:
@@ -1157,7 +1157,7 @@ public static class PackageClassEmitter
                          string.Join("\n", scdClassifier.Lines),
                          string.Join("\n", scdBranches.Lines),
                          $"Log<{scdStepType}>()", "flushThreshold: Pipeline().BranchFlushRows", "failOnEmptySource: Pipeline().FailOnEmptySource"], ";");
-                    methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");                    methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
+                    methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
                     break;
                 }
                 case ProgramOleDbCommandStep cmdStep:

@@ -2190,4 +2190,18 @@ public class PackageGeneratorTests
         Assert.Contains("if (Db().AuthMode == SqlAuthMode.Windows && !OperatingSystem.IsWindows())", classFile.Content);
         WrappedText.Contains("logger.LogWarning(\"Integrated security on Linux needs a Kerberos ticket (kinit/keytab); prefer AuthMode=SqlServer with the password from an OCP Secret.\");", classFile.Content);
     }
+    [Fact]
+    public void Generate_EmitsExactlyOneRunAsyncCall_PerScdStep()
+    {
+        // P4.4b: PackageClassEmitter used to emit `_results.Add(await step.RunAsync(uow, _load, ct));`
+        // twice for an SCD step (two methods.Line calls on one source line), so the whole SCD ran a
+        // second time per package run. One step must produce exactly one RunAsync call.
+        var package = LoadSyntheticFixture("SyntheticScd.dtsx");
+
+        var result = PackageGenerator.Generate(package, namespacePrefix: null);
+
+        var classFile = Assert.Single(result.Files, f => f.RelativePath == "SyntheticScd.cs");
+        const string call = "_results.Add(await step.RunAsync(uow, _load, ct));";
+        Assert.Equal(1, classFile.Content.Split(call).Length - 1);
+    }
 }

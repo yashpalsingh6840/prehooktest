@@ -62,4 +62,21 @@ public class RunAsyncTests
             Assert.False(uow.RollbackCalled);
         });
     }
+
+    [Fact]
+    public void TestSeams_StoreTheLoadContextAndTransactionMode()
+    {
+        using var harness = new PackageHarness();
+        var package = harness.Package();
+        var load = new Etl.Core.Abstractions.LoadContext(Guid.NewGuid(), DateTime.UtcNow, "SeamTest");
+        package.SetLoadContextForTests(load);
+        Assert.Same(load, SeamField<Etl.Core.Abstractions.LoadContext>(package, "_load"));
+        package.SetTransactionModeForTests(false);
+        Assert.False(SeamField<bool>(package, "_wholePackage"));
+        package.SetTransactionModeForTests(true);
+        Assert.True(SeamField<bool>(package, "_wholePackage"));
+    }
+
+    private static T SeamField<T>(object target, string name) =>
+        (T)target.GetType().GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(target)!;
 }

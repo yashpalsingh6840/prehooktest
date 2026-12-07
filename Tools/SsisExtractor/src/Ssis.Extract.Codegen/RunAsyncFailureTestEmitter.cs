@@ -334,6 +334,26 @@ public static class RunAsyncFailureTestEmitter
             lines.Add("    }");
         }
 
+        // P4.4b: the two test-only seams every package class carries (PackageClassEmitter). RunAsync
+        // overwrites both fields on every run, so the effect a test can observe is the stored field
+        // itself, read back by reflection -- there is no production surface for it.
+        lines.Add("");
+        lines.Add("    [Fact]");
+        lines.Add("    public void TestSeams_StoreTheLoadContextAndTransactionMode()");
+        lines.Add("    {");
+        lines.Add("        using var harness = new PackageHarness();");
+        lines.Add("        var package = harness.Package();");
+        lines.Add("        var load = new Etl.Core.Abstractions.LoadContext(Guid.NewGuid(), DateTime.UtcNow, \"SeamTest\");");
+        lines.Add("        package.SetLoadContextForTests(load);");
+        lines.Add("        Assert.Same(load, SeamField<Etl.Core.Abstractions.LoadContext>(package, \"_load\"));");
+        lines.Add("        package.SetTransactionModeForTests(false);");
+        lines.Add("        Assert.False(SeamField<bool>(package, \"_wholePackage\"));");
+        lines.Add("        package.SetTransactionModeForTests(true);");
+        lines.Add("        Assert.True(SeamField<bool>(package, \"_wholePackage\"));");
+        lines.Add("    }");
+        lines.Add("");
+        lines.Add("    private static T SeamField<T>(object target, string name) =>");
+        lines.Add("        (T)target.GetType().GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(target)!;");
         lines.Add("}");
 
         return new GeneratedFile("RunAsyncTests.cs", Rendering.JoinLines(lines));
