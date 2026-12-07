@@ -89,6 +89,7 @@ internal sealed class PackageHarness : IDisposable
         var configValues = new Dictionary<string, string?>
         {
             ["Package:TransactionMode"] = transactionMode,
+            ["Package:TimeZoneId"] = "UTC",
         };
         services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(configValues).Build());
         Files = LocalFileStore.Instance;

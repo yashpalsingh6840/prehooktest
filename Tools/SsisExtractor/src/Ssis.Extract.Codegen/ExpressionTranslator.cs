@@ -53,8 +53,10 @@ public static class ExpressionTranslator
         string columnName,
         IReadOnlyDictionary<string, ColumnReference> references)
     {
-        if (root is FunctionCall { Name: "GETUTCDATE" or "GETDATE", Args.Count: 0 })
+        if (root is FunctionCall { Name: "GETUTCDATE", Args.Count: 0 })
             return new TranslatedOk("ctx.LoadedAtUtc");
+        if (root is FunctionCall { Name: "GETDATE", Args.Count: 0 })
+            return new TranslatedOk("ctx.LoadedAtLocal");
 
         if (root is Cast { Type: SsisType.WStr or SsisType.Str, Arg1: int width } topCast)
         {
@@ -181,7 +183,8 @@ public static class ExpressionTranslator
         // ever fires when the call IS the whole column expression; this covers the same call
         // NESTED inside another expression, e.g. DATEDIFF("dd",SignupDate_dt,GETDATE())'s own
         // end-date argument (RBC_Demo_ETL's Package_Transforms, DER_Enrich.TenureDays).
-        FunctionCall { Name: "GETUTCDATE" or "GETDATE", Args.Count: 0 } => new TranslatedOk("ctx.LoadedAtUtc"),
+        FunctionCall { Name: "GETUTCDATE", Args.Count: 0 } => new TranslatedOk("ctx.LoadedAtUtc"),
+        FunctionCall { Name: "GETDATE", Args.Count: 0 } => new TranslatedOk("ctx.LoadedAtLocal"),
 
         FunctionCall { Name: "UPPER", Args.Count: 1 } upper => WrapOneArgFunction("SsisFn.Upper", upper.Args[0], references),
 

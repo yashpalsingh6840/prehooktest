@@ -35,7 +35,7 @@ public sealed class ConditionalSplitStep<TRow>(
 
         await foreach (var row in source.ReadAsync(ct))
         {
-            var rowCtx = new RowContext(++read, load.StartedAtUtc, source.Name);
+            var rowCtx = new RowContext(++read, load.StartedAtUtc, source.Name, load.StartedAtLocal);
             var branch = branches[router.SelectBranch(row, in rowCtx)];
             branch.Add(row, in rowCtx);
             if (branch.BufferedCount >= flushThreshold)

@@ -74,13 +74,13 @@ public class ExpressionTaskEmitterTests
     }
 
     [Fact]
-    public void TranslateAssignment_TranslatesGetDate_AsDateTimeNow_NotUtcNow()
+    public void TranslateAssignment_TranslatesGetDate_ToTheLocalLoadStamp_NotUtcNow()
     {
         var result = ExpressionTaskEmitter.TranslateAssignment(
             "@[User::LocalStamp] = GETDATE()", Vars(), out _);
 
         var ok = Assert.IsType<TranslatedOk>(result);
-        Assert.Equal("DateTime.Now", ok.CSharpExpression);
+        Assert.Equal("_load.StartedAtLocal", ok.CSharpExpression);
     }
 
     [Fact]

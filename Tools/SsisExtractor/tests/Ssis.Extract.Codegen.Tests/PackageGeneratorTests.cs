@@ -685,7 +685,7 @@ public class PackageGeneratorTests
         // unit tests alone.
         Assert.Contains("TenureDays = DER_InvalidTenure.TenureDays(row, ctx),", validTransformFile.Content);
         var tenureHolder = Assert.Single(result.Files, f => f.RelativePath == "Mapping/DER_InvalidTenure.cs");
-        Assert.Contains("public static int TenureDays(DFT_DataConversionSplitDemoSqlRow row, in RowContext ctx) => ((SsisFn.ToNullableDate(row.SignupDateText) is null) ? -(1) : SsisFn.DateDiffDays(SsisFn.ToNullableDate(row.SignupDateText)!.Value, ctx.LoadedAtUtc));", tenureHolder.Content);
+        Assert.Contains("public static int TenureDays(DFT_DataConversionSplitDemoSqlRow row, in RowContext ctx) => ((SsisFn.ToNullableDate(row.SignupDateText) is null) ? -(1) : SsisFn.DateDiffDays(SsisFn.ToNullableDate(row.SignupDateText)!.Value, ctx.LoadedAtLocal));", tenureHolder.Content);
         CodeAssertions.AssertNoSyntaxErrors(tenureHolder.Content);
 
         var invalidTransformFile = Assert.Single(result.Files, f => f.RelativePath == "Mapping/CSPLIT_Validity_Invalid.cs");
@@ -724,7 +724,9 @@ public class PackageGeneratorTests
         // gaps for TenureDays, one per branch (Valid/Invalid), both hitting the identical
         // "not attempted" pilot-scope limit the single-destination case already states, since
         // BOTH branches independently reference the same Data-Conversion-produced SignupDate_dt.
-        Assert.Equal(6, result.Gaps.Count);
+        // X4 (D9): TenureDays uses GETDATE(), so the non-blocking local-time advisory is a seventh gap.
+        Assert.Equal(7, result.Gaps.Count);
+        Assert.Contains(result.Gaps, g => g.Location == "SyntheticDataConversionSplit.GetDate" && !g.IsBlocking);
         Assert.Contains(result.Gaps, g => g.Reason.Contains("assumes each result-set column is named/aliased"));
         Assert.Contains(result.Gaps, g => g.Location == "SyntheticDataConversionSplit.Notification");
         Assert.Contains(result.Gaps, g => g.Location == "CSPLIT_ValidityRouter" && g.Reason.Contains("unresolved reference"));

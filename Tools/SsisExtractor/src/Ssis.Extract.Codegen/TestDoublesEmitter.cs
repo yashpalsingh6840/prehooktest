@@ -523,6 +523,7 @@ public static class TestDoublesEmitter
         lines.Add("        var configValues = new Dictionary<string, string?>");
         lines.Add("        {");
         lines.Add("            [\"Package:TransactionMode\"] = transactionMode,");
+        lines.Add("            [\"Package:TimeZoneId\"] = \"UTC\",");
         foreach (var cmName in secondaryConnectionManagerNames)
         {
             lines.Add($"            [\"SecondaryConnections:{cmName}:Server\"] = {ProgramEmitter.CSharpStringLiteral(unreachableSecondaryServer)},");

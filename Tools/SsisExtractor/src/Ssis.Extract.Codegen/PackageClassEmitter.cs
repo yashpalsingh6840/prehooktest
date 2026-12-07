@@ -759,7 +759,7 @@ public static class PackageClassEmitter
                         methods.Line("var errorRowNumber = 0L;");
                         methods.OpenBlock("foreach (var raw in csvSource.ErrorRows)");
                         methods.Line($"var errorRow = new {errorRoute.ErrorRowTypeName}(raw.RawRow, raw.ErrorCode, raw.ErrorColumn);");
-                        methods.Line("var errorCtx = new RowContext(++errorRowNumber, _load.StartedAtUtc, csvSource.Name);");
+                        methods.Line("var errorCtx = new RowContext(++errorRowNumber, _load.StartedAtUtc, csvSource.Name, _load.StartedAtLocal);");
                         methods.Line("errorBranch.Add(errorRow, in errorCtx);");
                         methods.CloseBlock();
                         methods.Line("var errorWritten = await errorBranch.FlushAsync(uow, ct);");
@@ -1148,7 +1148,10 @@ public static class PackageClassEmitter
 
         run.Line("var startedAtUtc = sp.GetRequiredService<TimeProvider>().GetUtcNow().UtcDateTime;");
         run.Line("startedAtUtc = new DateTime(startedAtUtc.Ticks - (startedAtUtc.Ticks % TimeSpan.TicksPerMillisecond), DateTimeKind.Utc);");
-        run.Line("_load = new LoadContext(Guid.NewGuid(), startedAtUtc, PackageName);");
+        run.Line("var tzId = Config()[\"Package:TimeZoneId\"];");
+        run.Line("var tz = string.IsNullOrWhiteSpace(tzId) ? TimeZoneInfo.Local : TimeZoneInfo.FindSystemTimeZoneById(tzId);");
+        run.Line("var startedAtLocal = TimeZoneInfo.ConvertTimeFromUtc(startedAtUtc, tz);");
+        run.Line("_load = new LoadContext(Guid.NewGuid(), startedAtUtc, PackageName, startedAtLocal);");
         run.Line("var stopwatch = Stopwatch.StartNew();");
         run.Blank();
 

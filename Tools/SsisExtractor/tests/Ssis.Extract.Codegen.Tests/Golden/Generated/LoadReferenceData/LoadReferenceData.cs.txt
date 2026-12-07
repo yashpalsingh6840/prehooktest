@@ -46,7 +46,10 @@ internal sealed partial class LoadReferenceDataPackage(IServiceProvider services
 
         var startedAtUtc = sp.GetRequiredService<TimeProvider>().GetUtcNow().UtcDateTime;
         startedAtUtc = new DateTime(startedAtUtc.Ticks - (startedAtUtc.Ticks % TimeSpan.TicksPerMillisecond), DateTimeKind.Utc);
-        _load = new LoadContext(Guid.NewGuid(), startedAtUtc, PackageName);
+        var tzId = Config()["Package:TimeZoneId"];
+        var tz = string.IsNullOrWhiteSpace(tzId) ? TimeZoneInfo.Local : TimeZoneInfo.FindSystemTimeZoneById(tzId);
+        var startedAtLocal = TimeZoneInfo.ConvertTimeFromUtc(startedAtUtc, tz);
+        _load = new LoadContext(Guid.NewGuid(), startedAtUtc, PackageName, startedAtLocal);
         var stopwatch = Stopwatch.StartNew();
 
         logger.LogInformation("Starting {Package}...", PackageName);

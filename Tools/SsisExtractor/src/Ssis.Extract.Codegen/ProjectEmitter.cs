@@ -58,6 +58,10 @@ public sealed record ProjectRequest(
     /// <summary>P2.2 (D2): "WholePackage" or "PerTask", written as appsettings.json's
     /// Package:TransactionMode, read at runtime by the generated RunAsync.</summary>
     public string TransactionMode { get; init; } = "PerTask";
+
+    /// <summary>X4 (D9): true when the generated production code reads ctx.LoadedAtLocal or
+    /// _load.StartedAtLocal (GETDATE()). Writes an empty Package:TimeZoneId so the operator sets the zone.</summary>
+    public bool UsesGetDate { get; init; }
 }
 
 /// <summary>
@@ -172,7 +176,9 @@ public static class ProjectEmitter
         };
 
         // P2.2 (D2): see ProjectRequest.TransactionMode.
-        root["Package"] = new JsonObject { ["TransactionMode"] = request.TransactionMode };
+        var packageSection = new JsonObject { ["TransactionMode"] = request.TransactionMode };
+        if (request.UsesGetDate) packageSection["TimeZoneId"] = "";
+        root["Package"] = packageSection;
 
         // P2.4: pipeline behaviour, bound by the generated Opt<PipelineOptions>() (Etl.Core.Pipeline.PipelineOptions).
         root["Pipeline"] = new JsonObject { ["BranchFlushRows"] = 100000, ["FailOnEmptySource"] = false };

@@ -33,7 +33,7 @@ public sealed class MulticastStep<TRow>(
 
         await foreach (var row in source.ReadAsync(ct))
         {
-            var rowCtx = new RowContext(++read, load.StartedAtUtc, source.Name);
+            var rowCtx = new RowContext(++read, load.StartedAtUtc, source.Name, load.StartedAtLocal);
             foreach (var branch in branches)
                 branch.Add(row, in rowCtx);
             foreach (var branch in branches)

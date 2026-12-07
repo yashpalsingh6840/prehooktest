@@ -161,7 +161,7 @@ public static class ExpressionTaskEmitter
         Reference r => new NotTranslatable($"references '@[{r.Name}]', which has no resolvable declared type"),
 
         FunctionCall { Name: "GETUTCDATE", Args.Count: 0 } => new TranslatedOk("DateTime.UtcNow"),
-        FunctionCall { Name: "GETDATE", Args.Count: 0 } => new TranslatedOk("DateTime.Now"),
+        FunctionCall { Name: "GETDATE", Args.Count: 0 } => new TranslatedOk("_load.StartedAtLocal"),
 
         FunctionCall { Name: "DATEADD", Args.Count: 3 } dateadd => TranslateDateAdd(dateadd, variables),
 

@@ -9,7 +9,12 @@ public interface ILoadTask
 }
 
 /// <summary>Run identity shared by every step in one package execution.</summary>
-public sealed record LoadContext(Guid RunId, DateTime StartedAtUtc, string PackageName);
+public sealed record LoadContext(Guid RunId, DateTime StartedAtUtc, string PackageName, DateTime StartedAtLocal)
+{
+    /// <summary>X4 (D9): three-argument form for construction sites that predate the local stamp;
+    /// <see cref="StartedAtLocal"/> equals <see cref="StartedAtUtc"/> there.</summary>
+    public LoadContext(Guid RunId, DateTime StartedAtUtc, string PackageName) : this(RunId, StartedAtUtc, PackageName, StartedAtUtc) { }
+}
 
 /// <summary>Row counts + timing for one data flow.</summary>
 public sealed record StepResult(string Name, long RowsRead, long RowsWritten, TimeSpan Elapsed)

@@ -247,14 +247,14 @@ public class ExpressionTranslatorTests
         // RBC_Demo_ETL's own Package_Transforms.dtsx, DER_Enrich.TenureDays, verbatim -- was the
         // deliberately-unsupported example in this test before DATEDIFF was added (2026-08-27);
         // also proves GETDATE() nested inside another call's argument resolves to
-        // ctx.LoadedAtUtc, not just at a column's own root (TranslateColumn's separate check).
+        // ctx.LoadedAtLocal, not just at a column's own root (TranslateColumn's separate check).
         var ast = SsisExpression.Parse("ISNULL(SignupDate) ? -1 : DATEDIFF(\"dd\",SignupDate,GETDATE())");
         var refs = Refs(("SignupDate", "row.SignupDate", SsisType.DbDate));
 
         var result = ExpressionTranslator.TranslateColumn(ast, "Order", "TenureDays", refs);
 
         var ok = Assert.IsType<TranslatedOk>(result);
-        Assert.Equal("((row.SignupDate is null) ? -(1) : SsisFn.DateDiffDays(row.SignupDate, ctx.LoadedAtUtc))", ok.CSharpExpression);
+        Assert.Equal("((row.SignupDate is null) ? -(1) : SsisFn.DateDiffDays(row.SignupDate, ctx.LoadedAtLocal))", ok.CSharpExpression);
     }
 
     [Fact]
@@ -356,7 +356,7 @@ public class ExpressionTranslatorTests
 
         var ok = Assert.IsType<TranslatedOk>(result);
         Assert.Equal(
-            "((row.SignupDate is null) ? -(1) : SsisFn.DateDiffDays(row.SignupDate.Value, ctx.LoadedAtUtc))",
+            "((row.SignupDate is null) ? -(1) : SsisFn.DateDiffDays(row.SignupDate.Value, ctx.LoadedAtLocal))",
             ok.CSharpExpression);
     }
 
@@ -378,7 +378,7 @@ public class ExpressionTranslatorTests
 
         var ok = Assert.IsType<TranslatedOk>(result);
         Assert.Equal(
-            "((SsisFn.ToNullableDate(row.SignupDateText) is null) ? -(1) : SsisFn.DateDiffDays(SsisFn.ToNullableDate(row.SignupDateText)!.Value, ctx.LoadedAtUtc))",
+            "((SsisFn.ToNullableDate(row.SignupDateText) is null) ? -(1) : SsisFn.DateDiffDays(SsisFn.ToNullableDate(row.SignupDateText)!.Value, ctx.LoadedAtLocal))",
             ok.CSharpExpression);
     }
 

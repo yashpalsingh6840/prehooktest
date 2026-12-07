@@ -1107,6 +1107,13 @@ public static partial class PackageGenerator
                         "(drive/share removed, '/' separators) -- review each one, and set Storage:Bucket (and Storage:Region). Credentials come from the default AWS chain.", IsBlocking: false));
             }
 
+            // X4 (D9): GETDATE() is server-local time in SSIS. Detected from the production files already
+            // generated (the translators emit ctx.LoadedAtLocal / _load.StartedAtLocal), not threaded.
+            var usesGetDate = files.Any(f => f.Content.Contains("ctx.LoadedAtLocal", StringComparison.Ordinal)
+                || f.Content.Contains("_load.StartedAtLocal", StringComparison.Ordinal));
+            if (usesGetDate)
+                gaps.Add(new GenerationGap($"{package.ObjectName}.GetDate",
+                    "GETDATE() is server-local time in SSIS; set Package:TimeZoneId (e.g. America/Toronto) or the container's TZ, or results shift by the UTC offset.", IsBlocking: false));
             Merge(files, gaps, ProjectEmitter.Emit(new ProjectRequest(
                 PackageName: package.ObjectName,
                 FileSourceEntries: fileSourceEntries,
@@ -1121,6 +1128,7 @@ public static partial class PackageGenerator
                 IncludeNotifications = includeNotifications,
                 UseS3Storage = storage == StorageMode.S3,
                 TransactionMode = plan.TransactionMode.ToString(),
+                UsesGetDate = usesGetDate,
             }));
 
             // Reported either way, wording tied to what was actually generated -- with

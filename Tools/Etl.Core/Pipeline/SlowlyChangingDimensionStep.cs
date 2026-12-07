@@ -86,7 +86,7 @@ public sealed class SlowlyChangingDimensionStep<TRow, TKey>(
 
         await foreach (var row in source.ReadAsync(ct))
         {
-            var rowCtx = new RowContext(++read, load.StartedAtUtc, source.Name);
+            var rowCtx = new RowContext(++read, load.StartedAtUtc, source.Name, load.StartedAtLocal);
             var key = keySelector(row);
             var incoming = attributeValues(row);
             var match = reference.TryGetValue(key, out var referenceValues) ? referenceValues : null;
