@@ -216,6 +216,8 @@ internal static class GenerateCommand
 
         var crashCount = 0;
         var crashedPackages = new List<(string Package, string DiagnosticPath)>();
+        // P3.7: every naming.json entry's outcome, per package, for generate-report.md (domain mode only).
+        var namingResults = new List<(string Package, Ssis.Extract.Codegen.NamingOverrides.NamingOverrideResult Result)>();
         var packageOrdinal = 0;
         foreach (var package in loaded.Packages)
         {
@@ -230,8 +232,29 @@ internal static class GenerateCommand
             {
                 // P3.2: --naming domain builds the batch naming service per package; ssis (default)
                 // passes null, so every migrated site keeps its existing name and output is unchanged.
-                var naming = namingMode == "domain" ? Ssis.Extract.Codegen.NamingComponentBuilder.Build(package) : null;
+                // P3.7: under --naming domain, <fills>/<Package>.naming.json names components; ssis mode
+                // never reads it, so its output stays byte-identical.
+                Ssis.Extract.Codegen.NamingOverrides.NamingOverrideSet? nameOverrides = null;
+                if (namingMode == "domain")
+                {
+                    var nameFileErrors = new List<Ssis.Extract.Codegen.NamingOverrides.NamingOverrideResult>();
+                    var nameEntries = Ssis.Extract.Codegen.NamingOverrides.ReadEntries(
+                        Path.Combine(fillsDir, $"{package.ObjectName}.naming.json"), nameFileErrors);
+                    nameOverrides = Ssis.Extract.Codegen.NamingOverrides.Evaluate(package, nameEntries, nameFileErrors);
+                    foreach (var r in nameOverrides.Results) namingResults.Add((package.ObjectName, r));
+                }
+                var naming = namingMode == "domain"
+                    ? Ssis.Extract.Codegen.NamingComponentBuilder.Build(package, nameOverrides!.Applied)
+                    : null;
                 result = PackageGenerator.Generate(package, namespacePrefix, decisions, seams, skipTests, includeNotifications, storage, naming);
+                if (naming is not null)
+                {
+                    // P3.7: the packet a reviewer (or the ssisx-naming prompt) answers from. Read-only output.
+                    var namingDir = Path.Combine(outDir, "naming");
+                    Directory.CreateDirectory(namingDir);
+                    File.WriteAllText(Path.Combine(namingDir, $"{package.ObjectName}.naming-packet.md"),
+                        Ssis.Extract.Codegen.NamingOverrides.BuildPacket(package, naming, nameOverrides!));
+                }
                 Console.WriteLine($"  {SummaryLine(result, stopwatch.ElapsedMilliseconds)}");
                 foreach (var unwiredLine in UnwiredLines(result))
                     Console.WriteLine($"  {unwiredLine}");
@@ -319,7 +342,8 @@ internal static class GenerateCommand
         StableJsonWriter.WriteToFile(allGaps, gapsPath);
 
         var reportPath = Path.Combine(outDir, "generate-report.md");
-        WriteReport(reportPath, results, loaded.Failures, crashedPackages, fixedFileGaps, allGaps, decisionOutcomes);
+        WriteReport(reportPath, results, loaded.Failures, crashedPackages, fixedFileGaps, allGaps, decisionOutcomes,
+            namingMode == "domain" ? namingResults : null);
 
         // Phase 5.3 (P3): an EncryptedConnectionManagerSecret gap gets no per-gap packet any more
         // (GapIdentity.HasWorkPacket) -- every one of them says the identical thing, so N copies
@@ -777,7 +801,8 @@ internal static class GenerateCommand
 
     private static string Truncate(string s, int max) => s.Length <= max ? s : string.Concat(s.AsSpan(0, max - 3), "...");
 
-    private static void WriteReport(string path, List<PackageGenerateResult> results, List<PackageLoader.LoadFailure> loadFailures, List<(string Package, string DiagnosticPath)> crashedPackages, List<GenerationGap> fixedFileGaps, List<GapSpec> allGaps, List<(string Package, GapDecisionOutcome Outcome)> decisionOutcomes)
+    private static void WriteReport(string path, List<PackageGenerateResult> results, List<PackageLoader.LoadFailure> loadFailures, List<(string Package, string DiagnosticPath)> crashedPackages, List<GenerationGap> fixedFileGaps, List<GapSpec> allGaps, List<(string Package, GapDecisionOutcome Outcome)> decisionOutcomes,
+        List<(string Package, Ssis.Extract.Codegen.NamingOverrides.NamingOverrideResult Result)>? namingResults = null)
     {
         var sb = new StringBuilder();
         sb.AppendLine("# ssisx generate -- report");
@@ -907,6 +932,29 @@ internal static class GenerateCommand
             sb.AppendLine("|---|---|---|");
             foreach (var f in loadFailures)
                 sb.AppendLine($"| {f.Path} | {f.Kind} | {f.Reason} |");
+        }
+
+        // P3.7: naming.json outcomes. Only written under --naming domain (namingResults is null otherwise).
+        if (namingResults is not null)
+        {
+            sb.AppendLine();
+            sb.AppendLine("## Component names from naming.json (`--naming domain`)");
+            sb.AppendLine();
+            sb.AppendLine("Read from `<fills>/<Package>.naming.json`. Only **Applied** entries change generated names.");
+            sb.AppendLine("Every other status is refused and the derived name is kept. Proposals are written by the");
+            sb.AppendLine("`ssisx-naming` prompt with `confirmedBy` empty; a human sets it to apply them.");
+            sb.AppendLine();
+            if (namingResults.Count == 0)
+            {
+                sb.AppendLine("_No naming.json entries were read._");
+            }
+            else
+            {
+                sb.AppendLine("| Package | Component | Identifier | Status | Reason |");
+                sb.AppendLine("|---|---|---|---|---|");
+                foreach (var (pkg, r) in namingResults.OrderBy(x => x.Package, StringComparer.Ordinal))
+                    sb.AppendLine($"| {pkg} | {r.Entry.ComponentName} | {r.Entry.Identifier} | {r.Status} | {r.Reason} |");
+            }
         }
 
         File.WriteAllText(path, sb.ToString());

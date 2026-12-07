@@ -291,11 +291,14 @@ public static class PackageClassEmitter
         string? DomainTaskName(string componentName)
         {
             if (request.Naming is null) return null;
+            // P3.7: an applied naming.json identifier wins over the derived name.
+            if (request.Naming.OverrideFor(componentName) is { } overridden) return PackageGenerator.SanitizeIdentifier(overridden);
             var stripped = NamingService.Stripped(componentName).TrimStart('@');
             return stripped.Length == 0 ? null : PackageGenerator.SanitizeIdentifier(stripped);
         }
         string DomainDestinationName(string componentName, string entityName)
         {
+            if (request.Naming?.OverrideFor(componentName) is { } overridden) return PackageGenerator.SanitizeIdentifier(overridden);
             var stripped = NamingService.Stripped(componentName).TrimStart('@');
             return PackageGenerator.SanitizeIdentifier("Write" + (stripped.Length == 0 ? entityName : stripped));
         }
@@ -303,6 +306,7 @@ public static class PackageClassEmitter
         {
             if (request.Naming is null) return null;
             if (source is not (CsvFlowSource or ExcelFlowSource or XmlFlowSource or FixedWidthFlowSource or SqlFlowSource)) return null;
+            if (request.Naming.OverrideFor(source.ComponentName) is { } overridden) return PackageGenerator.SanitizeIdentifier(overridden);
             var stripped = NamingService.Stripped(source.ComponentName).TrimStart('@');
             if (stripped.Length > 0) return PackageGenerator.SanitizeIdentifier("Read" + stripped);
             if (source is SqlFlowSource sql && NamingService.SqlCommandSingleTable(sql.CommandText) is { } table)

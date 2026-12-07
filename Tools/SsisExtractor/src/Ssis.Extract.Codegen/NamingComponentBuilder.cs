@@ -19,7 +19,7 @@ namespace Ssis.Extract.Codegen;
 public static class NamingComponentBuilder
 {
     /// <summary>Registers every resolvable data-flow source in the package, across all executables.</summary>
-    public static NamingService Build(PackageSpec package)
+    public static NamingService Build(PackageSpec package, IReadOnlyDictionary<string, string>? overridesByComponentName = null)
     {
         var components = new List<NamingService.NamingComponent>();
         foreach (var executable in PackageTree.AllExecutables(package))
@@ -34,7 +34,7 @@ public static class NamingComponentBuilder
                     component.RefId, component.Name, dataFlowName, NamingService.NamingRole.Source, format, noun));
             }
         }
-        return new NamingService(components);
+        return new NamingService(components, overridesByComponentName);
     }
 
     private static (NamingService.NamingFormat Format, string? Noun) SourceFormatAndNoun(PackageSpec package, PipelineComponentSpec component)

@@ -62,18 +62,22 @@ public sealed class NamingService
     private readonly Dictionary<string, string> _method;
     private readonly Dictionary<string, string> _rowType;
     private readonly Dictionary<string, NamingComponent> _byRefId;
+    private readonly IReadOnlyDictionary<string, string> _overrides;
 
-    /// <summary>Builds every batch-level name once, so collisions are resolved across the whole batch.</summary>
-    public NamingService(IEnumerable<NamingComponent> components)
+    /// <summary>Builds every batch-level name once, so collisions are resolved across the whole batch.
+    /// <paramref name="overridesByComponentName"/> (P3.7, <c>naming.json</c>) is consulted FIRST: an applied
+    /// identifier replaces the derived stripped and method names of the component with that SSIS name.</summary>
+    public NamingService(IEnumerable<NamingComponent> components, IReadOnlyDictionary<string, string>? overridesByComponentName = null)
     {
         var list = components.ToList();
         _byRefId = list.ToDictionary(c => c.RefId, StringComparer.Ordinal);
+        _overrides = overridesByComponentName ?? new Dictionary<string, string>();
 
         _stripped = ResolveCollisions(
-            list.Select(c => (c, Candidate: Sanitize(StrippedOrNoun(c)))));
+            list.Select(c => (c, Candidate: Sanitize(Overridden(c, StrippedOrNoun)))));
 
         _method = ResolveCollisions(
-            list.Select(c => (c, Candidate: Sanitize(MethodBase(c)))));
+            list.Select(c => (c, Candidate: Sanitize(Overridden(c, MethodBase)))));
 
         _rowType = ResolveCollisions(
             list.Where(c => c.Format != NamingFormat.None)
@@ -89,6 +93,13 @@ public sealed class NamingService
 
     /// <summary>The collision-resolved method name (F.2 Source Read+Noun, Destination Write+Entity, Task name).</summary>
     public string MethodName(string refId) => _method[refId];
+
+    /// <summary>P3.7: the applied <c>naming.json</c> identifier for an SSIS component name, or null when none applies.
+    /// Used by the emitter for components that are not registered in this batch (tasks, destinations).</summary>
+    public string? OverrideFor(string componentName) => _overrides.TryGetValue(componentName, out var ov) ? ov : null;
+
+    private string Overridden(NamingComponent c, Func<NamingComponent, string> derived) =>
+        _overrides.TryGetValue(c.ComponentName, out var ov) ? ov : derived(c);
 
     /// <summary>The collision-resolved row type name (F.2 Row type), or null when the component has no format.</summary>
     public string? RowTypeName(string refId) => _rowType.TryGetValue(refId, out var n) ? n : null;
