@@ -90,3 +90,17 @@ Open: apply-tests --strict 4 legacy Targets findings (human); P4.2/P4.3 skipped 
 | P5.1 | DONE | wave5 | ReviewPacketCommandTests 4/4, Cli 78/78, build 0/0, no goldens | Orchestrator (autopilot): section 4 reduced to coverage-report row + fixed 'apply-tests --strict prints to console only' line (ApplyTestsCommand untouched). Real paths: metadata/conformance/claims, generate/coverage-report.md. Per-Lookup strategy not extracted (README table only) |
 | P5.2 | DONE | wave5 | Run-Pipeline fixture: no switch exit 0 (prints High count); -RequireReviewAck no ack exit 5; with ack exit 0 | Ack counts only decision fixed/accepted. Gate exit 5 takes precedence over other exit codes |
 | P5.3 | DONE | wave5 | inspection (doc only) | Added blank Package/Reviewer/Date header |
+
+
+## Wave 5 gate / FINAL (2026-12-07)
+Before/after perf table: benchmarks skipped (P0.1 open). `Docs/perf/after-2026-12.md` not written.
+
+- Build: Release ssisx.exe rebuilt, 0 errors. Run-Tests.ps1: all suites passed (Expressions 181+, Extract.Tests, SvkCore 14, Cli 78, Codegen 657). Etl.Core.Tests 263, LoadEmployees 11, LoadReferenceData 7, all green.
+- RBC (`D:\tmp\eip-wave5-rbc`): 48 gaps, build 0 errors, tests green (Package 19, Advanced 21, Transforms 54, Exports 17, Legacy 12).
+- RBC own-code coverage: Package 89.9, Advanced 82.1, Exports 85.3, Legacy 97.2, Transforms 85.4 (branch 65.4/58.3/70/50/59.1).
+- Mutation: 14/18 killed (same 4 survivors, e.g. R8-narrowI8ToI4ToZero).
+- Determinism: DETERMINISTIC (367 files, exit 0).
+- Linux job: X7 artifacts (Dockerfile, CronJob, README) done; X8 not pushed, X9 not run.
+- Gate result: pass (no new failures, mutation >= 14/18, determinism exit 0).
+
+Still-open STOPs / human items: P0.1 (benchmark harness decision), P2.6 Step C, P3.9, P4.9 strict Targets findings (apply-tests --strict: unknown Targets classes, e.g. CustomerExportLogTransform, MCAST_FixedRows_MulticastOutput2), X8 (needs push), X9 (needs Docker), P2.5 batched ordering.

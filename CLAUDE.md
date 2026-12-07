@@ -10135,3 +10135,7 @@ generated-test pass counts above).
   missing Integration Services feature caused a *different* and much clearer
   failure ("you must install Standard Edition (64-bit) of Integration Services
   or higher"), so don't conflate the two.
+
+
+## Emitter improvement plan (2026-12)
+Plan: `Docs/Emitter-Improvement-Plan.md`. Progress ledger and wave-gate results (including the Wave 5 gate / FINAL summary and still-open STOPs): `Docs/Emitter-Improvement-Progress.md`.
