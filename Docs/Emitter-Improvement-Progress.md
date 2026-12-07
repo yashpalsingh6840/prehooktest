@@ -121,3 +121,4 @@ OPEN: Run-Tests.ps1 Etl.Core section fails at restore (NU1902/NU1903 Pkcs 10.0.0
 
 ## Final three items (2026-12-07)
 | batched-dup | DONE | final3 | Etl.Core 267, Codegen 660, build 0 err, no goldens | Batched throws on duplicate key within one fetched batch (names Lookup, key, FullCache hint); FullCache first-wins unchanged. Emitter passes LookupName to prefetch source. Mirrored to SSIS_Rewrite (uncommitted there) |
+| P2.6-C | DONE | final3 | Run-Tests all pass (Codegen 671, Etl.Core 267); live SyntheticMergeJoin: streaming == in-memory == dtexec (Inner 2 rows, LeftOuter 3) | Streams only when both sides SQL, key not DataConv-derived, numeric/date/time key; ORDER BY pushed via SELECT * FROM (sql) s ORDER BY key. Decision (conservative): Guid keys keep in-memory path (SQL uniqueidentifier order differs from .NET Guid order). Unwrappable SQL => in-memory + advisory. FullOuter remains pre-existing blocking gap |

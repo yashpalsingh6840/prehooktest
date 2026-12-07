@@ -497,7 +497,7 @@ public static class PackageClassEmitter
                         break;
                     }
 
-                    w.Line($"{assignPrefix}new MergeJoinRowSource<{mj.LeftRowTypeName}, {mj.RightRowTypeName}, {mj.KeyClrType}, {rowTypeName}>(");
+                    w.Line($"{assignPrefix}new {(mj.Streaming ? "StreamingMergeJoinRowSource" : "MergeJoinRowSource")}<{mj.LeftRowTypeName}, {mj.RightRowTypeName}, {mj.KeyClrType}, {rowTypeName}>(");
                     w.Indent();
                     w.Line($"{Str(mj.ComponentName)}, {NestedCall(mj.LeftSource)}, {NestedCall(mj.RightSource)},");
                     w.Line($"{mj.MapperClassName}.LeftKey, {mj.MapperClassName}.RightKey,");
@@ -775,7 +775,7 @@ public static class PackageClassEmitter
                     componentMethods.Line("{");
                     componentMethods.Indent();
                 }
-                componentMethods.Line($"return new MergeJoinRowSource<{topMergeJoin.LeftRowTypeName}, {topMergeJoin.RightRowTypeName}, {topMergeJoin.KeyClrType}, {rowTypeName}>(");
+                componentMethods.Line($"return new {(topMergeJoin.Streaming ? "StreamingMergeJoinRowSource" : "MergeJoinRowSource")}<{topMergeJoin.LeftRowTypeName}, {topMergeJoin.RightRowTypeName}, {topMergeJoin.KeyClrType}, {rowTypeName}>(");
                 componentMethods.Indent();
                 componentMethods.Line($"{Str(topMergeJoin.ComponentName)}, left, right,");
                 componentMethods.Line($"{topMergeJoin.MapperClassName}.LeftKey, {topMergeJoin.MapperClassName}.RightKey,");

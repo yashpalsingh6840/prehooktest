@@ -61,7 +61,8 @@ public sealed record MergeJoinFlowSource(
     string RightRowTypeName,
     string MapperClassName,
     string KeyClrType,
-    string JoinType) : FlowSourceSpec(ComponentName);
+    string JoinType,
+    bool Streaming = false) : FlowSourceSpec(ComponentName);
 
 /// <summary>A genuinely multi-independent-source <c>Microsoft.Merge</c>/<c>Microsoft.UnionAll</c>
 /// -- gap-audit Phase 3.6 (2026-09-02). Every side is itself a <see cref="FlowSourceSpec"/>

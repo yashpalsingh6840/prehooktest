@@ -1531,7 +1531,8 @@ public static class ComponentTestEmitter
         string mappingNamespace, string mapperClassName,
         MergeJoinEmitter.MergeJoinTestKey leftKeyTest, MergeJoinEmitter.MergeJoinTestKey rightKeyTest,
         IReadOnlyList<MergeJoinEmitter.MergeJoinTestColumn> testColumns,
-        string? rootNamespace = null, string? packageClassName = null, string? joinHelperName = null, string? joinType = null)
+        string? rootNamespace = null, string? packageClassName = null, string? joinHelperName = null, string? joinType = null,
+        string? streamingKeyClrType = null)
     {
         var leftLiterals = new Dictionary<string, RawAssignment>(StringComparer.Ordinal);
         var rightLiterals = new Dictionary<string, RawAssignment>(StringComparer.Ordinal);
@@ -1684,8 +1685,18 @@ public static class ComponentTestEmitter
                     lines.Add("    [Fact]");
                     lines.Add("    public async Task Join_ProducesTheRowsTheJoinTypeImplies_ForMatchedAndUnmatchedInputs()");
                     lines.Add("    {");
-                    lines.Add($"        var left = new StubRowSource<{leftRowTypeName}>([new {leftRowTypeName} {{ {leftRow1} }}, new {leftRowTypeName} {{ {leftRow2} }}]);");
-                    lines.Add($"        var right = new StubRowSource<{rightRowTypeName}>([new {rightRowTypeName} {{ {rightRow1} }}, new {rightRowTypeName} {{ {rightRow2} }}]);");
+                    if (streamingKeyClrType is null)
+                    {
+                        lines.Add($"        var left = new StubRowSource<{leftRowTypeName}>([new {leftRowTypeName} {{ {leftRow1} }}, new {leftRowTypeName} {{ {leftRow2} }}]);");
+                        lines.Add($"        var right = new StubRowSource<{rightRowTypeName}>([new {rightRowTypeName} {{ {rightRow1} }}, new {rightRowTypeName} {{ {rightRow2} }}]);");
+                    }
+                    else
+                    {
+                        // The production join streams and requires sorted input (the source query's
+                        // ORDER BY provides that), so the stub rows are sorted here the same way.
+                        lines.Add($"        var left = new SortingRowSource<{leftRowTypeName}, {streamingKeyClrType}>(\"left\", new StubRowSource<{leftRowTypeName}>([new {leftRowTypeName} {{ {leftRow1} }}, new {leftRowTypeName} {{ {leftRow2} }}]), {mapperClassName}.LeftKey, Comparer<{streamingKeyClrType}>.Default);");
+                        lines.Add($"        var right = new SortingRowSource<{rightRowTypeName}, {streamingKeyClrType}>(\"right\", new StubRowSource<{rightRowTypeName}>([new {rightRowTypeName} {{ {rightRow1} }}, new {rightRowTypeName} {{ {rightRow2} }}]), {mapperClassName}.RightKey, Comparer<{streamingKeyClrType}>.Default);");
+                    }
                     lines.Add("");
                     lines.Add($"        var rows = await Drain({packageClassName}.{joinHelperName}_Join(left, right));");
                     lines.Add("");
@@ -1732,6 +1743,8 @@ public static class ComponentTestEmitter
                     lines.Add("    }");
                     // usings the new fact needs, inserted before the first "using Xunit;"
                     var xunitIdx = lines.IndexOf("using Xunit;");
+                    if (streamingKeyClrType is not null && !lines.Contains("using Etl.Core.Data;"))
+                        lines.Insert(xunitIdx, "using Etl.Core.Data;");
                     lines.Insert(xunitIdx, "using System.Runtime.CompilerServices;");
                     lines.Insert(xunitIdx, "using Etl.Core.Abstractions;");
                     lines.Insert(xunitIdx, $"using {rootNamespace};");

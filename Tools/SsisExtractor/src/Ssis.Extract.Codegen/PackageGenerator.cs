@@ -46,7 +46,7 @@ public sealed record MergeJoinMapperTestCandidate(
     string ComponentName, string LeftRowTypeNamespace, string LeftRowTypeName,
     string RightRowTypeNamespace, string RightRowTypeName, string MapperClassName,
     MergeJoinEmitter.MergeJoinTestKey LeftKeyTest, MergeJoinEmitter.MergeJoinTestKey RightKeyTest,
-    IReadOnlyList<MergeJoinEmitter.MergeJoinTestColumn> TestColumns, string JoinType);
+    IReadOnlyList<MergeJoinEmitter.MergeJoinTestColumn> TestColumns, string JoinType, string? StreamingKeyClrType = null);
 
 public sealed record AggregateSourceTestCandidate(
     string ComponentName, string SourceRowTypeNamespace, string SourceRowTypeName,
@@ -1032,7 +1032,7 @@ public static partial class PackageGenerator
                     $"{package.ObjectName}.Tests", mjCandidate.LeftRowTypeNamespace, mjCandidate.LeftRowTypeName,
                     mjCandidate.RightRowTypeNamespace, mjCandidate.RightRowTypeName,
                     $"{ns}.Mapping", mjCandidate.MapperClassName, mjCandidate.LeftKeyTest, mjCandidate.RightKeyTest, mjCandidate.TestColumns,
-                    ns, PackageClassEmitter.ClassName(package.ObjectName), joinHelper, mjCandidate.JoinType);
+                    ns, PackageClassEmitter.ClassName(package.ObjectName), joinHelper, mjCandidate.JoinType, mjCandidate.StreamingKeyClrType);
                 if (mapperTest is null) continue;
                 var mapperTestFinal = mapperTest with { RelativePath = $"{package.ObjectName}.Tests/{mapperTest.RelativePath}" };
                 testFiles.Add(mapperTestFinal);
@@ -1255,7 +1255,8 @@ public static partial class PackageGenerator
         // "<Flow>.Performance" gap with IsBlocking false, so it never changes generatability.
         var performanceAdvisories = CollectPerformanceAdvisories(plan.Flows, f =>
             wiredFlows.ContainsKey(f) || wiredSplits.ContainsKey(f) || wiredMulticasts.ContainsKey(f)
-            || wiredOleDbCommands.ContainsKey(f) || wiredScds.ContainsKey(f));
+            || wiredOleDbCommands.ContainsKey(f) || wiredScds.ContainsKey(f),
+            f => wiredFlows.TryGetValue(f, out var spec) && spec.Source is MergeJoinFlowSource { Streaming: true });
         foreach (var (advisoryFlow, advisoryRow) in performanceAdvisories)
             gaps.Add(new GenerationGap($"{advisoryFlow.TaskName}.Performance", $"{advisoryRow.Component}: {advisoryRow.Behaviour}", IsBlocking: false));
 
@@ -1374,7 +1375,7 @@ public static partial class PackageGenerator
     /// (ordinal) so two generations of the same package are byte-identical.
     /// </summary>
     private static List<(DataFlowPlan Flow, PerformanceAdvisoryRow Row)> CollectPerformanceAdvisories(
-        IEnumerable<DataFlowPlan> flows, Func<DataFlowPlan, bool> isWired)
+        IEnumerable<DataFlowPlan> flows, Func<DataFlowPlan, bool> isWired, Func<DataFlowPlan, bool>? isStreamingMergeJoin = null)
     {
         var result = new List<(DataFlowPlan Flow, PerformanceAdvisoryRow Row)>();
         foreach (var flow in flows)
@@ -1384,7 +1385,11 @@ public static partial class PackageGenerator
                 result.Add((flow, new PerformanceAdvisoryRow(sort.Sort.Name,
                     "in-memory Sort: every row is buffered before the first one leaves; for more than 5M rows sort in the source query",
                     "every input row held in memory", "none -- add ORDER BY to the source query")));
-            if (flow.MergeJoin is { } mergeJoin)
+            if (flow.MergeJoin is { } streamedJoin && isStreamingMergeJoin?.Invoke(flow) == true)
+                result.Add((flow, new PerformanceAdvisoryRow(streamedJoin.Component.Name,
+                    "streaming merge join: both source queries are ordered with ORDER BY on the join key and the join holds only the current right-side duplicate run; unsorted input fails with InvalidOperationException",
+                    "largest right-side duplicate key run", "none -- ordering is pushed into the source queries")));
+            else if (flow.MergeJoin is { } mergeJoin)
                 result.Add((flow, new PerformanceAdvisoryRow(mergeJoin.Component.Name,
                     "both inputs held in memory; for more than 5M rows sort in the source query",
                     "both inputs held in memory", "none -- add ORDER BY to each source query")));
@@ -2324,6 +2329,10 @@ public static partial class PackageGenerator
         gaps.AddRange(mergeJoinResult.Gaps);
         if (mergeJoinResult.Files.Count == 0) return null; // MergeJoinEmitter already recorded why
 
+        // P2.6 Step C: stream the join (no full materialization) only when the ordering can be pushed
+        // into BOTH SQL source queries and the key sorts identically in SQL and in .NET.
+        var streamingKeyClr = TryOrderSourcesForStreaming(mergeJoin, mergeJoinResult, ref leftSource, ref rightSource, gaps);
+
         // Merge Join mapper (Phase 2 of the generated-tests plan): a pure static-function test, no
         // PackageHarness needed -- emitted here, not batched with the other Phase-2 starter tests
         // further down in Generate, because left/rightRowTypeName/mapperClassName are only in
@@ -2335,7 +2344,7 @@ public static partial class PackageGenerator
             // (the join-algorithm fact calls its {name}_Join helper).
             mergeJoinMapperTestCandidates?.Add(new MergeJoinMapperTestCandidate(
                 mergeJoin.Component.Name, leftRowTypeNamespace, leftRowTypeName, rightRowTypeNamespace, rightRowTypeName,
-                mapperClassName, leftKeyTest, rightKeyTest, mergeJoinResult.TestColumns ?? [], mergeJoin.JoinType));
+                mapperClassName, leftKeyTest, rightKeyTest, mergeJoinResult.TestColumns ?? [], mergeJoin.JoinType, streamingKeyClr));
         }
 
         Merge(files, gaps, EntityEmitter.Emit($"{ns}.Model", entityName, flow.DestinationComponent, mergeJoinResult.NullableColumnNames));
@@ -2370,12 +2379,64 @@ public static partial class PackageGenerator
 
         var mergeJoinSource = new MergeJoinFlowSource(
             mergeJoin.Component.Name, leftSource, rightSource, leftRowTypeName, rightRowTypeName, mapperClassName, mergeJoinResult.KeyClrType,
-            mergeJoin.JoinType);
+            mergeJoin.JoinType, Streaming: streamingKeyClr is not null);
 
         if (authMode is null && ResolveDatabaseAuth(package, flow.DestinationComponent) is { } auth)
             (authMode, userId, targetServer, targetDatabase) = auth;
 
         return new ProgramFlowSpec(flow.TaskName, mergeJoinSource, rowTypeName, entityName, transformClassName, new SqlFlowSink(flow.DestinationComponent.Name, BulkCopySettings.Parse(flow.DestinationComponent.OleDbDestination)));
+    }
+
+
+    /// <summary>Key CLR types whose SQL Server ORDER BY order equals <c>Comparer&lt;T&gt;.Default</c> order.
+    /// Strings are excluded (collation can differ from ordinal/culture order) and so is Guid (SQL Server
+    /// orders uniqueidentifier by a different byte priority than .NET).</summary>
+    private static readonly HashSet<string> StreamableKeyClrTypes = new(StringComparer.Ordinal)
+        { "short", "int", "long", "decimal", "float", "double", "byte", "DateOnly", "DateTime", "TimeOnly" };
+
+    /// <summary>
+    /// Wraps an author's (or generated) SELECT as <c>SELECT * FROM (...) AS s ORDER BY [key]</c> when that
+    /// is certainly valid T-SQL: a plain SELECT with no trailing/embedded ';', no comments, no ORDER BY,
+    /// INTO, FOR XML/JSON/BROWSE, or OPTION clause (a derived table may not contain those). Anything else
+    /// returns null and the caller keeps the in-memory join.
+    /// </summary>
+    internal static string? TryWrapOrderBy(string commandText, string keyColumn)
+    {
+        var sql = commandText.Trim();
+        if (sql.EndsWith(';')) sql = sql[..^1].TrimEnd();
+        if (sql.Length == 0 || sql.Contains(';') || sql.Contains("--") || sql.Contains("/*")) return null;
+        if (!System.Text.RegularExpressions.Regex.IsMatch(sql, @"^SELECT\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return null;
+        if (System.Text.RegularExpressions.Regex.IsMatch(sql,
+                @"\bORDER\s+BY\b|\bINTO\b|\bFOR\s+(XML|JSON|BROWSE)\b|\bOPTION\s*\(",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return null;
+        return $"SELECT * FROM ({sql}) AS s ORDER BY [{keyColumn.Replace("]", "]]")}]";
+    }
+
+    /// <summary>P2.6 Step C. Returns the join key's CLR type (non-nullable) when the join can stream and
+    /// rewrites both sources' queries to deliver ordered rows; otherwise null, with a non-blocking advisory
+    /// when streaming was possible in principle but the SQL could not be wrapped safely.</summary>
+    private static string? TryOrderSourcesForStreaming(
+        MergeJoinPlan mergeJoin, MergeJoinEmitter.MergeJoinEmitResult emitted,
+        ref FlowSourceSpec leftSource, ref FlowSourceSpec rightSource, List<GenerationGap> gaps)
+    {
+        if (emitted.LeftKeyTest is not { } lk || emitted.RightKeyTest is not { } rk) return null;
+        if (lk.ConversionTargetType is not null || rk.ConversionTargetType is not null) return null;
+        if (lk.RawColumnClrType != rk.RawColumnClrType || !StreamableKeyClrTypes.Contains(lk.RawColumnClrType)) return null;
+        if (leftSource is not SqlFlowSource ls || rightSource is not SqlFlowSource rs) return null;
+
+        var leftSql = TryWrapOrderBy(ls.CommandText, lk.RawColumnName);
+        var rightSql = TryWrapOrderBy(rs.CommandText, rk.RawColumnName);
+        if (leftSql is null || rightSql is null)
+        {
+            gaps.Add(new GenerationGap($"{mergeJoin.Component.Name}.Performance",
+                "streaming merge join not used: a source SqlCommand could not be wrapped in ORDER BY safely (needs a plain SELECT with no ';', comments, ORDER BY, INTO, FOR XML/JSON or OPTION); the in-memory join is kept. Add ORDER BY to the source query and mark it sorted to stream.",
+                IsBlocking: false));
+            return null;
+        }
+
+        leftSource = ls with { CommandText = leftSql };
+        rightSource = rs with { CommandText = rightSql };
+        return lk.RawColumnClrType + "?";
     }
 
     /// <summary>
