@@ -184,7 +184,7 @@ $Mutations = @(
     @{ Id = "F2-lookupCountryCodeFromRegion"; ExpectedKillToday = $false
        TestProj = P "fixtures\lookup\generate\SyntheticLookupSingle.Tests\SyntheticLookupSingle.Tests.csproj"
        File = P "fixtures\lookup\generate\SyntheticLookupSingle\Mapping\SyntheticLookupSingleTargetTransform.cs"
-       Old = "CountryCode = lookup[row.Country].CountryCode,"; New = "CountryCode = lookup[row.Country].Region," }
+       Old = "CountryCode = lookup.Match(row).CountryCode,"; New = "CountryCode = lookup.Match(row).Region," }
 )
 
 # --- Run ---------------------------------------------------------------------------------------
