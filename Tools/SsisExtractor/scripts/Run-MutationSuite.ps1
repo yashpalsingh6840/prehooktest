@@ -179,8 +179,8 @@ $Mutations = @(
     # --- Fixtures, currently survive (2) ---
     @{ Id = "F1-aggregateCountAll"; ExpectedKillToday = $false
        TestProj = P "fixtures\aggregate\generate\SyntheticAggregate.Tests\SyntheticAggregate.Tests.csproj"
-       File = P "fixtures\aggregate\generate\SyntheticAggregate\SyntheticAggregate.cs"
-       Old = "rows.Count(r => r.CustomerID != null)"; New = "rows.Count()" }
+       File = P "fixtures\aggregate\generate\SyntheticAggregate\Mapping\SyntheticAggregateTargetAccumulator.cs"
+       Old = "_f0.Add(row.CustomerID);"; New = "_f0.Add(new object());" }
     @{ Id = "F2-lookupCountryCodeFromRegion"; ExpectedKillToday = $false
        TestProj = P "fixtures\lookup\generate\SyntheticLookupSingle.Tests\SyntheticLookupSingle.Tests.csproj"
        File = P "fixtures\lookup\generate\SyntheticLookupSingle\Mapping\SyntheticLookupSingleTargetTransform.cs"
