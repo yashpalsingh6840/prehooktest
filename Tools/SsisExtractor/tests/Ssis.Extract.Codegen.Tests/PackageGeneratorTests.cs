@@ -2164,4 +2164,17 @@ public class PackageGeneratorTests
         Assert.Contains("\"UseTableLock\": false", appSettingsFile.Content);
         Assert.Contains("\"CheckConstraints\": false", appSettingsFile.Content);
     }
+    [Fact]
+    public void Generate_EmitsADeterministicKerberosWarning_InRunAsync_ForWindowsAuth()
+    {
+        // X6: integrated security on Linux needs a Kerberos ticket. The generated RunAsync must
+        // warn at startup -- the text is fixed, so a golden/Assert on it stays deterministic.
+        var package = LoadSyntheticFixture("SyntheticSecondConnectionSql.dtsx");
+
+        var result = PackageGenerator.Generate(package, namespacePrefix: null);
+
+        var classFile = Assert.Single(result.Files, f => f.RelativePath == "SyntheticSecondConnectionSql.cs");
+        Assert.Contains("if (Db().AuthMode == SqlAuthMode.Windows && !OperatingSystem.IsWindows())", classFile.Content);
+        Assert.Contains("logger.LogWarning(\"Integrated security on Linux needs a Kerberos ticket (kinit/keytab); prefer AuthMode=SqlServer with the password from an OCP Secret.\");", classFile.Content);
+    }
 }

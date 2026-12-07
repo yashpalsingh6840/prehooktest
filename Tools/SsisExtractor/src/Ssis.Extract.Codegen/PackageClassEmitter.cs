@@ -1156,6 +1156,13 @@ public static class PackageClassEmitter
         run.Blank();
 
         run.Line("logger.LogInformation(\"Starting {Package}...\", PackageName);");
+        // X6: integrated security works on Linux only through a Kerberos ticket, which this
+        // generated code never acquires. Warn at startup rather than fail: the ticket may already
+        // exist (kinit/keytab in the pod), so the decision stays with the operator.
+        run.Line("if (Db().AuthMode == SqlAuthMode.Windows && !OperatingSystem.IsWindows())");
+        run.Indent();
+        run.Line($"logger.LogWarning({Str("Integrated security on Linux needs a Kerberos ticket (kinit/keytab); prefer AuthMode=SqlServer with the password from an OCP Secret.")});");
+        run.Dedent();
         // Declared OUTSIDE the try block (a `var` scoped to `try` is not visible from a sibling
         // `catch`), and unconditionally -- a Lookup's own reference-table preload runs first
         // inside the try below, before BeginAsync, so a real connectivity failure there must be

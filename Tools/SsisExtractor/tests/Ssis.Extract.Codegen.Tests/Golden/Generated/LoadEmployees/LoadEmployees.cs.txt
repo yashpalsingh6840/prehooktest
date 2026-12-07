@@ -53,6 +53,8 @@ internal sealed partial class LoadEmployeesPackage(IServiceProvider services)
         var stopwatch = Stopwatch.StartNew();
 
         logger.LogInformation("Starting {Package}...", PackageName);
+        if (Db().AuthMode == SqlAuthMode.Windows && !OperatingSystem.IsWindows())
+            logger.LogWarning("Integrated security on Linux needs a Kerberos ticket (kinit/keytab); prefer AuthMode=SqlServer with the password from an OCP Secret.");
         var uowActive = false;
         try
         {
