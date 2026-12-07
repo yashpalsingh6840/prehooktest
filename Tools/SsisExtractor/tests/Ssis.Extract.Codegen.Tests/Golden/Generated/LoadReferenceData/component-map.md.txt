@@ -27,3 +27,13 @@ Totals: 6 component(s) -- unit+test 6.
 | 2 | DER_DesignationKey | Microsoft.DerivedColumn | `DER_DesignationKey` | `DER_DesignationKeyTests.cs` | unit+test |
 | 3 | OLEDST_Designation | Microsoft.OLEDBDestination | `OLEDST_Designation` | `DesignationSinkTests.cs` | unit+test |
 
+## Production units (Mapping/)
+
+Every Transform, branch-transform, error-map and router class, with the method it exposes and
+its starter test (`_none_` = no starter test was generated for it).
+
+| C# class | Method | Starter test |
+|---|---|---|
+| `DepartmentTransform` | `Map` | `DepartmentTransformTests.cs` |
+| `DesignationTransform` | `Map` | `DesignationTransformTests.cs` |
+

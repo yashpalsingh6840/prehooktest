@@ -79,7 +79,7 @@ public static class ComponentMapEmitter
             rows.AddRange(flowRows);
         }
 
-        return new ComponentMapResult(new GeneratedFile("component-map.md", Render(packageName, sections, rows)), rows);
+        return new ComponentMapResult(new GeneratedFile("component-map.md", Render(packageName, sections, rows, ProductionUnits(files, testFiles))), rows);
     }
 
     private sealed record Resolution(string Unit, IReadOnlyList<string>? Identifiers, string? StatusOverride);
@@ -192,7 +192,7 @@ public static class ComponentMapEmitter
         return false;
     }
 
-    private static string Render(string packageName, List<(string Flow, List<ComponentMapRow> Rows)> sections, List<ComponentMapRow> rows)
+    private static string Render(string packageName, List<(string Flow, List<ComponentMapRow> Rows)> sections, List<ComponentMapRow> rows, List<(string Class, string Method, string Test)> productionUnits)
     {
         var lines = new List<string>();
         void Line(string text = "") => lines.Add(text);
@@ -230,7 +230,44 @@ public static class ComponentMapEmitter
             Line();
         }
 
+        if (productionUnits.Count > 0)
+        {
+            Line("## Production units (Mapping/)");
+            Line();
+            Line("Every Transform, branch-transform, error-map and router class, with the method it exposes and");
+            Line("its starter test (`_none_` = no starter test was generated for it).");
+            Line();
+            Line("| C# class | Method | Starter test |");
+            Line("|---|---|---|");
+            foreach (var (cls, method, test) in productionUnits)
+                Line($"| `{EscapeCell(cls)}` | `{method}` | {(test == "_none_" ? "_none_" : $"`{EscapeCell(test)}`")} |");
+            Line();
+        }
+
         return Rendering.JoinLines(lines);
+    }
+
+    /// <summary>Transform, branch-transform, error-map and router classes under Mapping/, sorted ordinally.
+    /// apply-tests rule (f) reads this document, so a Targets= class that exists only as a Mapping/ file
+    /// must be named here (or in the README). Pure: depends only on the generated file list.</summary>
+    private static List<(string Class, string Method, string Test)> ProductionUnits(IReadOnlyList<GeneratedFile> files, IReadOnlyList<GeneratedFile> testFiles)
+    {
+        var testNames = new HashSet<string>(testFiles.Select(t => Path.GetFileName(t.RelativePath)), StringComparer.Ordinal);
+        var classes = files
+            .Where(f => f.RelativePath.StartsWith("Mapping/", StringComparison.Ordinal))
+            .Select(f => Path.GetFileNameWithoutExtension(f.RelativePath))
+            .Where(n => n.EndsWith("Transform", StringComparison.Ordinal) || n.EndsWith("Router", StringComparison.Ordinal)
+                || n.EndsWith("ErrorMap", StringComparison.Ordinal) || n.Contains("_MulticastOutput", StringComparison.Ordinal))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(n => n, StringComparer.Ordinal);
+        var result = new List<(string Class, string Method, string Test)>();
+        foreach (var cls in classes)
+        {
+            var method = cls.EndsWith("Router", StringComparison.Ordinal) ? "SelectBranch" : "Map";
+            var testName = cls + "Tests.cs";
+            result.Add((cls, method, testNames.Contains(testName) ? testName : "_none_"));
+        }
+        return result;
     }
 
     /// <summary>Collapses a status to its bucket for the totals line and the report: the text before the first " (".</summary>

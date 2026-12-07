@@ -1919,7 +1919,15 @@ public static partial class PackageGenerator
         var name = Path.GetFileName(file.RelativePath);
         if (!name.EndsWith("Tests.cs", StringComparison.Ordinal)) return;
         var hint = name[..^"Tests.cs".Length];
-        testCoverageNotes.Add(new TestCoverageNote(file.RelativePath, hint, kind, summary));
+        // apply-tests rule (f) needs the production class and method named in README.md. The starter
+        // file's name IS its production class (TransformTestEmitter / RouterTestEmitter), so say so.
+        var exercised = kind switch
+        {
+            "Transform" => $"exercises `{hint}.Map`: ",
+            "Router" => $"exercises `{hint}.SelectBranch`: ",
+            _ => "",
+        };
+        testCoverageNotes.Add(new TestCoverageNote(file.RelativePath, hint, kind, exercised + summary));
     }
 
     /// <summary>The destination's own OpenRowset table name is the one identifier in a .dtsx

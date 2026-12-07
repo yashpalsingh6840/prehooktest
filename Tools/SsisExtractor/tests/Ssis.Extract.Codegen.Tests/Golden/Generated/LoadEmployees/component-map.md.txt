@@ -19,3 +19,12 @@ Totals: 3 component(s) -- unit+test 3.
 | 2 | DER_MergeColumns | Microsoft.DerivedColumn | `DER_MergeColumns` | `DER_MergeColumnsTests.cs` | unit+test |
 | 3 | OLEDST_Employee | Microsoft.OLEDBDestination | `OLEDST_Employee` | `EmployeeSinkTests.cs` | unit+test |
 
+## Production units (Mapping/)
+
+Every Transform, branch-transform, error-map and router class, with the method it exposes and
+its starter test (`_none_` = no starter test was generated for it).
+
+| C# class | Method | Starter test |
+|---|---|---|
+| `EmployeeTransform` | `Map` | `EmployeeTransformTests.cs` |
+

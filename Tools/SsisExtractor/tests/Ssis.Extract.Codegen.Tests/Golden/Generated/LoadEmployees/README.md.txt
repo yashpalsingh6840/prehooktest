@@ -61,8 +61,8 @@ fully generatable without it.
 
 | Seq | Test | Kind | What's already asserted |
 |---|---|---|---|
-| — | `EmployeeTransformTests.cs` | Transform | asserts each output column for one representative row; does not exercise NULL/boundary inputs beyond the chosen representative value. |
-| — | `DER_MergeColumnsTests.cs` | Transform | asserts each output column for one representative row; does not exercise NULL/boundary inputs beyond the chosen representative value. |
+| — | `EmployeeTransformTests.cs` | Transform | exercises `EmployeeTransform.Map`: asserts each output column for one representative row; does not exercise NULL/boundary inputs beyond the chosen representative value. |
+| — | `DER_MergeColumnsTests.cs` | Transform | exercises `DER_MergeColumns.Map`: asserts each output column for one representative row; does not exercise NULL/boundary inputs beyond the chosen representative value. |
 | 1 | `SQL_TruncateTargetStatementTests.cs` | StatementText | asserts the built SQL text only; never executes it. |
 | 1 | `SQL_TruncateTargetStepTests.cs` | ExecuteSqlStep | asserts SQL_X(fakeUow, ct) records the statement in uow.ExecutedSql; runs against the shared fake transaction, no real database. |
 | — | `RunAsyncTests.cs` | RunAsync | asserts the failure path (a fake throws on a chosen step -> rollback, failure handlers ran, notifier saw failure) and, when every source is file-based, the happy path (step count/order, per-branch transactions); does not vary input data beyond the fixed sample/rows. |
