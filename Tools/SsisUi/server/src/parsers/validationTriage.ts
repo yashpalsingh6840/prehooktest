@@ -347,6 +347,7 @@ export function buildValidationTriage(outputPath: string, genOutPath: string): V
  */
 export function writeValidationTriageSnapshot(outputPath: string, genOutPath: string): void {
   try {
+    if (!fs.existsSync(genOutPath)) return; // nothing generated yet: no advisory context to feed
     const t = buildValidationTriage(outputPath, genOutPath);
     const items = t.items
       .filter((i) => i.category !== "byDesign" && !isDecided(i))
@@ -358,7 +359,6 @@ export function writeValidationTriageSnapshot(outputPath: string, genOutPath: st
         tier1Verdict: i.tier1Verdict,
         tier2Verdict: i.tier2Verdict,
       }));
-    fs.mkdirSync(genOutPath, { recursive: true });
     fs.writeFileSync(path.join(genOutPath, "validation-triage.json"), JSON.stringify({ items }, null, 2), "utf8");
   } catch {
     /* advisory context just omits the section */
