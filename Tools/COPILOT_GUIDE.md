@@ -400,6 +400,18 @@ for this feature, not a tool bug to work around. Its own audit trail lands in
 including the "stop and report before applying" step every AI-touching workflow in this tool
 follows.
 
+## Benchmarking generated packages
+
+`Tools\SsisExtractor\scripts\Run-Bench.ps1 -OutputPath <out> [-Package <name>] [-Runs 3] [-SaveBaseline]`
+runs each generated package's exe N times and writes `<out>\gen\advisory\bench\bench-latest.json`
+and `bench-report.md`: wall-clock median/min/max, peak memory, and rows loaded per step. With
+`-SaveBaseline` the latest run becomes `bench-baseline.json`, and later runs report the delta %
+against it. Use it to prove an AI-suggested performance change: keep the change only if it is
+faster AND every step's row count still matches (an `OUTPUT DIFF` line means reject it). Rows per
+step is the minimal output check, not a full data comparison. Real numbers need the database the
+packages point at to be reachable; without it, the report still says why each package was skipped.
+Nothing under `<out>` is deleted.
+
 ## What's disposable and what isn't -- fills live OUTSIDE `out\`, permanently
 
 **The short version: Tier-1/Tier-2 work never lives inside `out\` at all.** It lives at
