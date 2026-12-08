@@ -117,6 +117,10 @@ def find_classes_with_prefix(
     for cs_file in _iter_cs_files(generated_package_dir):
         text = cs_file.read_text(encoding="utf-8-sig", errors="replace")
         for cls in _ANY_CLASS_DECL_RE.findall(text):
+            # Row-shape classes (`...Row`, `...RowMap`) only carry columns, which Gate 3 already
+            # compares -- adding them would grow the packet without adding logic to judge.
+            if cls.endswith(("Row", "RowMap")):
+                continue
             if cls != prefix and cls.startswith(prefix) and cls not in found:
                 found.append(cls)
                 if len(found) >= max_classes:
