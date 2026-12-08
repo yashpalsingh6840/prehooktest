@@ -1090,3 +1090,44 @@ export function putDecisionsFile(
     JSON.stringify(decisions, null, 2),
   );
 }
+
+// ---- Benchmark database login (password is held in server memory only) ----
+
+export type DbConnectionState = {
+  defaults: { server: string; database: string; user: string };
+  set: boolean;
+  server: string | null;
+  database: string | null;
+  user: string | null;
+};
+
+export type DbConnectionInput = { server?: string; database?: string; user?: string; password: string };
+
+export function getDbConnection(workspaceId: string): Promise<DbConnectionState> {
+  return fetch(`/api/workspaces/${workspaceId}/db-connection`).then((r) => handle<DbConnectionState>(r));
+}
+
+export function saveDbConnection(workspaceId: string, c: DbConnectionInput): Promise<{ set: boolean }> {
+  return fetch(`/api/workspaces/${workspaceId}/db-connection`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(c),
+  }).then((r) => handle<{ set: boolean }>(r));
+}
+
+export function clearDbConnection(workspaceId: string): Promise<{ set: boolean }> {
+  return fetch(`/api/workspaces/${workspaceId}/db-connection`, { method: "DELETE" }).then((r) =>
+    handle<{ set: boolean }>(r),
+  );
+}
+
+export function testDbConnection(
+  workspaceId: string,
+  c: DbConnectionInput,
+): Promise<{ ok: boolean; message: string }> {
+  return fetch(`/api/workspaces/${workspaceId}/db-connection/test`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(c),
+  }).then((r) => handle<{ ok: boolean; message: string }>(r));
+}

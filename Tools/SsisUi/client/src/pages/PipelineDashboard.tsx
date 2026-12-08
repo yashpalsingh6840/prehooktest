@@ -22,6 +22,7 @@ import NavIcon from "../components/NavIcon";
 import ApplyFillsModal from "../components/ApplyFillsModal";
 import ApplyTestsModal from "../components/ApplyTestsModal";
 import AiReviewModal from "../components/AiReviewModal";
+import BenchDbModal from "../components/BenchDbModal";
 import AdvisoryModal, { advisoryStatusText, readAdvisoryScope } from "../components/AdvisoryModal";
 import { formatDateTime } from "../utils/formatDateTime";
 
@@ -233,6 +234,7 @@ export default function PipelineDashboard({
   const [showApplyTests, setShowApplyTests] = useState(false);
   const [showAiReview, setShowAiReview] = useState(false);
   const [showAdvisory, setShowAdvisory] = useState(false);
+  const [showBenchDb, setShowBenchDb] = useState(false);
 
   const { data: runs } = useQuery({
     queryKey: ["runs", workspace.id],
@@ -309,6 +311,7 @@ export default function PipelineDashboard({
       {showAiReview && (
         <AiReviewModal workspace={workspace} onClose={() => setShowAiReview(false)} />
       )}
+      {showBenchDb && <BenchDbModal workspace={workspace} onClose={() => setShowBenchDb(false)} />}
       {showAdvisory && (
         <AdvisoryModal workspace={workspace} onClose={() => setShowAdvisory(false)} />
       )}
@@ -418,12 +421,13 @@ export default function PipelineDashboard({
                     secondary={
                       step === "bench"
                         ? {
-                            label: STEP_LABELS["bench-baseline"],
+                            label: "Save baseline",
                             title: "Run the benchmark and save its results as the baseline",
                             onRun: () => runMutation.mutate({ step: "bench-baseline" }),
                           }
                         : undefined
                     }
+                    onDb={step === "bench" ? () => setShowBenchDb(true) : undefined}
                     workspaceId={workspace.id}
                     outputPath={workspace.outputPath}
                     onRun={() =>
@@ -499,6 +503,7 @@ function StepCard({
   disabled,
   blockedReason,
   secondary,
+  onDb,
   workspaceId,
   outputPath,
   onRun,
@@ -515,6 +520,8 @@ function StepCard({
   blockedReason: string | null;
   /** An optional small second action under the main button (e.g. Save as baseline). */
   secondary?: { label: string; title: string; onRun: () => void };
+  /** Opens the database-login form (Benchmark only). */
+  onDb?: () => void;
   workspaceId: string;
   outputPath: string;
   onRun: () => void;
@@ -609,6 +616,7 @@ function StepCard({
       ) : (
         <div className="text-xs text-gray-400">never run</div>
       )}
+      <div className={secondary ? "flex gap-2" : "contents"}>
       {onCancel ? (
         <button
           className="rounded border border-red-500 bg-white px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
@@ -621,6 +629,8 @@ function StepCard({
       ) : (
         <button
           className={`rounded border bg-white px-3 py-1.5 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 ${
+            secondary ? "min-w-0 flex-1" : ""
+          } ${
             PHASE2_STEPS.has(step) ? "border-teal-500 text-teal-700 hover:bg-teal-50" : "border-blue-500 text-blue-700 hover:bg-blue-50"
           }`}
           onClick={onRun}
@@ -636,7 +646,7 @@ function StepCard({
       {secondary && !onCancel && (
         <button
           type="button"
-          className="rounded border border-gray-300 bg-white px-3 py-1 text-xs font-medium text-gray-600 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+          className="min-w-0 flex-1 whitespace-nowrap rounded border border-gray-300 bg-white px-2 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
           onClick={secondary.onRun}
           disabled={disabled || !!blockedReason}
           title={secondary.title}
@@ -644,6 +654,17 @@ function StepCard({
           {secondary.label}
         </button>
       )}
+      {onDb && !onCancel && (
+        <button
+          type="button"
+          className="rounded border border-gray-300 bg-white px-2 py-1.5 text-xs text-gray-600 hover:bg-gray-50"
+          onClick={onDb}
+          title="Database login used when Benchmark runs the generated packages"
+        >
+          DB
+        </button>
+      )}
+      </div>
     </div>
   );
 }

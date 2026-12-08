@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { db } from "../db.js";
 import type { Workspace } from "../routes/workspaces.js";
 import { buildCommands, STEPS, type ResolvedCommand, type Step } from "./commands.js";
+import { buildDbEnv } from "./dbConnection.js";
 import { interpretExitCode, type RunStatus } from "./exitCodes.js";
 import { TOOLS_ROOT } from "./toolResolver.js";
 
@@ -94,6 +95,12 @@ export function startRun(
   // Throws (e.g. a package's .dtsx cannot be found) before anything is
   // recorded, so the route can report it as a plain 400.
   const commands = buildCommands(ws, step, pkg);
+  // Benchmark runs the generated exes, which need the database login. It comes from
+  // memory (set in the UI), never from the command line, so it cannot reach a log.
+  if (step === "bench" || step === "bench-baseline") {
+    const dbEnv = buildDbEnv(ws);
+    if (Object.keys(dbEnv).length > 0) for (const c of commands) c.env = { ...c.env, ...dbEnv };
+  }
 
   const logDir = path.join(ws.outputPath, ".ssisui-logs");
   fs.mkdirSync(logDir, { recursive: true });
@@ -144,6 +151,7 @@ function runCommandAt(
     cwd: cmd.cwd ?? path.join(TOOLS_ROOT, "SsisExtractor"),
     shell: false,
     windowsHide: true,
+    env: cmd.env ? { ...process.env, ...cmd.env } : process.env,
   });
   liveProcesses.set(id, child);
 

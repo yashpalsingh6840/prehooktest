@@ -8,6 +8,7 @@ import fillsRouter from "./routes/fills.js";
 import settingsRouter from "./routes/settings.js";
 import systemRouter from "./routes/system.js";
 import advisoryRouter from "./routes/advisory.js";
+import dbConnectionRouter from "./routes/dbConnection.js";
 
 const app = express();
 const PORT = Number(process.env.SSISUI_PORT ?? 5174);
@@ -25,6 +26,7 @@ app.use("/api/workspaces/:id/artifacts", artifactsRouter);
 app.use("/api/workspaces/:id/fills", fillsRouter);
 app.use("/api/workspaces/:id/system", systemRouter);
 app.use("/api/workspaces/:id/advisory", advisoryRouter);
+app.use("/api/workspaces/:id/db-connection", dbConnectionRouter);
 app.use("/api/settings", settingsRouter);
 
 app.listen(PORT, () => {

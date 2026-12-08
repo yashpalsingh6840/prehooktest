@@ -49,6 +49,8 @@ export type ResolvedCommand = {
   command: string;
   args: string[];
   cwd?: string;
+  /** Extra environment variables for this process only (e.g. the benchmark database login). */
+  env?: Record<string, string>;
   bootstrap?: boolean;
   /** Set on a publish bootstrap: builds the commands to run once it succeeds (the
    * published exe now exists, so the real step resolves to it instead of dotnet run). */
