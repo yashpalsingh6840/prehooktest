@@ -163,8 +163,9 @@ def _scan_lookup_cache(text: str, file_path: str) -> list[CodegenSqlItem]:
 
 
 _ERROR_HANDLER_SQL_RE = re.compile(
-    r'ExecuteSqlWithoutTransactionAsync\(\s*(?P<sql>' + _CS_STRING_LITERAL + r')\s*,\s*'
-    r'CancellationToken\.None\);\s*handlersRun\.Add\(\s*"(?P<name>[^"]+)"\s*\)',
+    r'ExecuteSqlWithoutTransactionAsync\(\s*(?P<sql>' + _CS_STRING_LITERAL
+    + r'(?:\s*\+\s*' + _CS_STRING_LITERAL + r')*)\s*,\s*'
+    r'CancellationToken\.None\s*\)\s*;\s*handlersRun\.Add\(\s*"(?P<name>[^"]+)"\s*\)',
     re.DOTALL,
 )
 
@@ -174,7 +175,8 @@ def _scan_error_handler_sql(text: str, file_path: str) -> list[CodegenSqlItem]:
     for m in _ERROR_HANDLER_SQL_RE.finditer(text):
         items.append(CodegenSqlItem(
             file_path=file_path, object_name=m.group("name"), shape="ErrorHandlerSql",
-            kind=SqlKind.STATEMENT, sql_text=_unescape_cs_string(m.group("sql")),
+            kind=SqlKind.STATEMENT,
+            sql_text="".join(_extract_literal_segments(m.group("sql"))),
             evidence="Failure-handler Execute SQL Task, inlined as an ExecuteSqlWithoutTransactionAsync call.",
         ))
     return items
