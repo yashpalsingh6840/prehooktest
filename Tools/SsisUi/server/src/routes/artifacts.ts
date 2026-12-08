@@ -17,6 +17,7 @@ import {
   summarizeValidation,
   validationStatus,
 } from "../parsers/gateReports.js";
+import { buildValidationTriage } from "../parsers/validationTriage.js";
 import { buildApplyFillsInstructions } from "../pipeline/applyFillsInstructions.js";
 import { buildApplyTestsInstructions } from "../pipeline/applyTestsInstructions.js";
 
@@ -125,6 +126,12 @@ router.get("/validation", (req, res) => {
   res.json(summarizeValidation(ws.outputPath));
 });
 
+// Validation findings sorted into new / known / by-design / unreviewed (read-only).
+router.get("/validation-triage", (req, res) => {
+  const ws = requireWorkspace(req, res);
+  if (!ws) return;
+  res.json(buildValidationTriage(ws.outputPath, genOut(ws.outputPath)));
+});
 router.get("/validation/:pkg", (req, res) => {
   const ws = requireWorkspace(req, res);
   if (!ws) return;
