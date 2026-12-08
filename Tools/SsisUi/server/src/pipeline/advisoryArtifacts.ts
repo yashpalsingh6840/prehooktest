@@ -38,6 +38,12 @@ export const ADVISORY_ARTIFACTS: readonly FixedArtifact[] = [
     writtenBy: "ssisx advisory-pack",
   },
   {
+    path: "advisory/coverage.json",
+    purpose:
+      "Per-package own generated-code test coverage against the 80% target, with the least-covered methods; the Tests focus and the Coverage section read it.",
+    writtenBy: "ssisx advisory-pack",
+  },
+  {
     path: "advisory/PLAN.md",
     purpose:
       "Human-readable improvement plan, ordered by value and risk, explaining each proposed chunk and why.",

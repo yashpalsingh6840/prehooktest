@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace Ssis.Extract.Cli;
@@ -12,7 +13,8 @@ namespace Ssis.Extract.Cli;
 /// <list type="bullet">
 /// <item><c>context/&lt;Package&gt;.md</c>: file index, the matching svk walkthrough, gaps by tier, and anti-pattern findings.</item>
 /// <item><c>context/PORTFOLIO.md</c>: package list, totals, and the shared Etl.Core runtime.</item>
-/// <item><c>findings.json</c>: every anti-pattern hit, plus <c>inputHash</c> (SHA256 over every scanned file, in order).</item>
+/// <item><c>findings.json</c>: every anti-pattern hit (category <c>maintainability</c> included), plus <c>inputHash</c> (SHA256 over every scanned file, in order).</item>
+/// <item><c>coverage.json</c>: own generated-code line and branch coverage per package, plus the lowest-covered methods. A scoped run keeps other packages' entries.</item>
 /// </list>
 /// <c>--out</c> is the pipeline root holding <c>gen/generate</c>. A folder that IS the generate root
 /// (it holds <c>&lt;Package&gt;/</c> folders directly) is also accepted. Read-only outside <c>advisory/</c>.
@@ -152,6 +154,17 @@ internal static class AdvisoryPackCommand
 
         var freshFindings = allPackages.SelectMany(p => ScanPackage(p, perPackage[p])).ToList();
 
+        // Coverage: fresh for the selected packages. A scoped run keeps every other package's entry as it was.
+        var coveragePath = Path.Combine(advisoryDir, "coverage.json");
+        var existingCoverage = scopeAll ? null : ReadExistingCoverage(coveragePath);
+        if (!scopeAll && existingCoverage is null && File.Exists(coveragePath))
+        {
+            Console.Error.WriteLine($"error: '{coveragePath}' exists but is not valid coverage JSON. " +
+                                    "Fix or delete it, or run without --package to rewrite it.");
+            return ExitCodes.UsageOrInputError;
+        }
+        var freshCoverage = selected.ToDictionary(p => p, p => AdvisoryCoverage.Compute(genRoot, p), StringComparer.Ordinal);
+
         // Scope-only outputs: a full run regenerates context/ from scratch (no stale files survive); a
         // scoped run only (re)writes its own packages' files and leaves every other package's alone.
         if (scopeAll && Directory.Exists(contextDir)) Directory.Delete(contextDir, recursive: true);
@@ -161,7 +174,8 @@ internal static class AdvisoryPackCommand
         foreach (var package in selected)
         {
             var text = BuildPackageContext(package, perPackage[package], walkthroughDir, gapsByPackage,
-                freshFindings.Where(f => f.Package == package).ToList());
+                freshFindings.Where(f => f.Package == package).ToList(), freshCoverage[package],
+                File.Exists(Path.Combine(outDir, "coverage-gaps", package + ".md")));
             File.WriteAllText(Path.Combine(contextDir, package + ".md"), text, new UTF8Encoding(false));
             sizes.Add((package + ".md", text.Length));
         }
@@ -170,7 +184,9 @@ internal static class AdvisoryPackCommand
             .Where(p => File.Exists(Path.Combine(contextDir, p + ".md")))
             .ToHashSet(StringComparer.Ordinal);
 
-        var portfolio = BuildPortfolio(outDir, genRoot, allPackages, perPackage, contextWritten);
+        var coverageCells = allPackages.ToDictionary(p => p,
+            p => CoverageCell(p, freshCoverage, existingCoverage), StringComparer.Ordinal);
+        var portfolio = BuildPortfolio(outDir, genRoot, allPackages, perPackage, contextWritten, coverageCells);
         File.WriteAllText(Path.Combine(contextDir, "PORTFOLIO.md"), portfolio, new UTF8Encoding(false));
         sizes.Add(("PORTFOLIO.md", portfolio.Length));
 
@@ -216,8 +232,29 @@ internal static class AdvisoryPackCommand
         });
         File.WriteAllText(findingsPath, json + "\n", new UTF8Encoding(false));
 
+        // coverage.json: selected packages always get an entry (a missing run is recorded, not skipped).
+        var coverageEntries = new SortedDictionary<string, object>(StringComparer.Ordinal);
+        if (existingCoverage is not null)
+            foreach (var (name, element) in existingCoverage)
+                if (!selectedSet.Contains(name)) coverageEntries[name] = element;
+        foreach (var p in selected)
+            coverageEntries[p] = ToCoverageJson(freshCoverage[p]);
+        var coverageJson = JsonSerializer.Serialize(
+            new CoverageDocument(DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
+                AdvisoryCoverage.Target, coverageEntries.Values.ToList()),
+            new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        File.WriteAllText(coveragePath, coverageJson + "\n", new UTF8Encoding(false));
+
         Console.WriteLine($"  scanned {allFiles.Count} file(s) in {allPackages.Count} package(s), inputHash {inputHash}");
         Console.WriteLine($"  findings written for {string.Join(", ", selected)}; {rows.Count} finding(s) in total.");
+        foreach (var p in selected)
+        {
+            var c = freshCoverage[p];
+            Console.WriteLine(c.OwnLinePct is { } pct
+                ? $"  coverage {p}: own line {pct.ToString("F1", CultureInfo.InvariantCulture)}% (target {AdvisoryCoverage.Target}%)"
+                : $"  coverage {p}: {c.Reason}");
+        }
+        Console.WriteLine($"  wrote {coveragePath}");
         Console.WriteLine("  context file sizes (chars):");
         foreach (var (name, chars) in sizes)
             Console.WriteLine($"    {name}: {chars}");
@@ -385,6 +422,12 @@ internal static class AdvisoryPackCommand
         var batchMentioned = files.Any(f => f.Lines.Any(l => l.Contains("BatchSize", StringComparison.Ordinal)));
         if (trigger.File is not null && !batchMentioned)
             Add("NO-BATCH-SETTINGS", "perf", "info", trigger.File, trigger.Index + 1, trigger.Line);
+
+        // MAINTAINABILITY: LONG-METHOD, DUPLICATE-BLOCK, MAGIC-NUMBER (informational, capped per rule).
+        var scanned = files.Select(f => new ScannedLines(f.RelPath, f.Lines)).ToList();
+        foreach (var hit in AdvisoryMaintainability.Scan(scanned))
+            findings.Add(new Finding($"{hit.Rule}:{package}:{hit.File}:{hit.Line}", package, hit.File, hit.Line,
+                hit.Rule, "maintainability", "info", Snippet(hit.Snippet)));
 
         return findings;
     }
@@ -558,7 +601,8 @@ internal static class AdvisoryPackCommand
     // ---- outputs ----------------------------------------------------------------------------
 
     private static string BuildPackageContext(string package, List<SourceFile> files, string? walkthroughDir,
-        Dictionary<string, List<GapRow>> gapsByPackage, List<Finding> findings)
+        Dictionary<string, List<GapRow>> gapsByPackage, List<Finding> findings, CoverageRecord coverage,
+        bool hasCoveragePacket)
     {
         var sb = new StringBuilder();
         var totalLines = files.Sum(f => f.Lines.Length);
@@ -604,6 +648,8 @@ internal static class AdvisoryPackCommand
             sb.Append('\n');
         }
 
+        AppendCoverageSection(sb, package, coverage, hasCoveragePacket);
+
         sb.Append("## Anti-pattern findings\n\n");
         if (findings.Count == 0) sb.Append("_No anti-pattern findings._\n");
         else
@@ -614,6 +660,102 @@ internal static class AdvisoryPackCommand
         return sb.ToString();
     }
 
+    // ---- coverage ---------------------------------------------------------------------------
+
+    private sealed record CoveragePackageJson(
+        string Name,
+        double? OwnLinePct,
+        double? OwnBranchPct,
+        bool MeetsTarget,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason,
+        IReadOnlyList<MethodCoverage> LowestMethods);
+
+    private sealed record CoverageDocument(string GeneratedAt, int Target, List<object> Packages);
+
+    private static CoveragePackageJson ToCoverageJson(CoverageRecord c) =>
+        new(c.Package, c.OwnLinePct, c.OwnBranchPct, c.MeetsTarget, c.Reason, c.LowestMethods);
+
+    /// <summary>
+    /// Reads an existing coverage.json as name -> entry, keeping each entry's own JSON so a scoped run
+    /// re-emits other packages' entries unchanged. Returns null when the file is not a coverage document.
+    /// </summary>
+    private static Dictionary<string, JsonElement>? ReadExistingCoverage(string path)
+    {
+        if (!File.Exists(path)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("packages", out var list) ||
+                list.ValueKind != JsonValueKind.Array)
+                return null;
+
+            var result = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            foreach (var element in list.EnumerateArray())
+            {
+                var name = JsonField(element, "name");
+                if (name is null) return null;
+                result[name] = element.Clone();
+            }
+            return result;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The portfolio's coverage cell: a fresh figure, a kept figure from coverage.json, or the reason none exists.</summary>
+    private static string CoverageCell(string package, Dictionary<string, CoverageRecord> fresh,
+        Dictionary<string, JsonElement>? existing)
+    {
+        if (fresh.TryGetValue(package, out var record))
+            return record.OwnLinePct is { } p ? $"{FormatOne(p)}%" : record.Reason ?? "no coverage run yet";
+
+        if (existing is not null && existing.TryGetValue(package, out var element))
+        {
+            if (element.TryGetProperty("ownLinePct", out var pct) && pct.ValueKind == JsonValueKind.Number)
+                return $"{FormatOne(pct.GetDouble())}%";
+            return JsonField(element, "reason") ?? "no coverage run yet";
+        }
+        return "no coverage run yet";
+    }
+
+    private static void AppendCoverageSection(StringBuilder sb, string package, CoverageRecord coverage, bool hasPacket)
+    {
+        sb.Append("## Test coverage\n\n");
+        if (!coverage.HasRun)
+        {
+            sb.Append($"_No coverage run yet. Run `dotnet test --collect:\"XPlat Code Coverage\"` in `generate/{package}.Tests` first._\n\n");
+            return;
+        }
+        if (coverage.OwnLinePct is not { } pct)
+        {
+            sb.Append($"_{coverage.Reason ?? "no generated-code lines matched"}._\n\n");
+            return;
+        }
+
+        var gap = Math.Max(0.0, AdvisoryCoverage.Target - pct);
+        sb.Append($"- Own generated-code line coverage: {FormatOne(pct)}% (target {AdvisoryCoverage.Target}%, gap {FormatOne(gap)} points)\n");
+        sb.Append($"- Own generated-code branch coverage: {(coverage.OwnBranchPct is { } b ? FormatOne(b) + "%" : "not measured")}\n");
+        if (hasPacket)
+            sb.Append($"- Gap packet: `../../coverage-gaps/{package}.md`\n");
+        sb.Append('\n');
+
+        if (coverage.LowestMethods.Count == 0)
+        {
+            sb.Append("_No method has uncovered lines._\n\n");
+            return;
+        }
+        sb.Append($"Lowest-covered methods (up to {AdvisoryCoverage.LowestMethodCount}):\n\n");
+        sb.Append("| Class | Method | File | Uncovered / total lines | Line % |\n|---|---|---|---|---|\n");
+        foreach (var m in coverage.LowestMethods)
+            sb.Append($"| `{m.Class}` | `{m.Method}` | `{m.File}` | {m.UncoveredLines} / {m.TotalLines} | {FormatOne(m.LinePct)}% |\n");
+        sb.Append('\n');
+    }
+
+    private static string FormatOne(double value) => value.ToString("F1", CultureInfo.InvariantCulture);
+
     private static string? FindWalkthrough(string dir, string package)
     {
         return Directory.EnumerateFiles(dir, "*.md")
@@ -623,7 +765,8 @@ internal static class AdvisoryPackCommand
     }
 
     private static string BuildPortfolio(string outDir, string genRoot, List<string> packages,
-        Dictionary<string, List<SourceFile>> perPackage, HashSet<string> contextWritten)
+        Dictionary<string, List<SourceFile>> perPackage, HashSet<string> contextWritten,
+        Dictionary<string, string> coverageCells)
     {
         var sb = new StringBuilder();
         var relGen = Path.GetRelativePath(outDir, genRoot).Replace('\\', '/');
@@ -633,12 +776,12 @@ internal static class AdvisoryPackCommand
         sb.Append("# Portfolio\n\n");
         sb.Append($"- Generated packages: {packages.Count}\n");
         sb.Append($"- Generated .cs files (bin/obj and .Tests excluded): {totalFiles}, {totalLines} lines\n\n");
-        sb.Append("## Packages\n\n| Package | Files | Lines | Context written |\n|---|---|---|---|\n");
+        sb.Append("## Packages\n\n| Package | Files | Lines | Context written | Own line coverage |\n|---|---|---|---|---|\n");
         foreach (var package in packages)
         {
             var files = perPackage[package];
             var written = contextWritten.Contains(package) ? "yes" : "no";
-            sb.Append($"| `{package}` | {files.Count} | {files.Sum(f => f.Lines.Length)} | {written} |\n");
+            sb.Append($"| `{package}` | {files.Count} | {files.Sum(f => f.Lines.Length)} | {written} | {coverageCells[package]} |\n");
         }
         sb.Append('\n');
 

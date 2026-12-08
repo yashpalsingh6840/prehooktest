@@ -471,7 +471,10 @@ export function getApplyTestsInstructions(
 
 export type AdvisoryChunkStatus = "pending" | "approved" | "applied" | "failed" | "skipped";
 export type AdvisoryChunkWritableStatus = "pending" | "approved" | "skipped";
-export type AdvisoryCategory = "perf" | "robustness" | "readability" | "test";
+export type AdvisoryCategory = "perf" | "robustness" | "maintainability" | "test";
+/** The review dimensions the popup can focus on. */
+export type AdvisoryFocus = "perf" | "robustness" | "maintainability" | "test";
+export const ADVISORY_FOCUS_ALL: AdvisoryFocus[] = ["perf", "robustness", "maintainability", "test"];
 export type AdvisorySeverity = "info" | "warning" | "high";
 export type AdvisoryRisk = "low" | "medium" | "high";
 export type AdvisoryHome = "emitter" | "appsettings" | "fill" | "etl-core";
@@ -492,6 +495,9 @@ export type AdvisoryChunk = {
   files: string[];
   instruction: string;
   verification: string;
+  /** Required for a code-changing chunk; legacy plans read as required:false. */
+  tests: { required: boolean; description: string; files: string[] };
+  coverageImpact?: string;
   status: AdvisoryChunkStatus;
 };
 
@@ -548,6 +554,25 @@ export type AdvisoryResult = {
   staleReason: string | null;
   /** Null until a bench run has written bench-latest.json. */
   bench: BenchSummary | null;
+  /** Own-code coverage per package vs the target; filtered to the scope. */
+  coverage: AdvisoryCoverage;
+  /** The review dimensions the instruction body was built for. */
+  focus: AdvisoryFocus[];
+};
+
+export type AdvisoryCoveragePackage = {
+  name: string;
+  ownLinePct: number | null;
+  ownBranchPct: number | null;
+  meetsTarget: boolean;
+  reason: string | null;
+};
+
+export type AdvisoryCoverage = {
+  target: number;
+  /** False until the Coverage step has written advisory/coverage.json. */
+  available: boolean;
+  packages: AdvisoryCoveragePackage[];
 };
 
 /** Who writes an advisory artifact. Listed in pipeline order. */
@@ -586,9 +611,12 @@ export function getAdvisory(
   workspaceId: string,
   pkg?: string | null,
   assistant: "claude" | "copilot" = "claude",
+  focus: AdvisoryFocus[] = ADVISORY_FOCUS_ALL,
 ): Promise<AdvisoryResult> {
   const params = new URLSearchParams({ assistant });
   if (pkg) params.set("package", pkg);
+  // Sending every dimension is the same as sending none; only narrow it when needed.
+  if (focus.length > 0 && focus.length < ADVISORY_FOCUS_ALL.length) params.set("focus", focus.join(","));
   return fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/advisory?${params}`).then((r) =>
     handle<AdvisoryResult>(r),
   );

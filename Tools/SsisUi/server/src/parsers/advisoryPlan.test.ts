@@ -174,3 +174,43 @@ test("readAdvisoryFindings reports packAvailable:false when findings.json is abs
   assert.equal(s.packAvailable, false);
   assert.equal(s.findingsCount, 0);
 });
+
+test("a legacy 'readability' category is read back as maintainability", () => {
+  const legacy = { ...VALID_PLAN, chunks: [{ ...VALID_CHUNK, category: "readability" }] };
+  const r = parseAdvisoryPlan(JSON.stringify(legacy));
+  assert.equal(r.ok, true);
+  if (r.ok) assert.equal(r.plan.chunks[0].category, "maintainability");
+});
+
+test("maintainability and test are accepted categories; an unknown one is rejected", () => {
+  for (const category of ["maintainability", "test"]) {
+    const r = parseAdvisoryPlan(JSON.stringify({ ...VALID_PLAN, chunks: [{ ...VALID_CHUNK, category }] }));
+    assert.equal(r.ok, true, category);
+  }
+  const bad = parseAdvisoryPlan(JSON.stringify({ ...VALID_PLAN, chunks: [{ ...VALID_CHUNK, category: "style" }] }));
+  assert.equal(bad.ok, false);
+});
+
+test("a legacy chunk with no tests field defaults to tests.required=false; coverageImpact stays optional", () => {
+  const r = parseAdvisoryPlan(JSON.stringify(VALID_PLAN));
+  assert.equal(r.ok, true);
+  if (r.ok) {
+    assert.deepEqual(r.plan.chunks[0].tests, { required: false, description: "", files: [] });
+    assert.equal(r.plan.chunks[0].coverageImpact, undefined);
+  }
+});
+
+test("tests and coverageImpact are read when present", () => {
+  const chunk = {
+    ...VALID_CHUNK,
+    tests: { required: true, description: "round trip", files: ["X.Tests/A.cs"] },
+    coverageImpact: "+4 lines",
+  };
+  const r = parseAdvisoryPlan(JSON.stringify({ ...VALID_PLAN, chunks: [chunk] }));
+  assert.equal(r.ok, true);
+  if (r.ok) {
+    assert.equal(r.plan.chunks[0].tests.required, true);
+    assert.deepEqual(r.plan.chunks[0].tests.files, ["X.Tests/A.cs"]);
+    assert.equal(r.plan.chunks[0].coverageImpact, "+4 lines");
+  }
+});

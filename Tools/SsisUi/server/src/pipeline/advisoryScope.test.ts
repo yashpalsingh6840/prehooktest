@@ -18,7 +18,8 @@ function chunk(id: string, pkg: string, status: AdvisoryChunk["status"]): Adviso
   return {
     id, title: id, package: pkg, category: "perf", severity: "info", estimatedGain: "x",
     risk: "low", behaviourPreserving: true, needsDecision: false, home: "emitter",
-    model: "haiku", files: [], instruction: "i", verification: "v", status,
+    model: "haiku", files: [], instruction: "i", verification: "v",
+    tests: { required: false, description: "", files: [] }, status,
   };
 }
 

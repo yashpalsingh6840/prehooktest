@@ -1,6 +1,11 @@
 import path from "node:path";
 import type { Workspace } from "../routes/workspaces.js";
-import type { AdvisoryPlan } from "../parsers/advisoryPlan.js";
+import {
+  ADVISORY_COVERAGE_TARGET,
+  ADVISORY_FOCUS,
+  type AdvisoryFocus,
+  type AdvisoryPlan,
+} from "../parsers/advisoryPlan.js";
 import { resolveSsisx } from "./toolResolver.js";
 import {
   buildAiInstructions,
@@ -37,6 +42,44 @@ export type AdvisoryAssistant = "claude" | "copilot";
 export function parseAdvisoryAssistant(raw: unknown): AdvisoryAssistant | null {
   if (raw === undefined) return "claude";
   return raw === "claude" || raw === "copilot" ? raw : null;
+}
+
+/** Every review dimension; the default focus. */
+export const ALL_ADVISORY_FOCUS: readonly AdvisoryFocus[] = ADVISORY_FOCUS;
+
+/**
+ * Parses `?focus=perf,test` (a comma list, or a repeated query key). Absent or
+ * empty means every dimension. An unknown name is refused (null) rather than
+ * silently dropped, so a typo never narrows or widens the review unnoticed.
+ */
+export function parseAdvisoryFocus(raw: unknown): AdvisoryFocus[] | null {
+  if (raw === undefined) return [...ALL_ADVISORY_FOCUS];
+  let parts: string[];
+  if (typeof raw === "string") parts = [raw];
+  else if (Array.isArray(raw) && raw.every((r) => typeof r === "string")) parts = raw as string[];
+  else return null;
+  const names = parts
+    .flatMap((p) => p.split(","))
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+  if (names.length === 0) return [...ALL_ADVISORY_FOCUS];
+  const out: AdvisoryFocus[] = [];
+  for (const name of names) {
+    if (!(ADVISORY_FOCUS as readonly string[]).includes(name)) return null;
+    if (!out.includes(name as AdvisoryFocus)) out.push(name as AdvisoryFocus);
+  }
+  return out;
+}
+
+const FOCUS_LABEL: Record<AdvisoryFocus, string> = {
+  perf: "perf",
+  robustness: "robustness",
+  maintainability: "maintainability",
+  test: "test",
+};
+
+function focusRule(focus: readonly AdvisoryFocus[]): string {
+  return `2. Review ONLY these dimensions: ${focus.map((f) => FOCUS_LABEL[f]).join(", ")}. Do not propose a chunk in any other category, even if you notice a problem in one.`;
 }
 
 const MODEL_PICKER_GUIDE =
@@ -102,8 +145,13 @@ function summarize(
  * reads only that package's context and writes only that package's chunks,
  * leaving every other package's chunks and PLAN.md section untouched.
  */
-function planFrame(scope: string | undefined, assistant: AdvisoryAssistant): InstructionFrame<AdvisoryPackageSummary> {
+function planFrame(
+  scope: string | undefined,
+  assistant: AdvisoryAssistant,
+  focus: readonly AdvisoryFocus[],
+): InstructionFrame<AdvisoryPackageSummary> {
   const scoped = scope !== undefined;
+  const testFocus = focus.includes("test");
   return {
     title: scoped ? `AI advisory: plan for package ${scope}` : "AI advisory: plan",
     noPackagesLine: scoped
@@ -117,28 +165,33 @@ function planFrame(scope: string | undefined, assistant: AdvisoryAssistant): Ins
         ? `1. Review ONLY package ${scope}: read ONLY ${path.join(advisoryDir, "context", `${scope}.md`)} and the findings in ${path.join(advisoryDir, "findings.json")} whose "package" is ${scope}. Do not open any other package's context file or findings. Open any other file only when you explicitly justify why in PLAN.md.`
         : `1. Read ONLY ${path.join(advisoryDir, "context")}\\*.md (one per package, plus PORTFOLIO.md) and the files listed in ${path.join(advisoryDir, "findings.json")}. Open any other file only when you explicitly justify why in PLAN.md.`;
       const outputRule = scoped
-        ? `2. Write two files in ${advisoryDir}: PLAN.md (for the human, explaining each chunk and why) and plan.json (machine-readable, schema below). Every chunk you write starts with status "pending". plan.json is shared by every package: APPEND the new chunks for ${scope} and replace only the existing chunks whose package is ${scope}. Never delete, edit or reorder another package's chunks. In PLAN.md, replace only the section for ${scope} and keep every other section.`
-        : `2. Write two files in ${advisoryDir}: PLAN.md (for the human, explaining each chunk and why) and plan.json (machine-readable, schema below). Every chunk in plan.json starts with status "pending".`;
+        ? `3. Write two files in ${advisoryDir}: PLAN.md (for the human, explaining each chunk and why) and plan.json (machine-readable, schema below). Every chunk you write starts with status "pending". plan.json is shared by every package: APPEND the new chunks for ${scope} and replace only the existing chunks whose package is ${scope}. Never delete, edit or reorder another package's chunks. In PLAN.md, replace only the section for ${scope} and keep every other section.`
+        : `3. Write two files in ${advisoryDir}: PLAN.md (for the human, explaining each chunk and why) and plan.json (machine-readable, schema below). Every chunk in plan.json starts with status "pending".`;
+      const coverageRule = `8. Test coverage: read the "## Test coverage" section of ${scoped ? path.join(advisoryDir, "context", `${scope}.md`) : path.join(advisoryDir, "context", "<Package>.md")} and ${path.join(advisoryDir, "coverage.json")} (target ${ADVISORY_COVERAGE_TARGET}%). For every package whose ownLinePct is below ${ADVISORY_COVERAGE_TARGET}, propose test chunks (category "test", model "haiku") that name the exact uncovered methods from that package's lowestMethods, one chunk per package. A package with no coverage number yet (null) gets no chunk; say so in PLAN.md. When coverage is blocked structurally (a script seam, real file I/O, a Lookup preload with no fake override), do NOT pile on tests: propose an EMITTER chunk (home "emitter") that removes the blocker instead.`;
+      const testsRule = `9. Every chunk that adds or changes code must fill "tests": {"required": true, "description": "which test proves the change", "files": [the test files it adds or updates]} and "coverageImpact": a one-line prediction of the package's own-code coverage change. A chunk that changes no code sets tests.required to false.`;
       return [
         contextRule,
+        focusRule(focus),
         outputRule,
-        "3. Classify every finding's home. Each chunk's \"home\" must be one of:",
+        "4. Classify every finding's home. Each chunk's \"home\" must be one of:",
         "   - emitter: a change to the generator's own emitter code (Ssis.Extract.Codegen). Use this for generated-code improvements.",
         "   - appsettings: a runtime configuration value in appsettings.json.",
         `   - fill: a hand-written fill under ${ws.fillsPath}.`,
         "   - etl-core: the shared runtime library Tools/Etl.Core.",
         `   NEVER propose editing only ${genOut}\\generate\\ to fix something. That tree is regenerated from scratch, so the change would vanish. Every fix to generated code must go through the emitter, appsettings, a fill, or Etl.Core.`,
-        "4. Split the work into small, independent chunks. Each chunk must be buildable and testable on its own. Choose the model per chunk:",
+        "5. Split the work into small, independent chunks. Each chunk must be buildable and testable on its own. Choose the model per chunk:",
         "   - haiku: mechanical, single-file edits with no judgement (renames, config values, comments).",
         "   - sonnet: emitter changes or anything spanning several files.",
         "   - opus: semantic changes, such as anything touching the transaction model, concurrency, or data-loss paths. Also set needsDecision true for these so a human confirms them first.",
-        "5. Every perf finding needs a verification method in its chunk: a benchmark re-run with the before/after numbers recorded, or a no-output-diff check against the golden files. A perf claim with no verification is not acceptable.",
-        "6. Set behaviourPreserving=false only when the chunk intentionally changes observable behaviour, and then needsDecision must be true.",
-        "7. STOP after writing PLAN.md and plan.json. Do not implement any chunk in this phase. Wait for a human to set chunk statuses to \"approved\".",
-        "8. Do not commit anything.",
+        "6. Every perf finding needs a verification method in its chunk: a benchmark re-run with the before/after numbers recorded, or a no-output-diff check against the golden files. A perf claim with no verification is not acceptable.",
+        "7. Set behaviourPreserving=false only when the chunk intentionally changes observable behaviour, and then needsDecision must be true.",
+        ...(testFocus ? [coverageRule] : []),
+        testsRule,
+        "10. STOP after writing PLAN.md and plan.json. Do not implement any chunk in this phase. Wait for a human to set chunk statuses to \"approved\".",
+        "11. Do not commit anything.",
         "",
         "plan.json shape:",
-        '{ "generatedAt": "<ISO time>", "inputHash": "<copied from findings.json>", "chunks": [ { "id", "title", "package", "category": "perf|robustness|readability|test", "severity": "info|warning|high", "estimatedGain", "risk": "low|medium|high", "behaviourPreserving", "needsDecision", "home": "emitter|appsettings|fill|etl-core", "model": "haiku|sonnet|opus", "files": [], "instruction", "verification", "status": "pending" } ] }',
+        '{ "generatedAt": "<ISO time>", "inputHash": "<copied from findings.json>", "chunks": [ { "id", "title", "package", "category": "perf|robustness|maintainability|test", "severity": "info|warning|high", "estimatedGain", "risk": "low|medium|high", "behaviourPreserving", "needsDecision", "home": "emitter|appsettings|fill|etl-core", "model": "haiku|sonnet|opus", "files": [], "instruction", "verification", "tests": { "required": true, "description", "files": [] }, "coverageImpact", "status": "pending" } ] }',
       ];
     },
     execution: () => planExecution(assistant),
@@ -157,8 +210,13 @@ function planFrame(scope: string | undefined, assistant: AdvisoryAssistant): Ins
  * The implement frame. Unscoped it implements approved chunks for every package;
  * scoped it implements only the approved chunks whose package is `scope`.
  */
-function implementFrame(scope: string | undefined, assistant: AdvisoryAssistant): InstructionFrame<AdvisoryPackageSummary> {
+function implementFrame(
+  scope: string | undefined,
+  assistant: AdvisoryAssistant,
+  focus: readonly AdvisoryFocus[],
+): InstructionFrame<AdvisoryPackageSummary> {
   const scoped = scope !== undefined;
+  const focusNames = focus.map((f) => FOCUS_LABEL[f]).join(", ");
   return {
     title: scoped ? `AI advisory: implement approved chunks for package ${scope}` : "AI advisory: implement approved chunks",
     noPackagesLine: scoped
@@ -169,12 +227,13 @@ function implementFrame(scope: string | undefined, assistant: AdvisoryAssistant)
       scoped
         ? `1. Implement ONLY chunks whose status is "approved" and whose package is ${scope} in ${path.join(genOut, "advisory", "plan.json")}. Ignore every other chunk, including other packages' approved chunks, even if they look obvious.`
         : `1. Implement ONLY chunks whose status is "approved" in ${path.join(genOut, "advisory", "plan.json")}. Ignore every other chunk, even if it looks obvious.`,
-      "2. One chunk at a time, in the order listed. Finish and verify a chunk before starting the next.",
-      "3. Edit only the files the chunk lists, plus any file you explicitly justify. Respect its \"home\": a generator change goes in the emitter, a fill goes under " + ws.fillsPath + ", never a hand edit under generate\\ alone.",
-      "4. After each chunk, build and run its verification. Build the solution with dotnet build, and run the tests named in the chunk. For perf chunks, record the before and after numbers.",
-      "5. Update that chunk's status in plan.json to \"applied\" on success, or \"failed\" on failure, and write the reason into PLAN.md.",
-      "6. STOP on the first failure. Do not continue to later chunks, and do not try to repair a failed chunk by widening its scope.",
-      "7. Do not commit anything. Leave the changes for the human to review.",
+      `2. Only chunks whose category is in this focus: ${focusNames}. An approved chunk outside it stays approved and is reported, not implemented.`,
+      "3. One chunk at a time, in the order listed. Finish and verify a chunk before starting the next.",
+      "4. Edit only the files the chunk lists, plus any file you explicitly justify. Respect its \"home\": a generator change goes in the emitter, a fill goes under " + ws.fillsPath + ", never a hand edit under generate\\ alone.",
+      "5. A chunk that adds or changes code MUST add or update the tests named in its \"tests\" field in the same chunk. Then build, run the package's tests, and re-run the coverage step for the touched package. Record its ownLinePct before and after in the chunk's result note in PLAN.md.",
+      "6. Set the chunk's status to \"applied\" ONLY if the build is clean, the tests pass AND the package's own coverage did not drop. Otherwise set it to \"failed\" and write the reason into PLAN.md. Perf chunks also record their before and after numbers.",
+      "7. STOP on the first failure. Do not continue to later chunks, and do not try to repair a failed chunk by widening its scope.",
+      "8. Do not commit anything. Leave the changes for the human to review.",
     ],
     execution: () => implementExecution(assistant),
     steps: ({ genOut }) => [
@@ -201,6 +260,7 @@ export function buildAdvisoryPlanInstructions(
   plan: AdvisoryPlan | null,
   scopePackage?: string,
   assistant: AdvisoryAssistant = "claude",
+  focus: readonly AdvisoryFocus[] = ALL_ADVISORY_FOCUS,
 ): AdvisoryInstructions {
   return {
     ...buildAiInstructions(
@@ -209,7 +269,7 @@ export function buildAdvisoryPlanInstructions(
       "advisory-pack",
       summarize(packageNames, findingsByPackage, plan),
       scopePackage === undefined ? undefined : [scopePackage],
-      planFrame(scopePackage, assistant),
+      planFrame(scopePackage, assistant, focus),
     ),
     command: advisoryCommand(genOut),
   };
@@ -226,6 +286,7 @@ export function buildAdvisoryImplementInstructions(
   plan: AdvisoryPlan | null,
   scopePackage?: string,
   assistant: AdvisoryAssistant = "claude",
+  focus: readonly AdvisoryFocus[] = ALL_ADVISORY_FOCUS,
 ): AdvisoryInstructions {
   return {
     ...buildAiInstructions(
@@ -235,7 +296,7 @@ export function buildAdvisoryImplementInstructions(
       // Only packages with approved chunks are in scope for implementation.
       summarize(packageNames, new Map(), plan).filter((p) => p.approved > 0),
       scopePackage === undefined ? undefined : [scopePackage],
-      implementFrame(scopePackage, assistant),
+      implementFrame(scopePackage, assistant, focus),
     ),
     command: advisoryCommand(genOut),
   };

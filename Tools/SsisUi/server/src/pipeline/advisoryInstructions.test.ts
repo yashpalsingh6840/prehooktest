@@ -28,12 +28,14 @@ const PLAN: AdvisoryPlan = {
       id: "C1", title: "t", package: "Package_A", category: "perf", severity: "info",
       estimatedGain: "x", risk: "low", behaviourPreserving: true, needsDecision: false,
       home: "emitter", model: "haiku", files: [], instruction: "i", verification: "v",
+      tests: { required: false, description: "", files: [] },
       status: "approved",
     },
     {
       id: "C2", title: "t", package: "Package_B", category: "robustness", severity: "high",
       estimatedGain: "x", risk: "high", behaviourPreserving: false, needsDecision: true,
       home: "etl-core", model: "opus", files: [], instruction: "i", verification: "v",
+      tests: { required: true, description: "round trip", files: ["Package_B.Tests/X.cs"] },
       status: "pending",
     },
   ],
@@ -190,4 +192,55 @@ test("the default assistant is claude", () => {
   const implicit = buildAdvisoryImplementInstructions(ws, GEN_OUT, ["Package_A"], PLAN).body;
   const explicit = buildAdvisoryImplementInstructions(ws, GEN_OUT, ["Package_A"], PLAN, undefined, "claude").body;
   assert.equal(implicit, explicit);
+});
+
+// --- Focus dimensions, coverage and the tests-with-code rule ------------------
+
+test("parseAdvisoryFocus: absent or empty means every dimension; unknown names are refused", async () => {
+  const { parseAdvisoryFocus } = await import("./advisoryInstructions.js");
+  const all = ["perf", "robustness", "maintainability", "test"];
+  assert.deepEqual(parseAdvisoryFocus(undefined), all);
+  assert.deepEqual(parseAdvisoryFocus(""), all);
+  assert.deepEqual(parseAdvisoryFocus("perf,test"), ["perf", "test"]);
+  assert.deepEqual(parseAdvisoryFocus(["perf", "test,robustness", "perf"]), ["perf", "test", "robustness"]);
+  assert.equal(parseAdvisoryFocus("readability"), null);
+  assert.equal(parseAdvisoryFocus([1]), null);
+});
+
+test("plan instructions with a narrowed focus review ONLY those dimensions and skip the coverage rule", () => {
+  const body = buildAdvisoryPlanInstructions(ws, GEN_OUT, ["Package_A"], new Map(), PLAN, undefined, "claude", ["perf"]).body;
+  assert.match(body, /Review ONLY these dimensions: perf\./);
+  assert.doesNotMatch(body, /Test coverage: read/);
+});
+
+test("plan instructions with every dimension include the coverage rule and name the 80% target", () => {
+  const body = buildAdvisoryPlanInstructions(ws, GEN_OUT, ["Package_A"], new Map(), PLAN).body;
+  assert.match(body, /Review ONLY these dimensions: perf, robustness, maintainability, test\./);
+  assert.match(body, /8\. Test coverage: read the "## Test coverage" section/);
+  assert.match(body, /below 80/);
+  assert.match(body, /lowestMethods/);
+  assert.match(body, /category "test", model "haiku"/);
+  assert.match(body, /EMITTER chunk/);
+});
+
+test("plan instructions require every code-changing chunk to fill tests and coverageImpact", () => {
+  const body = buildAdvisoryPlanInstructions(ws, GEN_OUT, ["Package_A"], new Map(), PLAN, undefined, "claude", ["robustness"]).body;
+  assert.match(body, /must fill "tests"/);
+  assert.match(body, /coverageImpact/);
+  assert.match(body, /"category": "perf\|robustness\|maintainability\|test"/);
+  assert.doesNotMatch(body, /readability/);
+});
+
+test("implement instructions: a code-changing chunk must add its tests and may only be applied if coverage did not drop", () => {
+  const body = buildAdvisoryImplementInstructions(ws, GEN_OUT, ["Package_A"], PLAN).body;
+  assert.match(body, /MUST add or update the tests named in its "tests" field/);
+  assert.match(body, /own coverage did not drop/);
+  assert.match(body, /ONLY if the build is clean/);
+  assert.match(body, /Record its ownLinePct before and after/);
+});
+
+test("implement instructions limit approved chunks to the focused categories", () => {
+  const body = buildAdvisoryImplementInstructions(ws, GEN_OUT, ["Package_A"], PLAN, undefined, "claude", ["test"]).body;
+  assert.match(body, /category is in this focus: test\./);
+  assert.match(body, /stays approved and is reported/);
 });

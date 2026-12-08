@@ -184,4 +184,161 @@ public class AdvisoryPackCommandTests : IDisposable
         Assert.Equal(2, AdvisoryPackCommand.Run(new[] { "--out", _root, "--package", "Nope" }));
         Assert.False(File.Exists(Path.Combine(_root, "advisory", "findings.json")));
     }
+
+    // ---- coverage.json ------------------------------------------------------------------------
+
+    /// <summary>
+    /// Pkg's own classes: Mapping\Foo.cs has 4 lines (2 covered, one of them a branch at 50%) and two
+    /// methods. Etl.Core's class (3 covered lines) sits outside the package and must not count.
+    /// </summary>
+    private const string OwnCobertura = """
+        <coverage line-rate="0.5" branch-rate="0.5" version="1.9" timestamp="0">
+          <packages><package name="x"><classes>
+            <class name="Pkg.Mapping.Foo" filename="Mapping\Foo.cs">
+              <methods>
+                <method name="Load" signature="()"><lines>
+                  <line number="3" hits="1" branch="false" />
+                  <line number="4" hits="0" branch="false" />
+                </lines></method>
+                <method name="Other" signature="()"><lines>
+                  <line number="8" hits="0" branch="false" />
+                </lines></method>
+              </methods>
+              <lines>
+                <line number="3" hits="1" branch="false" />
+                <line number="4" hits="0" branch="false" />
+                <line number="8" hits="0" branch="false" />
+                <line number="9" hits="1" branch="true" condition-coverage="50% (1/2)" />
+              </lines>
+            </class>
+            <class name="Etl.Core.Csv.Thing" filename="..\Etl.Core\Csv\Thing.cs">
+              <lines>
+                <line number="2" hits="1" branch="false" />
+                <line number="3" hits="1" branch="false" />
+                <line number="4" hits="1" branch="false" />
+              </lines>
+            </class>
+          </classes></package></packages>
+        </coverage>
+        """;
+
+    private void WriteCobertura(string xml)
+    {
+        var dir = Path.Combine(_root, "gen", "generate", Package + ".Tests", "TestResults", "run1");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "coverage.cobertura.xml"), xml);
+    }
+
+    private JsonDocument ReadCoverage() =>
+        JsonDocument.Parse(File.ReadAllText(Path.Combine(_root, "advisory", "coverage.json")));
+
+    private static JsonElement PackageEntry(JsonDocument doc, string name) =>
+        doc.RootElement.GetProperty("packages").EnumerateArray()
+            .Single(p => p.GetProperty("name").GetString() == name);
+
+    [Fact]
+    public void Coverage_OwnSplit_ExcludesEtlCore_AndRecordsTheLowestMethods()
+    {
+        WriteFakePipeline();
+        WriteCobertura(OwnCobertura);
+
+        Assert.Equal(0, AdvisoryPackCommand.Run(new[] { "--out", _root }));
+
+        using var doc = ReadCoverage();
+        Assert.Equal(80, doc.RootElement.GetProperty("target").GetInt32());
+        var entry = PackageEntry(doc, Package);
+        Assert.Equal(50.0, entry.GetProperty("ownLinePct").GetDouble());   // 2 of 4; Etl.Core's 3 excluded
+        Assert.Equal(50.0, entry.GetProperty("ownBranchPct").GetDouble()); // 1 of 2 branch conditions
+        Assert.False(entry.GetProperty("meetsTarget").GetBoolean());
+
+        var lowest = entry.GetProperty("lowestMethods").EnumerateArray().ToList();
+        Assert.Equal(2, lowest.Count);
+        Assert.Equal("Other", lowest[0].GetProperty("method").GetString());
+        Assert.Equal(0.0, lowest[0].GetProperty("linePct").GetDouble());
+        Assert.Equal(1, lowest[0].GetProperty("uncoveredLines").GetInt32());
+        Assert.Equal(1, lowest[0].GetProperty("totalLines").GetInt32());
+        Assert.Equal("Mapping/Foo.cs", lowest[0].GetProperty("file").GetString());
+        Assert.Equal("Load", lowest[1].GetProperty("method").GetString());
+    }
+
+    [Fact]
+    public void Coverage_WithNoTestRun_RecordsTheReasonInsteadOfDroppingThePackage()
+    {
+        WriteFakePipeline();
+
+        Assert.Equal(0, AdvisoryPackCommand.Run(new[] { "--out", _root }));
+
+        using var doc = ReadCoverage();
+        var entry = PackageEntry(doc, Package);
+        Assert.Equal(JsonValueKind.Null, entry.GetProperty("ownLinePct").ValueKind);
+        Assert.Equal("no coverage run yet", entry.GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public void Coverage_ScopedRun_KeepsOtherPackagesEntries_AndDoesNotRecomputeThem()
+    {
+        WriteFakePipeline();
+        WriteSecondPackage("Pkg2");
+        WriteCobertura(OwnCobertura);
+        Assert.Equal(0, AdvisoryPackCommand.Run(new[] { "--out", _root }));
+
+        // Pkg's figure in the file is now stale relative to its cobertura; a scoped run for Pkg2 must keep it.
+        WriteCobertura(OwnCobertura.Replace("hits=\"0\"", "hits=\"1\""));
+        Assert.Equal(0, AdvisoryPackCommand.Run(new[] { "--out", _root, "--package", "Pkg2" }));
+
+        using var doc = ReadCoverage();
+        Assert.Equal(50.0, PackageEntry(doc, Package).GetProperty("ownLinePct").GetDouble());
+        Assert.Equal("no coverage run yet", PackageEntry(doc, "Pkg2").GetProperty("reason").GetString());
+    }
+
+    // ---- maintainability rules ----------------------------------------------------------------
+
+    private void WriteMaintainabilityFixtures()
+    {
+        var mapping = Path.Combine(_root, "gen", "generate", Package, "Mapping");
+
+        // LONG-METHOD (Big: 89 lines), a const that must NOT trip MAGIC-NUMBER, an expression-bodied
+        // literal and a plain literal that MUST, and a block that repeats 8+ lines of Baz.cs.
+        var big = new System.Text.StringBuilder("namespace Pkg.Mapping;\npublic static class Bar\n{\n    public static int Big()\n    {\n");
+        for (var i = 0; i < 85; i++) big.Append($"        var v{i} = {i};\n");
+        big.Append("        return v0;\n    }\n");
+        big.Append("    public const int Threshold = 9000;\n");
+        big.Append("    public static int Limit() => 5000;\n");
+        big.Append("    public static int Small()\n    {\n        var x = 2500;\n        return x;\n    }\n}\n");
+        File.WriteAllText(Path.Combine(mapping, "Bar.cs"), big.ToString());
+
+        var copy = new System.Text.StringBuilder("namespace Pkg.Mapping;\npublic static class Baz\n{\n    public static void Copy()\n    {\n");
+        for (var i = 0; i < 10; i++) copy.Append($"        var v{i} = {i};\n");
+        copy.Append("    }\n}\n");
+        File.WriteAllText(Path.Combine(mapping, "Baz.cs"), copy.ToString());
+    }
+
+    [Fact]
+    public void Maintainability_DetectsLongMethod_DuplicateBlock_AndMagicNumber()
+    {
+        WriteFakePipeline();
+        WriteMaintainabilityFixtures();
+
+        Assert.Equal(0, AdvisoryPackCommand.Run(new[] { "--out", _root }));
+
+        using var doc = ReadFindings();
+        var all = doc.RootElement.GetProperty("findings").EnumerateArray().ToList();
+        IEnumerable<JsonElement> Rule(string rule) => all.Where(f => f.GetProperty("rule").GetString() == rule);
+
+        var longMethod = Rule("LONG-METHOD").ToList();
+        Assert.Single(longMethod);
+        Assert.Contains("'Big' spans", longMethod[0].GetProperty("snippet").GetString());
+
+        var duplicates = Rule("DUPLICATE-BLOCK").ToList();
+        Assert.NotEmpty(duplicates);
+        Assert.Contains("consecutive lines repeated 2 times", duplicates[0].GetProperty("snippet").GetString());
+
+        // The 9000 const is exempt; 5000 (expression body) and 2500 (local) are the two magic literals in Bar.cs.
+        var magic = Rule("MAGIC-NUMBER").Where(f => f.GetProperty("file").GetString() == "Mapping/Bar.cs").ToList();
+        Assert.Equal(2, magic.Count);
+        Assert.DoesNotContain(magic, f => f.GetProperty("snippet").GetString()!.Contains("9000", StringComparison.Ordinal));
+
+        Assert.All(new[] { "LONG-METHOD", "DUPLICATE-BLOCK", "MAGIC-NUMBER" }
+            .SelectMany(r => Rule(r)), f => Assert.Equal("maintainability", f.GetProperty("category").GetString()));
+    }
 }

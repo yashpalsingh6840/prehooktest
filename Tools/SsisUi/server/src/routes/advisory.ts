@@ -11,7 +11,9 @@ import {
   buildAdvisoryImplementInstructions,
   buildAdvisoryPlanInstructions,
   parseAdvisoryAssistant,
+  parseAdvisoryFocus,
 } from "../pipeline/advisoryInstructions.js";
+import { readAdvisoryCoverage, type AdvisoryCoveragePackage } from "../parsers/advisoryCoverage.js";
 import { listPackages } from "../pipeline/commands.js";
 import { detectStale, listAdvisoryFiles, readBenchSummary } from "../pipeline/advisoryArtifacts.js";
 import {
@@ -59,6 +61,13 @@ router.get("/", (req, res) => {
     res.status(400).json({ error: "assistant must be claude or copilot" });
     return;
   }
+  // Optional `?focus=perf,robustness,maintainability,test` limits the review
+  // dimensions; absent means every dimension.
+  const focus = parseAdvisoryFocus(req.query.focus);
+  if (!focus) {
+    res.status(400).json({ error: "focus must be a comma list of perf, robustness, maintainability, test" });
+    return;
+  }
   const gen = genOut(ws.outputPath);
   const plan = readAdvisoryPlan(gen);
   const findings = readAdvisoryFindings(gen);
@@ -78,10 +87,23 @@ router.get("/", (req, res) => {
   const scopedChunks = scopeChunks(allChunks, scope);
   const anyApproved = scopedChunks.some((c) => c.status === "approved");
   const instructions = anyApproved
-    ? buildAdvisoryImplementInstructions(ws, gen, names, plan.plan, scope ?? undefined, assistant)
-    : buildAdvisoryPlanInstructions(ws, gen, names, findings.findingsByPackage, plan.plan, scope ?? undefined, assistant);
+    ? buildAdvisoryImplementInstructions(ws, gen, names, plan.plan, scope ?? undefined, assistant, focus)
+    : buildAdvisoryPlanInstructions(
+        ws,
+        gen,
+        names,
+        findings.findingsByPackage,
+        plan.plan,
+        scope ?? undefined,
+        assistant,
+        focus,
+      );
 
   const stale = detectStale(gen);
+  const coverage = readAdvisoryCoverage(gen);
+  const coverageScoped: AdvisoryCoveragePackage[] = scope === null
+    ? coverage.packages
+    : coverage.packages.filter((p) => p.name === scope);
 
   res.json({
     // The selected scope, or null for every package.
@@ -105,6 +127,17 @@ router.get("/", (req, res) => {
     // Null until a bench run has written bench-latest.json. Not scoped: the
     // client filters it to the selected package.
     bench: readBenchSummary(gen),
+    // Own-code coverage vs the target, filtered to the scope. available=false
+    // (and no packages) until the Coverage step has written advisory/coverage.json.
+    coverage: { target: coverage.target, available: coverage.available, packages: coverageScoped.map((p) => ({
+      name: p.name,
+      ownLinePct: p.ownLinePct,
+      ownBranchPct: p.ownBranchPct,
+      meetsTarget: p.meetsTarget,
+      reason: p.reason,
+    })) },
+    // The review dimensions this instruction body was built for.
+    focus,
   });
 });
 

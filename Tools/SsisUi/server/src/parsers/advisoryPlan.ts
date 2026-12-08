@@ -6,7 +6,28 @@ import { z } from "zod";
 // pipeline/advisoryInstructions.ts). The AI proposes chunks; a human flips
 // `status` to "approved" before anything is implemented.
 
-export const ADVISORY_CATEGORIES = ["perf", "robustness", "readability", "test"] as const;
+export const ADVISORY_CATEGORIES = ["perf", "robustness", "maintainability", "test"] as const;
+/** The review dimensions a user can focus the AI on (the popup's checkboxes). */
+export const ADVISORY_FOCUS = ["perf", "robustness", "maintainability", "test"] as const;
+export type AdvisoryFocus = (typeof ADVISORY_FOCUS)[number];
+/** Target own-code line coverage, as set by ssisx advisory-pack. */
+export const ADVISORY_COVERAGE_TARGET = 80;
+
+// plan.json written before "maintainability" existed says "readability". Map it on read
+// so older plans still load and render; the value is never written back as readability.
+const CategorySchema = z.preprocess(
+  (v) => (v === "readability" ? "maintainability" : v),
+  z.enum(ADVISORY_CATEGORIES),
+);
+
+export const AdvisoryTestsSchema = z.object({
+  required: z.boolean(),
+  description: z.string(),
+  files: z.array(z.string()),
+});
+
+/** Legacy plans have no tests field; they read as "no tests stated". */
+export const NO_TESTS: AdvisoryTests = { required: false, description: "", files: [] };
 export const ADVISORY_SEVERITIES = ["info", "warning", "high"] as const;
 export const ADVISORY_RISKS = ["low", "medium", "high"] as const;
 export const ADVISORY_HOMES = ["emitter", "appsettings", "fill", "etl-core"] as const;
@@ -17,7 +38,7 @@ export const AdvisoryChunkSchema = z.object({
   id: z.string().min(1),
   title: z.string(),
   package: z.string(),
-  category: z.enum(ADVISORY_CATEGORIES),
+  category: CategorySchema,
   severity: z.enum(ADVISORY_SEVERITIES),
   estimatedGain: z.string(),
   risk: z.enum(ADVISORY_RISKS),
@@ -28,6 +49,11 @@ export const AdvisoryChunkSchema = z.object({
   files: z.array(z.string()),
   instruction: z.string(),
   verification: z.string(),
+  // Required for any chunk that adds or changes code (the implement phase enforces it);
+  // optional here so legacy plan.json files without it still parse.
+  tests: AdvisoryTestsSchema.default(NO_TESTS),
+  /** What the chunk is expected to do to the package's own-code coverage. */
+  coverageImpact: z.string().optional(),
   status: z.enum(ADVISORY_STATUSES),
 });
 
@@ -40,6 +66,7 @@ export const AdvisoryPlanSchema = z.object({
 export type AdvisoryChunk = z.infer<typeof AdvisoryChunkSchema>;
 export type AdvisoryPlan = z.infer<typeof AdvisoryPlanSchema>;
 export type AdvisoryChunkStatus = AdvisoryChunk["status"];
+export type AdvisoryTests = z.infer<typeof AdvisoryTestsSchema>;
 
 /** Returned instead of a plan when the file exists but cannot be used. */
 export type AdvisoryPlanError = {

@@ -1,11 +1,15 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ADVISORY_FOCUS_ALL,
   getAdvisory,
   setAdvisoryChunkStatus,
   startRun,
   type AdvisoryArtifactWriter,
   type AdvisoryChunk,
+  type AdvisoryCategory,
+  type AdvisoryCoverage,
+  type AdvisoryFocus,
   type AdvisoryChunkWritableStatus,
   type AdvisoryFileEntry,
   type AdvisoryModel,
@@ -72,6 +76,59 @@ function writeAdvisoryAssistant(a: Assistant): void {
     // localStorage unavailable -- the choice simply does not persist.
   }
 }
+
+/** localStorage key for the review dimensions the popup asks the AI to cover, per workspace. */
+function focusStorageKey(workspaceId: string): string {
+  return `ssisui.advisoryFocus.${workspaceId}`;
+}
+
+/**
+ * Parses a stored focus value ("perf,test"). Anything unrecognised is dropped, and
+ * an empty result falls back to every dimension, so a bad value never leaves the
+ * review with nothing to look at.
+ */
+export function parseStoredFocus(raw: string | null): AdvisoryFocus[] {
+  const known = new Set<string>(ADVISORY_FOCUS_ALL);
+  const names = (raw ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => known.has(s));
+  const unique = ADVISORY_FOCUS_ALL.filter((f) => names.includes(f));
+  return unique.length > 0 ? unique : [...ADVISORY_FOCUS_ALL];
+}
+
+export function readAdvisoryFocus(workspaceId: string): AdvisoryFocus[] {
+  try {
+    return parseStoredFocus(localStorage.getItem(focusStorageKey(workspaceId)));
+  } catch {
+    return [...ADVISORY_FOCUS_ALL];
+  }
+}
+
+function writeAdvisoryFocus(workspaceId: string, focus: AdvisoryFocus[]): void {
+  try {
+    localStorage.setItem(focusStorageKey(workspaceId), focus.join(","));
+  } catch {
+    // localStorage unavailable -- the selection simply does not persist.
+  }
+}
+
+const FOCUS_OPTIONS: { id: AdvisoryFocus; label: string }[] = [
+  { id: "perf", label: "Performance" },
+  { id: "robustness", label: "Robustness" },
+  { id: "maintainability", label: "Maintainability" },
+  { id: "test", label: "Tests" },
+];
+
+const CATEGORY_COLOR: Record<AdvisoryCategory, BadgeColor> = {
+  perf: "blue",
+  robustness: "red",
+  maintainability: "purple",
+  test: "amber",
+};
+
+/** The coverage target shown by the Coverage section when the server has none. */
+const DEFAULT_COVERAGE_TARGET = 80;
 
 type Tab = "context" | "plan" | "results" | "files";
 
@@ -161,6 +218,8 @@ export default function AdvisoryModal({
   // Which assistant the instructions are written for. The server returns a different
   // Execution section for each; everything else in the body is identical.
   const [assistant, setAssistantState] = useState<Assistant>(() => readAdvisoryAssistant());
+  // Which review dimensions the AI is asked to cover. Persisted per workspace.
+  const [focus, setFocusState] = useState<AdvisoryFocus[]>(() => readAdvisoryFocus(workspace.id));
 
   function setScope(pkg: string | null) {
     setScopeState(pkg);
@@ -172,9 +231,17 @@ export default function AdvisoryModal({
     writeAdvisoryAssistant(a);
   }
 
+  function setFocus(next: AdvisoryFocus[]) {
+    // At least one dimension must stay ticked; an empty review has nothing to ask for.
+    if (next.length === 0) return;
+    const ordered = ADVISORY_FOCUS_ALL.filter((f) => next.includes(f));
+    setFocusState(ordered);
+    writeAdvisoryFocus(workspace.id, ordered);
+  }
+
   const query = useQuery({
-    queryKey: ["advisory", workspace.id, scope ?? "all", assistant],
-    queryFn: () => getAdvisory(workspace.id, scope, assistant),
+    queryKey: ["advisory", workspace.id, scope ?? "all", assistant, focus.join(",")],
+    queryFn: () => getAdvisory(workspace.id, scope, assistant, focus),
     refetchInterval: 5000,
   });
   const fetched = query.data;
@@ -266,9 +333,12 @@ export default function AdvisoryModal({
         </div>
 
         <div className="min-h-[14rem] min-w-0 flex-1 overflow-y-auto px-4 py-3 text-sm text-gray-700">
-          {data && (
-            <PackageSelector packages={data.packages} scope={scope} onChange={setScope} />
-          )}
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            {data && (
+              <PackageSelector packages={data.packages} scope={scope} onChange={setScope} />
+            )}
+            <FocusPicker focus={focus} onChange={setFocus} />
+          </div>
           {data && <HowItWorks result={data} />}
 
           <div role="tablist" className="mb-3 flex gap-1 border-b border-gray-200">
@@ -377,6 +447,100 @@ function PackageSelector({
   );
 }
 
+/** Review-dimension checkboxes. Every dimension is on by default; at least one stays ticked. */
+function FocusPicker({ focus, onChange }: { focus: AdvisoryFocus[]; onChange: (next: AdvisoryFocus[]) => void }) {
+  return (
+    <fieldset className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <legend className="mr-1 text-xs font-semibold text-gray-600">Focus</legend>
+      {FOCUS_OPTIONS.map((opt) => {
+        const on = focus.includes(opt.id);
+        // Refuse to untick the last dimension; onChange would ignore it anyway.
+        const lastOne = on && focus.length === 1;
+        return (
+          <label key={opt.id} className="flex cursor-pointer items-center gap-1 text-xs text-gray-700">
+            <input
+              type="checkbox"
+              checked={on}
+              disabled={lastOne}
+              onChange={(e) =>
+                onChange(e.target.checked ? [...focus, opt.id] : focus.filter((f) => f !== opt.id))
+              }
+              className="cursor-pointer disabled:cursor-not-allowed"
+            />
+            {opt.label}
+          </label>
+        );
+      })}
+    </fieldset>
+  );
+}
+
+/**
+ * Own-code coverage per package against the target. Packages come from the
+ * workspace list (so a package with no coverage number still shows, as "no
+ * coverage run yet"); the numbers come from advisory/coverage.json.
+ */
+function CoverageSection({ result, scope }: { result: AdvisoryResult; scope: string | null }) {
+  const coverage: AdvisoryCoverage = result.coverage ?? {
+    target: DEFAULT_COVERAGE_TARGET,
+    available: false,
+    packages: [],
+  };
+  const target = coverage.target ?? DEFAULT_COVERAGE_TARGET;
+  const byName = new Map(coverage.packages.map((p) => [p.name, p]));
+  const names = scope ? [scope] : result.packages.map((p) => p.name);
+  return (
+    <section className="flex flex-col gap-2 rounded border border-gray-200 p-3" aria-label="Test coverage">
+      <h3 className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+        Own-code coverage (target {target}%)
+      </h3>
+      {names.length === 0 ? (
+        <p className="text-xs text-gray-500">No packages in this workspace yet.</p>
+      ) : (
+        names.map((name) => {
+          const row = byName.get(name);
+          const pct = row?.ownLinePct ?? null;
+          return (
+            <div key={name} className="flex flex-col gap-0.5">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-mono text-gray-700">{name}</span>
+                <span className="text-gray-600">
+                  {pct === null ? "no coverage run yet" : `${pct.toFixed(1)}%`}
+                </span>
+              </div>
+              {pct !== null && (
+                <div
+                  className="relative h-2 w-full overflow-hidden rounded bg-gray-100"
+                  role="img"
+                  aria-label={`${name} own-code line coverage ${pct.toFixed(1)} percent, target ${target} percent`}
+                >
+                  <div
+                    className={`h-full ${
+                      pct >= target ? "bg-green-500" : pct >= target * 0.6 ? "bg-amber-400" : "bg-red-500"
+                    }`}
+                    style={{ width: `${Math.max(0, Math.min(100, pct))}%` }}
+                  />
+                  <div
+                    className="absolute top-0 h-full w-px bg-gray-600"
+                    style={{ left: `${Math.max(0, Math.min(100, target))}%` }}
+                    aria-hidden="true"
+                  />
+                </div>
+              )}
+              {row?.reason && <p className="text-[11px] text-gray-500">{row.reason}</p>}
+            </div>
+          );
+        })
+      )}
+      <p className="text-[11px] text-gray-500">
+        {coverage.available
+          ? "Run the Coverage step first for fresh numbers."
+          : "No coverage numbers yet. Run the Coverage step first for fresh numbers."}
+      </p>
+    </section>
+  );
+}
+
 function ContextTab({
   result,
   scope,
@@ -417,6 +581,8 @@ function ContextTab({
         <dt className="font-semibold text-gray-600">Plan</dt>
         <dd>{advisoryStatusText(result)}</dd>
       </dl>
+
+      <CoverageSection result={result} scope={scope} />
 
       <div className="rounded border border-violet-200 bg-violet-50 p-3">
         <p className="mb-2 text-gray-700">
@@ -572,6 +738,7 @@ function PlanBody({
                 <th className="px-2 py-1.5 font-semibold">Risk</th>
                 <th className="px-2 py-1.5 font-semibold">Model</th>
                 <th className="px-2 py-1.5 font-semibold">Home</th>
+                <th className="px-2 py-1.5 font-semibold">Tests</th>
                 <th className="px-2 py-1.5 font-semibold">Status</th>
                 <th className="px-2 py-1.5 font-semibold">Approve</th>
                 <th className="px-2 py-1.5 font-semibold">Skip</th>
@@ -615,7 +782,9 @@ function ChunkRow({
         <div className="mt-0.5 font-mono text-[10px] text-gray-400">{chunk.id}</div>
       </td>
       <td className="px-2 py-1.5 font-mono">{chunk.package}</td>
-      <td className="px-2 py-1.5">{chunk.category}</td>
+      <td className="px-2 py-1.5">
+        <Badge color={CATEGORY_COLOR[chunk.category] ?? "gray"}>{chunk.category}</Badge>
+      </td>
       <td className="px-2 py-1.5">{chunk.severity}</td>
       <td className="px-2 py-1.5">{chunk.estimatedGain}</td>
       <td className="px-2 py-1.5">{chunk.risk}</td>
@@ -623,6 +792,21 @@ function ChunkRow({
         <Badge color={MODEL_COLOR[chunk.model]}>{chunk.model}</Badge>
       </td>
       <td className="px-2 py-1.5">{chunk.home}</td>
+      <td className="max-w-[14rem] px-2 py-1.5 text-gray-600">
+        {chunk.tests?.required ? (
+          <>
+            <span>{chunk.tests.description || "(no description)"}</span>
+            {chunk.tests.files.length > 0 && (
+              <div className="mt-0.5 font-mono text-[10px] text-gray-400">{chunk.tests.files.join(", ")}</div>
+            )}
+          </>
+        ) : (
+          <span className="text-gray-400">{chunk.tests ? "not required" : "not stated"}</span>
+        )}
+        {chunk.coverageImpact && (
+          <div className="mt-0.5 text-[11px] text-gray-500">Coverage: {chunk.coverageImpact}</div>
+        )}
+      </td>
       <td className="px-2 py-1.5">
         <Badge color={STATUS_COLOR[chunk.status]}>{chunk.status}</Badge>
       </td>
