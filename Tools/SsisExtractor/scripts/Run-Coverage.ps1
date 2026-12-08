@@ -255,10 +255,10 @@ foreach ($r in $rows) {
     $lines += "| $($r.Package) | $testResult | $($r.LinePct)% | $($r.BranchPct)% |"
 }
 $lines += ''
-$lines += '"Line %" and "Branch %" cover the package''s own generated code AND the shared Etl.Core library,'
+$lines += '"Overall line %" and "Overall branch %" cover the package''s own generated code AND the shared Etl.Core library,'
 $lines += 'counting a line as covered if either the package''s tests or the Etl.Core tests ran it -- the same'
-$lines += 'blended figure a whole-branch coverage run reports. "Package code" is the generated code alone'
-$lines += '(the figure the coverage gate checks). This report never deletes any prior `TestResults\` output --'
+$lines += 'blended figure a whole-branch coverage run reports.'
+$lines += 'The coverage gate (-Threshold) checks the generated code alone. This report never deletes any prior `TestResults\` output --'
 $lines += 'each run adds a fresh, GUID-named result folder alongside whatever was already there.'
 Set-Content -Path $reportPath -Value ($lines -join "`r`n") -Encoding utf8
 
