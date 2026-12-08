@@ -24,6 +24,22 @@ import {
   scopeFiles,
   scopeFindingsCount,
 } from "../pipeline/advisoryScope.js";
+import { ADVISORY_FOCUS } from "../parsers/advisoryPlan.js";
+import {
+  allocateRunId,
+  estTokens,
+  getRunDetail,
+  isValidRunId,
+  listRuns,
+  readRunMeta,
+  runDirOf,
+  UsageBodySchema,
+  withRunLogging,
+  writeRunFiles,
+  writeUsage,
+  type RunContextFile,
+} from "../pipeline/advisoryRuns.js";
+import fs from "node:fs";
 
 // Mounted at /api/workspaces/:id/advisory (mergeParams so :id from the parent
 // mount is visible here). Everything lives under <outputPath>/gen/advisory,
@@ -172,6 +188,146 @@ router.put("/plan/chunks/:chunkId", (req, res) => {
       res.status(422).json({ error: result.message });
       return;
   }
+});
+
+// ---- Run log (see pipeline/advisoryRuns.ts) ----
+
+const RunBody = z.object({
+  phase: z.enum(["plan", "implement"]),
+  assistant: z.enum(["claude", "copilot"]).optional(),
+  package: z.string().min(1).nullable().optional(),
+  focus: z.array(z.enum(ADVISORY_FOCUS)).optional(),
+});
+
+/** Files the AI is pointed at in this scope: context, findings, coverage and the plan. */
+const CONTEXT_EXTRA = new Set([
+  "advisory/findings.json",
+  "advisory/coverage.json",
+  "advisory/plan.json",
+  "advisory/PLAN.md",
+]);
+
+function contextFilesFor(gen: string, scope: string | null): RunContextFile[] {
+  return scopeFiles(listAdvisoryFiles(gen), scope)
+    .filter((e) => e.exists && (e.path.startsWith("advisory/context/") || CONTEXT_EXTRA.has(e.path)))
+    .flatMap((e) => {
+      try {
+        const chars = fs.readFileSync(path.join(gen, e.path), "utf8").length;
+        return [{ path: e.path, chars, estTokens: estTokens(chars) }];
+      } catch {
+        return [];
+      }
+    });
+}
+
+function inputHashOf(file: string): string | null {
+  try {
+    const v = JSON.parse(fs.readFileSync(file, "utf8").replace(/^﻿/, "")) as { inputHash?: unknown };
+    return typeof v.inputHash === "string" ? v.inputHash : null;
+  } catch {
+    return null;
+  }
+}
+
+// Builds the prompt exactly as GET / does for these options, then records it.
+// The returned body is what the client copies; it already carries the runId and
+// the Run logging section.
+router.post("/runs", (req, res) => {
+  const ws = requireWorkspace(req, res);
+  if (!ws) return;
+  const parsed = RunBody.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "body needs phase plan|implement, and optional assistant, package and focus" });
+    return;
+  }
+  const b = parsed.data;
+  const assistant = b.assistant ?? "claude";
+  const focus = b.focus && b.focus.length > 0
+    ? ADVISORY_FOCUS.filter((f) => b.focus!.includes(f))
+    : [...ADVISORY_FOCUS];
+
+  const gen = genOut(ws.outputPath);
+  const plan = readAdvisoryPlan(gen);
+  const findings = readAdvisoryFindings(gen);
+  const allChunks = plan.plan?.chunks ?? [];
+  const names = knownPackageNames(listPackages(ws), findings.findingsByPackage, allChunks);
+  const resolved = resolveScope(b.package ?? undefined, names);
+  if (!resolved.ok) {
+    res.status(404).json({ error: resolved.message });
+    return;
+  }
+  const scope = resolved.scope;
+  const instructions = b.phase === "implement"
+    ? buildAdvisoryImplementInstructions(ws, gen, names, plan.plan, scope ?? undefined, assistant, focus)
+    : buildAdvisoryPlanInstructions(
+        ws,
+        gen,
+        names,
+        findings.findingsByPackage,
+        plan.plan,
+        scope ?? undefined,
+        assistant,
+        focus,
+      );
+
+  const runId = allocateRunId(gen, { phase: b.phase, scope });
+  const body = withRunLogging(instructions.body, runId, runDirOf(gen, runId)!);
+  writeRunFiles(gen, runId, {
+    phase: b.phase,
+    assistant,
+    scope,
+    focus,
+    body,
+    contextFiles: contextFilesFor(gen, scope),
+    planInputHash:
+      inputHashOf(path.join(gen, "advisory", "plan.json")) ??
+      inputHashOf(path.join(gen, "advisory", "findings.json")),
+  });
+  res.json({ runId, body });
+});
+
+router.get("/runs", (req, res) => {
+  const ws = requireWorkspace(req, res);
+  if (!ws) return;
+  res.json(listRuns(genOut(ws.outputPath)));
+});
+
+router.get("/runs/:runId", (req, res) => {
+  const ws = requireWorkspace(req, res);
+  if (!ws) return;
+  if (!isValidRunId(req.params.runId)) {
+    res.status(400).json({ error: "invalid run id" });
+    return;
+  }
+  const detail = getRunDetail(genOut(ws.outputPath), req.params.runId);
+  if (!detail) {
+    res.status(404).json({ error: "run not found" });
+    return;
+  }
+  res.json(detail);
+});
+
+router.put("/runs/:runId/usage", (req, res) => {
+  const ws = requireWorkspace(req, res);
+  if (!ws) return;
+  if (!isValidRunId(req.params.runId)) {
+    res.status(400).json({ error: "invalid run id" });
+    return;
+  }
+  const dir = runDirOf(genOut(ws.outputPath), req.params.runId);
+  if (!dir || !readRunMeta(dir)) {
+    res.status(404).json({ error: "run not found" });
+    return;
+  }
+  const body = UsageBodySchema.safeParse(req.body);
+  if (!body.success) {
+    res.status(400).json({
+      error: "usage fields must be non-negative numbers (or null); notes is text up to 2000 characters",
+      issues: body.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`),
+    });
+    return;
+  }
+  res.json({ usage: writeUsage(dir, body.data) });
 });
 
 export default router;

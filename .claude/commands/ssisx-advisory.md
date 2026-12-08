@@ -23,6 +23,9 @@ Everything the advisory flow reads and writes is under `<gen>/advisory/`.
   (`Tools/SsisExtractor/src/Ssis.Extract.Codegen`), `appsettings.json`, a fill under the
   workspace's fills folder, or `Tools/Etl.Core`.
 - Do not commit anything. Leave changes for the human to review.
+- **Run logging:** if the instructions you were given contain a "Run logging" section, follow it.
+  Append one JSON line per phase or chunk to the ledger file named there (`advisory/runs/<runId>/ledger.jsonl`).
+  Record only what you actually observed; put tokens in the `tokens` field only if a tool reported them.
 - **Economical reading:** open only the files named below. Open anything else only if you state
   why in PLAN.md.
 

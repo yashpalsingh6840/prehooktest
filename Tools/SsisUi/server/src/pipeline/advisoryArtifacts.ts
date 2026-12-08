@@ -5,7 +5,14 @@ import path from "node:path";
 // user can see what each file is for. The purpose table is the single source of
 // truth for the Advisory page's file list; keep the sentences plain English.
 
-export type ArtifactWriter = "ssisx advisory-pack" | "AI review" | "AI implement" | "bench step";
+export type ArtifactWriter =
+  | "ssisx advisory-pack"
+  | "AI review"
+  | "AI implement"
+  | "bench step"
+  | "advisory copy"
+  | "AI run log"
+  | "Runs tab";
 
 export type AdvisoryFileEntry = {
   /** Relative to gen\ (forward slashes, as shown in the UI). */
@@ -73,7 +80,52 @@ export const ADVISORY_ARTIFACTS: readonly FixedArtifact[] = [
       "Reference timings and row counts saved with a baseline run; a later run compares against it to prove a change is faster and still produces the same output.",
     writtenBy: "bench step",
   },
+  {
+    path: "advisory/runs/<runId>/prompt.md",
+    purpose:
+      "Run log: the exact instruction text copied for one AI Advisory run. Shown for the newest run that has it.",
+    writtenBy: "advisory copy",
+  },
+  {
+    path: "advisory/runs/<runId>/run.json",
+    purpose:
+      "Run log: metadata for one run (phase, assistant, scope, focus, prompt hash and size, estimated tokens, context files sent).",
+    writtenBy: "advisory copy",
+  },
+  {
+    path: "advisory/runs/<runId>/ledger.jsonl",
+    purpose:
+      "Run log: one line per phase or chunk the AI worked on (files read, tools used, tokens if reported, result). The AI appends to it.",
+    writtenBy: "AI run log",
+  },
+  {
+    path: "advisory/runs/<runId>/usage.json",
+    purpose:
+      "Run log: optional usage figures entered by hand on the Runs tab (tokens, premium requests). Marked manual, never estimated.",
+    writtenBy: "Runs tab",
+  },
 ];
+
+const RUN_TEMPLATE = "<runId>";
+
+/** The newest run folder (by sortable id) that holds the given file, relative to gen. */
+function newestRunFile(gen: string, template: string): { rel: string; st: fs.Stats } | null {
+  const runsRoot = path.join(gen, "advisory", "runs");
+  let names: string[];
+  try {
+    names = fs.readdirSync(runsRoot, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+  } catch {
+    return null;
+  }
+  const tail = template.slice(template.indexOf(RUN_TEMPLATE) + RUN_TEMPLATE.length);
+  for (const name of names.sort().reverse()) {
+    if (name.includes("..")) continue;
+    const rel = template.replace(RUN_TEMPLATE, name);
+    const st = statOrNull(path.join(gen, rel));
+    if (st) return { rel: path.join("advisory", "runs", name, tail.replace(/^\//, "")), st };
+  }
+  return null;
+}
 
 /** Per-package context file, one per package the pack scanned. */
 export const PACKAGE_CONTEXT_PURPOSE =
@@ -109,9 +161,19 @@ function entryFor(gen: string, rel: string, purpose: string, writtenBy: Artifact
  * exists=false so the UI can show what is still to come.
  */
 export function listAdvisoryFiles(gen: string): AdvisoryFileEntry[] {
-  const out: AdvisoryFileEntry[] = ADVISORY_ARTIFACTS.map((a) =>
-    entryFor(gen, a.path, a.purpose, a.writtenBy),
-  );
+  const out: AdvisoryFileEntry[] = ADVISORY_ARTIFACTS.map((a) => {
+    if (!a.path.includes(RUN_TEMPLATE)) return entryFor(gen, a.path, a.purpose, a.writtenBy);
+    // Run-log templates: show the newest run that has the file; path stays the template.
+    const found = newestRunFile(gen, a.path);
+    return {
+      path: a.path,
+      purpose: a.purpose,
+      writtenBy: a.writtenBy,
+      exists: found !== null,
+      sizeBytes: found ? found.st.size : null,
+      modifiedAt: found ? found.st.mtime.toISOString() : null,
+    };
+  });
 
   let contextNames: string[] = [];
   try {

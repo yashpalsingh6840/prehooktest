@@ -576,7 +576,86 @@ export type AdvisoryCoverage = {
 };
 
 /** Who writes an advisory artifact. Listed in pipeline order. */
-export type AdvisoryArtifactWriter = "ssisx advisory-pack" | "AI review" | "AI implement" | "bench step";
+export type AdvisoryArtifactWriter =
+  | "ssisx advisory-pack"
+  | "AI review"
+  | "AI implement"
+  | "bench step"
+  | "advisory copy"
+  | "AI run log"
+  | "Runs tab";
+
+// ---- AI Advisory run log (server/src/pipeline/advisoryRuns.ts) ----
+// Figures are "estimated" unless a tool or a person reported them.
+
+export type AdvisoryRunPhase = "plan" | "implement";
+export type AdvisoryRunContextFile = { path: string; chars: number; estTokens: number };
+export type AdvisoryRunUsage = {
+  source: string;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  cacheReadTokens?: number | null;
+  cacheWriteTokens?: number | null;
+  premiumRequests?: number | null;
+  notes?: string | null;
+  recordedAt?: string;
+};
+export type AdvisoryLedgerSummary = {
+  entries: number;
+  malformedLines: number;
+  filesReadCount: number;
+  filesReadChars: number;
+  tools: Record<string, number>;
+  ok: number;
+  failed: number;
+  skipped: number;
+  tokens: { input: number; output: number } | null;
+};
+export type AdvisoryRunSummary = {
+  runId: string;
+  createdAt: string;
+  phase: AdvisoryRunPhase;
+  assistant: "claude" | "copilot";
+  scope: { package: string | null };
+  focus: string[];
+  promptChars: number;
+  estPromptTokens: number;
+  contextFiles: AdvisoryRunContextFile[];
+  ledger: AdvisoryLedgerSummary;
+  usage: AdvisoryRunUsage | null;
+  tokenBasis: "measured" | "estimated";
+  tokenSource: string;
+  measuredInputTokens: number | null;
+  measuredOutputTokens: number | null;
+};
+export type AdvisoryRunList = { runs: AdvisoryRunSummary[]; skippedRuns: number };
+export type AdvisoryRunDetail = {
+  runId: string;
+  run: {
+    runId: string;
+    createdAt: string;
+    phase: AdvisoryRunPhase;
+    assistant: "claude" | "copilot";
+    scope: { package: string | null };
+    focus: string[];
+    promptSha256: string;
+    promptChars: number;
+    estPromptTokens: number;
+    contextFiles: AdvisoryRunContextFile[];
+    planInputHash: string | null;
+  };
+  prompt: string;
+  ledger: { entries: Record<string, unknown>[]; malformedLines: number };
+  usage: AdvisoryRunUsage | null;
+};
+export type AdvisoryRunUsageInput = {
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  cacheReadTokens?: number | null;
+  cacheWriteTokens?: number | null;
+  premiumRequests?: number | null;
+  notes?: string | null;
+};
 
 /** One file in the advisory flow: what it is for and whether it exists yet. */
 export type AdvisoryFileEntry = {
@@ -635,6 +714,50 @@ export function setAdvisoryChunkStatus(
       body: JSON.stringify({ status }),
     },
   ).then((r) => handle<{ chunk: AdvisoryChunk }>(r));
+}
+
+/** Records a run for the prompt about to be copied; the returned body is the text to copy. */
+export function createAdvisoryRun(
+  workspaceId: string,
+  input: {
+    phase: AdvisoryRunPhase;
+    assistant: "claude" | "copilot";
+    package: string | null;
+    focus: AdvisoryFocus[];
+  },
+): Promise<{ runId: string; body: string }> {
+  return fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/advisory/runs`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  }).then((r) => handle<{ runId: string; body: string }>(r));
+}
+
+export function listAdvisoryRuns(workspaceId: string): Promise<AdvisoryRunList> {
+  return fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/advisory/runs`).then((r) =>
+    handle<AdvisoryRunList>(r),
+  );
+}
+
+export function getAdvisoryRun(workspaceId: string, runId: string): Promise<AdvisoryRunDetail> {
+  return fetch(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/advisory/runs/${encodeURIComponent(runId)}`,
+  ).then((r) => handle<AdvisoryRunDetail>(r));
+}
+
+export function putAdvisoryRunUsage(
+  workspaceId: string,
+  runId: string,
+  usage: AdvisoryRunUsageInput,
+): Promise<{ usage: AdvisoryRunUsage }> {
+  return fetch(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/advisory/runs/${encodeURIComponent(runId)}/usage`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(usage),
+    },
+  ).then((r) => handle<{ usage: AdvisoryRunUsage }>(r));
 }
 
 export function getGenerateReport(workspaceId: string): Promise<MarkdownResult> {

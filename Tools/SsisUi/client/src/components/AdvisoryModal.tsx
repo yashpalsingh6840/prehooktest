@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ADVISORY_FOCUS_ALL,
+  createAdvisoryRun,
   getAdvisory,
   setAdvisoryChunkStatus,
   startRun,
@@ -23,8 +24,9 @@ import Badge, { type BadgeColor } from "./Badge";
 import CodeBlock from "./CodeBlock";
 import ErrorState from "./ErrorState";
 import LoadingState from "./LoadingState";
-import { CopyButton, invocationFor, type Assistant } from "./AiPromptModal";
+import { invocationFor, type Assistant } from "./AiPromptModal";
 import { formatDateTime } from "../utils/formatDateTime";
+import AdvisoryRunsTab from "./AdvisoryRunsTab";
 
 /** localStorage key for the package the popup is scoped to, per workspace. */
 function scopeStorageKey(workspaceId: string): string {
@@ -130,12 +132,13 @@ const CATEGORY_COLOR: Record<AdvisoryCategory, BadgeColor> = {
 /** The coverage target shown by the Coverage section when the server has none. */
 const DEFAULT_COVERAGE_TARGET = 80;
 
-type Tab = "context" | "plan" | "results" | "files";
+type Tab = "context" | "plan" | "results" | "runs" | "files";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "context", label: "Context" },
   { id: "plan", label: "Plan" },
   { id: "results", label: "Results" },
+  { id: "runs", label: "Runs" },
   { id: "files", label: "Files" },
 ];
 
@@ -154,6 +157,9 @@ const WRITER_ORDER: AdvisoryArtifactWriter[] = [
   "AI review",
   "AI implement",
   "bench step",
+  "advisory copy",
+  "AI run log",
+  "Runs tab",
 ];
 
 /**
@@ -296,14 +302,25 @@ export default function AdvisoryModal({
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  // Records the run first, then copies the body the server returns (it carries the
+  // runId and the Run logging section). The phase follows the same rule as the preview:
+  // implement once any chunk in scope is approved, otherwise plan.
   async function copyInstructions() {
     if (!data) return;
+    const inScope = data.plan.available && data.plan.plan
+      ? data.plan.plan.chunks.filter((c) => scope === null || c.package === scope)
+      : [];
+    const phase = inScope.some((c) => c.status === "approved") ? "implement" : "plan";
     try {
-      await navigator.clipboard.writeText(data.instructions.body);
+      const run = await createAdvisoryRun(workspace.id, { phase, assistant, package: scope, focus });
+      await navigator.clipboard.writeText(run.body);
+      setRunError(null);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Clipboard unavailable -- the text is still selectable in the preview below.
+      queryClient.invalidateQueries({ queryKey: ["advisory-runs", workspace.id] });
+    } catch (e) {
+      // Either the run could not be recorded or the clipboard is unavailable; say which.
+      setRunError(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -388,6 +405,8 @@ export default function AdvisoryModal({
           )}
 
           {data && tab === "results" && <ResultsTab result={data} />}
+
+          {data && tab === "runs" && <AdvisoryRunsTab workspaceId={workspace.id} />}
 
           {data && tab === "files" && <FilesTab files={data.files} />}
         </div>
@@ -683,7 +702,14 @@ function PlanBody({
         <div>{copyButton}</div>
         <div className="relative">
           <div className="absolute right-2 top-2 z-10">
-            <CopyButton text={result.instructions.body} label="Copy instructions" />
+            <button
+              type="button"
+              onClick={onCopy}
+              title="Copy instructions for AI (recorded on the Runs tab)"
+              className="cursor-pointer rounded border border-gray-300 bg-white px-2 py-1 text-xs font-medium text-gray-700 shadow-sm hover:bg-gray-50"
+            >
+              {copied ? "Copied" : "Copy"}
+            </button>
           </div>
           <CodeBlock language="markdown">{result.instructions.body}</CodeBlock>
         </div>
