@@ -307,6 +307,7 @@ export type StepKey =
   | "validate"
   | "aiContext"
   | "aiReview"
+  | "resolve"
   | "finalSummary";
 
 export type StepStatus = {
@@ -770,6 +771,109 @@ export function setAdvisoryChunkStatus(
       body: JSON.stringify({ status }),
     },
   ).then((r) => handle<{ chunk: AdvisoryChunk }>(r));
+}
+
+// ---- Resolve findings ----
+
+export type ResolveRoute =
+  | "fill"
+  | "decision"
+  | "accept"
+  | "config"
+  | "tool-gap"
+  | "validator-rule"
+  | "rerun-review";
+
+export type ResolveChunkStatus = "pending" | "approved" | "skipped" | "applied" | "failed";
+
+export type ResolveChunk = {
+  id: string;
+  title: string;
+  package: string;
+  findingKeys: string[];
+  route: ResolveRoute;
+  model: "haiku" | "sonnet" | "opus";
+  files: string[];
+  instruction: string;
+  verification: string;
+  proposedNote?: string;
+  proposedRule?: Record<string, unknown>;
+  status: ResolveChunkStatus;
+  result?: string;
+};
+
+export type ResolveFinding = {
+  key: string;
+  package: string;
+  component: string;
+  componentClassId: string | null;
+  category: "new" | "known" | "byDesign" | "unreviewed";
+  categoryReason: string;
+  tier1Verdict: string | null;
+  tier1Detail: string | null;
+  tier2Verdict: string | null;
+  tier2Rationale: string | null;
+  relatedGaps: { gapId: string; location: string; reason: string; packet: string | null }[];
+  paths: { validatorPacket: string; generated: string; fills: string };
+};
+
+export type ResolvePackageRow = {
+  name: string;
+  open: { new: number; unreviewed: number; known: number };
+  pending: number;
+  approved: number;
+};
+
+export type ResolveResult = {
+  scope: { package: string | null };
+  phase: "plan" | "implement";
+  findingsCount: number;
+  inputHash: string;
+  plan: {
+    available: boolean;
+    plan: { generatedAt?: string; inputHash?: string; chunks: ResolveChunk[] } | null;
+    error: { message: string; issues: string[] } | null;
+  };
+  planTotal: number;
+  packages: ResolvePackageRow[];
+  instructions: {
+    command: string;
+    allPackages: ResolvePackageRow[];
+    packages: ResolvePackageRow[];
+    body: string;
+  };
+  stale: boolean;
+  staleReason: string | null;
+  findings: ResolveFinding[];
+};
+
+export function getResolve(
+  workspaceId: string,
+  pkg?: string | null,
+  assistant: "claude" | "copilot" = "claude",
+  phase?: "plan" | "implement",
+): Promise<ResolveResult> {
+  const params = new URLSearchParams({ assistant });
+  if (pkg) params.set("package", pkg);
+  if (phase) params.set("phase", phase);
+  return fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/resolve?${params}`).then((r) =>
+    handle<ResolveResult>(r),
+  );
+}
+
+export function setResolveChunkStatus(
+  workspaceId: string,
+  chunkId: string,
+  status: "pending" | "approved" | "skipped",
+): Promise<{ chunk: ResolveChunk }> {
+  return fetch(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/resolve/plan/chunks/${encodeURIComponent(chunkId)}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status }),
+    },
+  ).then((r) => handle<{ chunk: ResolveChunk }>(r));
 }
 
 /** Records a run for the prompt about to be copied; the returned body is the text to copy. */

@@ -5,6 +5,7 @@ import {
   cancelRun,
   listRuns,
   getAdvisory,
+  getResolve,
   getStepStatus,
   getValidation,
   getValidationTriage,
@@ -24,6 +25,7 @@ import ApplyFillsModal from "../components/ApplyFillsModal";
 import ApplyTestsModal from "../components/ApplyTestsModal";
 import AiReviewModal from "../components/AiReviewModal";
 import BenchDbModal from "../components/BenchDbModal";
+import ResolveModal from "../components/ResolveModal";
 import AdvisoryModal, { advisoryDetailLines, advisoryStatusText, readAdvisoryScope } from "../components/AdvisoryModal";
 import { formatDateTime } from "../utils/formatDateTime";
 
@@ -48,7 +50,7 @@ const STEP_LABELS: Record<Step, string> = {
 
 /** The AI review is not a CLI step -- it runs in Claude or Copilot -- so its
  * card is a separate, run-less card rather than a Step. */
-type CardId = Step | "ai-review";
+type CardId = Step | "ai-review" | "resolve";
 
 /** Phase 2 steps. Their run buttons are teal so they read apart from Phase 1's blue. */
 const PHASE2_STEPS = new Set<Step>(["validate", "ai-context", "final-summary"]);
@@ -86,7 +88,7 @@ const PHASES: { id: "phase1" | "phase2"; title: string; blurb: string; cards: Ca
     id: "phase2",
     title: "Phase 2 - Validation",
     blurb: "Checks each generated package against its .dtsx and summarises what still needs a human.",
-    cards: ["validate", "ai-context", "ai-review", "final-summary"],
+    cards: ["validate", "ai-context", "ai-review", "resolve", "final-summary"],
   },
 ];
 
@@ -237,6 +239,21 @@ export default function PipelineDashboard({
   const [showAiReview, setShowAiReview] = useState(false);
   const [showAdvisory, setShowAdvisory] = useState(false);
   const [showBenchDb, setShowBenchDb] = useState(false);
+  const [showResolve, setShowResolve] = useState(false);
+
+  // Open findings and plan progress for the Resolve findings card.
+  const { data: resolveData } = useQuery({
+    queryKey: ["resolve", workspace.id, "all", "claude", "auto"],
+    queryFn: () => getResolve(workspace.id),
+    refetchInterval: 5000,
+    retry: false,
+  });
+  const resolveChunks = resolveData?.plan.plan?.chunks ?? [];
+  const resolveDetail = resolveData
+    ? `${resolveData.findingsCount} open finding(s) - ${
+        resolveChunks.filter((c) => c.status === "pending").length
+      } pending, ${resolveChunks.filter((c) => c.status === "approved").length} approved`
+    : null;
 
   const { data: runs } = useQuery({
     queryKey: ["runs", workspace.id],
@@ -314,6 +331,7 @@ export default function PipelineDashboard({
         <AiReviewModal workspace={workspace} onClose={() => setShowAiReview(false)} />
       )}
       {showBenchDb && <BenchDbModal workspace={workspace} onClose={() => setShowBenchDb(false)} />}
+      {showResolve && <ResolveModal workspace={workspace} onClose={() => setShowResolve(false)} />}
       {showAdvisory && (
         <AdvisoryModal workspace={workspace} onClose={() => setShowAdvisory(false)} />
       )}
@@ -393,6 +411,31 @@ export default function PipelineDashboard({
                       blockedReason={blockedReason}
                       actionLabel={allReviewed ? "Review again" : "Open AI review"}
                       onOpen={() => setShowAiReview(true)}
+                    />
+                  );
+                }
+                if (card === "resolve") {
+                  const resolveBlocked =
+                    stepStatus && !stepStatus.done.validate ? "Run Validation first" : null;
+                  return (
+                    <ManualCard
+                      key={card}
+                      title="Resolve findings"
+                      statusText="AI fixes validation findings (plan, approve, apply)"
+                      detail={resolveDetail}
+                      doneLabel="Resolved"
+                      aiText="AI step: fixes are planned and applied by an AI assistant (Claude or Copilot), not by this app. Approving a chunk is your call."
+                      completedAt={stepStatus?.completedAt.resolve ?? null}
+                      complete={false}
+                      info={{
+                        what: "Runs in Claude or Copilot, not in this app. The assistant writes a plan of fixes for the open validation findings; you approve chunks here; it then applies only those.",
+                        output: `${workspace.outputPath}\\gen\\resolve\\`,
+                        prereq: "Validation must have run first.",
+                        next: "Re-run Validation afterwards: a finding is fixed only when it stops being reported.",
+                      }}
+                      blockedReason={resolveBlocked}
+                      actionLabel="Open Resolve findings"
+                      onOpen={() => setShowResolve(true)}
                     />
                   );
                 }
@@ -706,9 +749,16 @@ function ManualCard({
   blockedReason,
   onOpen,
   actionLabel,
+  detail,
+  doneLabel = "Reviewed",
+  aiText = "AI step: the review is done by an AI assistant (Claude or Copilot), not by this app.",
 }: {
   title: string;
   statusText: string;
+  /** Optional extra line under the status. */
+  detail?: string | null;
+  doneLabel?: string;
+  aiText?: string;
   /** When the last AI review was written on disk, if any. */
   completedAt: string | null;
   /** True once every package with a packet has a review -- drives the green/orange tone. */
@@ -720,7 +770,7 @@ function ManualCard({
 }) {
   return (
     <div className="relative flex flex-col gap-2 rounded-lg border border-dashed border-gray-300 bg-violet-50 p-3 shadow-sm">
-      <AiStepBadge text="AI step: the review is done by an AI assistant (Claude or Copilot), not by this app." />
+      <AiStepBadge text={aiText} />
       <div className="absolute right-2 top-2 flex items-center gap-1">
         <InfoPopover label={`About ${title}`}>
           <p className="mb-2">{info.what}</p>
@@ -748,11 +798,12 @@ function ManualCard({
           title={statusText}
           className={`text-xs ${complete ? "text-green-700" : "text-amber-700"}`}
         >
-          Reviewed {formatDateTime(completedAt)}
+          {doneLabel} {formatDateTime(completedAt)}
         </div>
       ) : (
         <div className="text-xs text-gray-500">{blockedReason ?? statusText}</div>
       )}
+      {!blockedReason && detail && <div className="text-xs text-gray-600">{detail}</div>}
       <button
         className="mt-auto rounded border border-teal-500 bg-white px-3 py-1.5 text-sm font-medium text-teal-700 hover:bg-teal-50 disabled:cursor-not-allowed disabled:opacity-50"
         onClick={onOpen}
