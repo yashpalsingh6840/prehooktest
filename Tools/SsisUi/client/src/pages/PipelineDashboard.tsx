@@ -78,7 +78,8 @@ const PHASES: { id: "phase1" | "phase2"; title: string; blurb: string; cards: Ca
     blurb: "Turns the SSIS packages into a generated C# solution, then builds and tests it.",
     // "all" (Run Phase 1) is hidden while a new pipeline step is being added; its definition
     // above is kept so it can be listed here again.
-    cards: ["extract", "generate", "apply-fills", "apply-tests", "build", "coverage", "advisory", "bench"],
+    // "bench" is hidden for now: it truncates and reloads real target tables. Re-add to show the Benchmark card.
+    cards: ["extract", "generate", "apply-fills", "apply-tests", "build", "coverage", "advisory"],
   },
   {
     id: "phase2",
