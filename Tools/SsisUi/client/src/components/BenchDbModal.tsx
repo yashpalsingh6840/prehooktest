@@ -46,7 +46,7 @@ export default function BenchDbModal({ workspace, onClose }: { workspace: Worksp
   const field = "w-full rounded border border-gray-300 px-2 py-1 text-sm";
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30" onClick={onClose}>
-      <div className="w-[28rem] rounded-lg bg-white p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
+      <div className="rounded-lg bg-white p-4 shadow-xl" style={{ width: 340, maxWidth: "92vw" }} onClick={(e) => e.stopPropagation()}>
         <h3 className="mb-1 text-base font-semibold text-gray-800">Benchmark database login</h3>
         <p className="mb-3 text-xs text-gray-500">
           Used when Benchmark runs the generated packages. The password is kept in memory on the server only, never

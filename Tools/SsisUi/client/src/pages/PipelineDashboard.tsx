@@ -422,7 +422,7 @@ export default function PipelineDashboard({
                       step === "bench"
                         ? {
                             label: "Save baseline",
-                            title: "Run the benchmark and save its results as the baseline",
+                            title: "Save baseline: run the benchmark and save its results as the baseline",
                             onRun: () => runMutation.mutate({ step: "bench-baseline" }),
                           }
                         : undefined
@@ -646,12 +646,16 @@ function StepCard({
       {secondary && !onCancel && (
         <button
           type="button"
-          className="min-w-0 flex-1 whitespace-nowrap rounded border border-gray-300 bg-white px-2 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+          className="flex items-center justify-center rounded border border-gray-300 bg-white px-2.5 py-1.5 text-gray-600 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
           onClick={secondary.onRun}
           disabled={disabled || !!blockedReason}
           title={secondary.title}
+          aria-label={secondary.label}
         >
-          {secondary.label}
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" className="h-4 w-4" aria-hidden="true">
+            <path d="M4 3h10l3 3v11H4z" strokeLinejoin="round" />
+            <path d="M7 3v4h6V3M7 17v-5h6v5" strokeLinejoin="round" />
+          </svg>
         </button>
       )}
       {onDb && !onCancel && (
