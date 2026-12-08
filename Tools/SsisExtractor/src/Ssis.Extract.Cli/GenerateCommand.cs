@@ -341,6 +341,11 @@ internal static class GenerateCommand
         var gapsPath = Path.Combine(outDir, "gaps.json");
         StableJsonWriter.WriteToFile(allGaps, gapsPath);
 
+        // Advisory: pipeline attributes the packages set that nothing in the reader/generator reads.
+        File.WriteAllText(
+            Path.Combine(outDir, "unconsumed-attributes.md"),
+            ConsumedAttributeLedger.RenderMarkdown(ConsumedAttributeLedger.Build(loaded.Packages)));
+
         var reportPath = Path.Combine(outDir, "generate-report.md");
         WriteReport(reportPath, results, loaded.Failures, crashedPackages, fixedFileGaps, allGaps, decisionOutcomes,
             namingMode == "domain" ? namingResults : null);
