@@ -9,6 +9,7 @@ import {
   type AdvisoryChunkWritableStatus,
   type AdvisoryFileEntry,
   type AdvisoryModel,
+  type AdvisoryPackageRow,
   type AdvisoryResult,
   type AdvisoryChunkStatus,
   type BenchSummary,
@@ -20,6 +21,33 @@ import ErrorState from "./ErrorState";
 import LoadingState from "./LoadingState";
 import { CopyButton } from "./AiPromptModal";
 import { formatDateTime } from "../utils/formatDateTime";
+
+/** localStorage key for the package the popup is scoped to, per workspace. */
+function scopeStorageKey(workspaceId: string): string {
+  return `ssisui.advisoryScope.${workspaceId}`;
+}
+
+/**
+ * The package the AI Advisory popup is scoped to, or null for every package. The
+ * dashboard's benchmark cards read this too, so a selection made in the popup
+ * also scopes Benchmark and Save as baseline.
+ */
+export function readAdvisoryScope(workspaceId: string): string | null {
+  try {
+    return localStorage.getItem(scopeStorageKey(workspaceId)) || null;
+  } catch {
+    return null;
+  }
+}
+
+function writeAdvisoryScope(workspaceId: string, pkg: string | null): void {
+  try {
+    if (pkg) localStorage.setItem(scopeStorageKey(workspaceId), pkg);
+    else localStorage.removeItem(scopeStorageKey(workspaceId));
+  } catch {
+    // localStorage unavailable -- the selection simply does not persist.
+  }
+}
 
 type Tab = "context" | "plan" | "results" | "files";
 
@@ -104,13 +132,37 @@ export default function AdvisoryModal({
   const [tab, setTab] = useState<Tab>("context");
   const [copied, setCopied] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
+  // null = every package. Persisted per workspace (see readAdvisoryScope).
+  const [scope, setScopeState] = useState<string | null>(() => readAdvisoryScope(workspace.id));
+
+  function setScope(pkg: string | null) {
+    setScopeState(pkg);
+    writeAdvisoryScope(workspace.id, pkg);
+  }
 
   const query = useQuery({
-    queryKey: ["advisory", workspace.id],
-    queryFn: () => getAdvisory(workspace.id),
+    queryKey: ["advisory", workspace.id, scope ?? "all"],
+    queryFn: () => getAdvisory(workspace.id, scope),
     refetchInterval: 5000,
   });
-  const data = query.data;
+  const fetched = query.data;
+
+  // A remembered package that no longer exists would fail every load; fall back
+  // to every package instead of showing a permanent error.
+  useEffect(() => {
+    if (scope && query.error instanceof Error && query.error.message.startsWith("Unknown package")) {
+      setScope(null);
+    }
+  }, [scope, query.error]);
+
+  // The benchmark is workspace-wide on the server; show only the selected package's rows.
+  const data = fetched && {
+    ...fetched,
+    bench:
+      fetched.bench && scope
+        ? { ...fetched.bench, packages: fetched.bench.packages.filter((p) => p.name === scope) }
+        : fetched.bench,
+  };
 
   function refresh() {
     queryClient.invalidateQueries({ queryKey: ["advisory", workspace.id] });
@@ -119,7 +171,7 @@ export default function AdvisoryModal({
   }
 
   const runMutation = useMutation({
-    mutationFn: () => startRun(workspace.id, "advisory"),
+    mutationFn: () => startRun(workspace.id, "advisory", scope ?? undefined),
     onSuccess: () => {
       setRunError(null);
       refresh();
@@ -182,6 +234,9 @@ export default function AdvisoryModal({
         </div>
 
         <div className="min-h-[14rem] min-w-0 flex-1 overflow-y-auto px-4 py-3 text-sm text-gray-700">
+          {data && (
+            <PackageSelector packages={data.packages} scope={scope} onChange={setScope} />
+          )}
           {data && <HowItWorks result={data} />}
 
           <div role="tablist" className="mb-3 flex gap-1 border-b border-gray-200">
@@ -209,6 +264,7 @@ export default function AdvisoryModal({
           {data && tab === "context" && (
             <ContextTab
               result={data}
+              scope={scope}
               running={runMutation.isPending}
               onRun={() => runMutation.mutate()}
             />
@@ -253,15 +309,53 @@ export default function AdvisoryModal({
   );
 }
 
+/** Package selector at the top of the popup: "All packages" plus one row per package, with counts. */
+function PackageSelector({
+  packages,
+  scope,
+  onChange,
+}: {
+  packages: AdvisoryPackageRow[];
+  scope: string | null;
+  onChange: (pkg: string | null) => void;
+}) {
+  return (
+    <div className="mb-3 flex flex-wrap items-center gap-2">
+      <label htmlFor="advisory-package" className="text-xs font-semibold text-gray-600">
+        Package
+      </label>
+      <select
+        id="advisory-package"
+        value={scope ?? ""}
+        onChange={(e) => onChange(e.target.value || null)}
+        className="cursor-pointer rounded border border-gray-300 bg-white px-2 py-1 text-sm"
+      >
+        <option value="">All packages</option>
+        {packages.map((p) => (
+          <option key={p.name} value={p.name}>
+            {`${p.name} -- ${p.findings} ${p.findings === 1 ? "finding" : "findings"}, ${p.chunks} ${
+              p.chunks === 1 ? "chunk" : "chunks"
+            }`}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
 function ContextTab({
   result,
+  scope,
   running,
   onRun,
 }: {
   result: AdvisoryResult;
+  scope: string | null;
   running: boolean;
   onRun: () => void;
 }) {
+  const runLabel = scope ? `Run for ${scope}` : "Run for all packages";
+  const scopedPackage = scope ? result.packages.find((p) => p.name === scope) : undefined;
   return (
     <div className="flex flex-col gap-3">
       <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2">
@@ -273,28 +367,42 @@ function ContextTab({
             <Badge color="gray">Not built yet</Badge>
           )}
         </dd>
+        <dt className="font-semibold text-gray-600">Scope</dt>
+        <dd>
+          {scope ? (
+            <span className="font-mono text-xs">
+              {scope}
+              {scopedPackage && !scopedPackage.hasContext ? " (no context file yet)" : ""}
+            </span>
+          ) : (
+            "All packages"
+          )}
+        </dd>
         <dt className="font-semibold text-gray-600">Findings</dt>
         <dd>{result.findingsCount}</dd>
         <dt className="font-semibold text-gray-600">Plan</dt>
         <dd>{advisoryStatusText(result)}</dd>
       </dl>
 
-      {!result.packAvailable && (
-        <div className="rounded border border-violet-200 bg-violet-50 p-3">
-          <p className="mb-2 text-gray-700">
-            The context pack has not been built. Running the AI Advisory step writes it from the
-            SSIS metadata and generated code. Nothing is changed by this step.
-          </p>
-          <button
-            type="button"
-            className="cursor-pointer rounded border border-violet-500 bg-white px-3 py-1.5 text-sm font-medium text-violet-700 hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-50"
-            onClick={onRun}
-            disabled={running}
-          >
-            {running ? "Starting..." : "Run AI Advisory step"}
-          </button>
-        </div>
-      )}
+      <div className="rounded border border-violet-200 bg-violet-50 p-3">
+        <p className="mb-2 text-gray-700">
+          {!result.packAvailable
+            ? "The context pack has not been built. "
+            : ""}
+          {scope
+            ? `Running the AI Advisory step writes the context and findings for ${scope} only.`
+            : "Running the AI Advisory step writes the context and findings for every package."}{" "}
+          Nothing is changed by this step.
+        </p>
+        <button
+          type="button"
+          className="cursor-pointer rounded border border-violet-500 bg-white px-3 py-1.5 text-sm font-medium text-violet-700 hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-50"
+          onClick={onRun}
+          disabled={running}
+        >
+          {running ? "Starting..." : runLabel}
+        </button>
+      </div>
     </div>
   );
 }
@@ -363,11 +471,18 @@ function PlanTab({
         <p className="text-xs text-gray-500">
           Tick Approve to allow a chunk to be implemented, or Skip to drop it. Chunks the AI has
           already applied or failed are locked.
+          {result.scope.package
+            ? ` Showing ${chunks.length} of ${result.planTotal} chunks in the plan (${result.scope.package} only).`
+            : ""}
         </p>
         {copyButton}
       </div>
       {chunks.length === 0 ? (
-        <p className="text-gray-500">The plan has no chunks.</p>
+        <p className="text-gray-500">
+          {result.scope.package
+            ? `The plan has no chunks for ${result.scope.package} yet. Run it for this package, then paste the instructions.`
+            : "The plan has no chunks."}
+        </p>
       ) : (
         <div className="overflow-x-auto">
           <table className="min-w-full border-collapse text-left text-xs">
@@ -463,7 +578,7 @@ function ResultsTab({ result }: { result: AdvisoryResult }) {
   return (
     <div className="flex flex-col gap-5">
       <PlanResults result={result} />
-      <BenchSection bench={result.bench} />
+      <BenchSection bench={result.bench} scope={result.scope.package} />
     </div>
   );
 }
@@ -644,13 +759,16 @@ function formatBytes(n: number): string {
 }
 
 /** Bench table: time, memory and output check per package, or an explanation when empty. */
-function BenchSection({ bench }: { bench: BenchSummary | null }) {
+function BenchSection({ bench, scope }: { bench: BenchSummary | null; scope: string | null }) {
   if (!bench || bench.packages.length === 0) {
     return (
       <div className="flex flex-col gap-2 rounded border border-gray-200 bg-gray-50 p-3">
         <h3 className="font-semibold text-gray-800">Benchmark</h3>
         <p className="text-gray-600">
-          No benchmark has run yet. Run <strong>Benchmark</strong> on the pipeline dashboard to time
+          {scope
+            ? `No benchmark row for ${scope} yet. Run Benchmark with this package selected on the pipeline dashboard.`
+            : "No benchmark has run yet."}{" "}
+          Run <strong>Benchmark</strong> on the pipeline dashboard to time
           each generated package and record its memory and rows per step. To prove a change, first
           press <strong>Save as baseline</strong> before the change, then run Benchmark again after
           it: the table shows the time delta, and a red OUTPUT DIFF badge if the rows changed.

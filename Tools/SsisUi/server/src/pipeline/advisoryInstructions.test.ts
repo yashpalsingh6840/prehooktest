@@ -90,3 +90,39 @@ test("implement instructions with nothing approved tell the user to approve firs
   const body = buildAdvisoryImplementInstructions(ws, GEN_OUT, ["Package_A"], { ...PLAN, chunks: [] }).body;
   assert.match(body, /No chunks are approved/);
 });
+
+test("scoped plan instructions review only that package and append only its chunks", () => {
+  const body = buildAdvisoryPlanInstructions(ws, GEN_OUT, ["Package_A", "Package_B"], new Map([["Package_A", 3], ["Package_B", 1]]), PLAN, "Package_A").body;
+  assert.match(body, /Review ONLY package Package_A/);
+  assert.match(body, /context\\Package_A\.md/);
+  assert.match(body, /APPEND the new chunks for Package_A/);
+  assert.match(body, /Never delete, edit or reorder another package's chunks/);
+  assert.doesNotMatch(body, /Read ONLY .*context\\\*\.md/);
+  assert.match(body, /Package_A: 3 finding\(s\)/);
+  assert.doesNotMatch(body, /Package_B/);
+});
+
+test("unscoped plan instructions keep the all-packages wording", () => {
+  const body = buildAdvisoryPlanInstructions(ws, GEN_OUT, ["Package_A", "Package_B"], new Map(), PLAN).body;
+  assert.match(body, /Read ONLY .*context\\\*\.md/);
+  assert.doesNotMatch(body, /Review ONLY package/);
+  assert.match(body, /Package_B: 0 finding\(s\)/);
+});
+
+test("scoped implement instructions only implement approved chunks of that package", () => {
+  const body = buildAdvisoryImplementInstructions(ws, GEN_OUT, ["Package_A", "Package_B"], PLAN, "Package_B").body;
+  assert.match(body, /whose package is Package_B/);
+  assert.match(body, /whose package is Package_B/);
+  assert.doesNotMatch(body, /Package_A/);
+});
+
+test("scoped implement with no approved chunk in scope says so", () => {
+  const body = buildAdvisoryImplementInstructions(ws, GEN_OUT, ["Package_A", "Package_B"], PLAN, "Package_B").body;
+  assert.match(body, /no chunks are approved/);
+});
+
+test("scoped implement instructions list only the scoped package's approved count", () => {
+  const body = buildAdvisoryImplementInstructions(ws, GEN_OUT, ["Package_A", "Package_B"], PLAN, "Package_A").body;
+  assert.match(body, /Package_A: 1 approved chunk\(s\)/);
+  assert.doesNotMatch(body, /Package_B/);
+});

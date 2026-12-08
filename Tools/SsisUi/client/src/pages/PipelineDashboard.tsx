@@ -22,7 +22,7 @@ import NavIcon from "../components/NavIcon";
 import ApplyFillsModal from "../components/ApplyFillsModal";
 import ApplyTestsModal from "../components/ApplyTestsModal";
 import AiReviewModal from "../components/AiReviewModal";
-import AdvisoryModal, { advisoryStatusText } from "../components/AdvisoryModal";
+import AdvisoryModal, { advisoryStatusText, readAdvisoryScope } from "../components/AdvisoryModal";
 import { formatDateTime } from "../utils/formatDateTime";
 
 const STEP_LABELS: Record<Step, string> = {
@@ -244,8 +244,12 @@ export default function PipelineDashboard({
   });
 
   const runMutation = useMutation({
-    mutationFn: ({ step }: { step: Step }) =>
-      startRun(workspace.id, step, undefined),
+    mutationFn: ({ step }: { step: Step }) => {
+      // Benchmark runs follow the AI Advisory popup's package selection when one
+      // is set there; otherwise they cover the whole workspace.
+      const benchStep = step === "bench" || step === "bench-baseline";
+      return startRun(workspace.id, step, benchStep ? readAdvisoryScope(workspace.id) ?? undefined : undefined);
+    },
     onSuccess: (run) => {
       setActiveRunId(run.id);
       queryClient.invalidateQueries({ queryKey: ["runs", workspace.id] });

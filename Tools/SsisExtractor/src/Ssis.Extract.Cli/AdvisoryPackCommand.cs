@@ -45,7 +45,10 @@ internal static class AdvisoryPackCommand
     private sealed record Finding(string Id, string Package, string File, int Line, string Rule,
         string Category, string Severity, string Snippet);
 
-    private sealed record FindingsDocument(string InputHash, List<Finding> Findings);
+    private sealed record FindingsScope(List<string> Packages, bool All);
+
+    private sealed record FindingsDocument(string InputHash, FindingsScope Scope, List<string> PackagesScanned,
+        List<object> Findings);
 
     private sealed record GapRow(string GapId, string Tier);
 
@@ -100,93 +103,163 @@ internal static class AdvisoryPackCommand
             .OrderBy(n => n, StringComparer.Ordinal)
             .ToList();
 
-        if (requested.Count > 0)
-        {
-            foreach (var name in requested.Where(r => !packages.Contains(r, StringComparer.Ordinal)))
-            {
-                Console.Error.WriteLine($"error: --package '{name}' matched no generated package under '{genRoot}'.");
-                return ExitCodes.UsageOrInputError;
-            }
-            packages = packages.Where(p => requested.Contains(p, StringComparer.Ordinal)).ToList();
-        }
-
-        if (packages.Count == 0)
+        // Every generated package is scanned (so inputHash never depends on --package); only the
+        // selected ones get context files and findings written.
+        var allPackages = packages;
+        if (allPackages.Count == 0)
         {
             Console.Error.WriteLine($"error: no generated packages (a <Name>/<Name>.csproj folder) under '{genRoot}'.");
             return ExitCodes.UsageOrInputError;
         }
 
+        if (requested.Count > 0)
+        {
+            foreach (var name in requested.Where(r => !allPackages.Contains(r, StringComparer.Ordinal)))
+            {
+                Console.Error.WriteLine($"error: --package '{name}' matched no generated package under '{genRoot}'. " +
+                                        $"Available packages: {string.Join(", ", allPackages)}.");
+                return ExitCodes.UsageOrInputError;
+            }
+        }
+        var selected = requested.Count > 0
+            ? allPackages.Where(p => requested.Contains(p, StringComparer.Ordinal)).ToList()
+            : allPackages;
+        var scopeAll = requested.Count == 0;
+
         var advisoryDir = Path.Combine(outDir, "advisory");
+        var contextDir = Path.Combine(advisoryDir, "context");
+        var findingsPath = Path.Combine(advisoryDir, "findings.json");
         using var _ = RunLog.Start(Path.Combine(advisoryDir, "advisory-pack.log"));
 
         var gapsByPackage = LoadGaps(outDir, genRoot);
         var walkthroughDir = FindWalkthroughDir(outDir, genRoot);
 
-        Console.WriteLine($"advisory-pack: {packages.Count} package(s) under '{genRoot}'.");
+        Console.WriteLine($"advisory-pack: {allPackages.Count} package(s) under '{genRoot}'" +
+                          (scopeAll ? "." : $", scoped to {string.Join(", ", selected)}."));
         Console.WriteLine(walkthroughDir is null
             ? "  no svk/walkthrough folder found -- context files will say so."
             : $"  walkthroughs: {walkthroughDir}");
 
+        // Read every package's sources, whatever the scope, so the input hash is global.
         var allFiles = new List<SourceFile>();
         var perPackage = new Dictionary<string, List<SourceFile>>(StringComparer.Ordinal);
-        foreach (var package in packages)
+        foreach (var package in allPackages)
         {
             var files = LoadSources(genRoot, package);
             perPackage[package] = files;
             allFiles.AddRange(files);
         }
 
-        var findings = new List<Finding>();
-        foreach (var package in packages)
-            findings.AddRange(ScanPackage(package, perPackage[package]));
+        var freshFindings = allPackages.SelectMany(p => ScanPackage(p, perPackage[p])).ToList();
 
-        findings = findings
-            .OrderBy(f => f.Package, StringComparer.Ordinal)
-            .ThenBy(f => f.File, StringComparer.Ordinal)
-            .ThenBy(f => f.Line)
-            .ThenBy(f => f.Rule, StringComparer.Ordinal)
-            .ToList();
-
-        // context/ is regenerated in full every run, so a package that has since been removed or
-        // filtered out never leaves a stale context file behind.
-        var contextDir = Path.Combine(advisoryDir, "context");
-        if (Directory.Exists(contextDir)) Directory.Delete(contextDir, recursive: true);
+        // Scope-only outputs: a full run regenerates context/ from scratch (no stale files survive); a
+        // scoped run only (re)writes its own packages' files and leaves every other package's alone.
+        if (scopeAll && Directory.Exists(contextDir)) Directory.Delete(contextDir, recursive: true);
         Directory.CreateDirectory(contextDir);
 
         var sizes = new List<(string Name, int Chars)>();
-        foreach (var package in packages)
+        foreach (var package in selected)
         {
             var text = BuildPackageContext(package, perPackage[package], walkthroughDir, gapsByPackage,
-                findings.Where(f => f.Package == package).ToList());
-            var path = Path.Combine(contextDir, package + ".md");
-            File.WriteAllText(path, text, new UTF8Encoding(false));
+                freshFindings.Where(f => f.Package == package).ToList());
+            File.WriteAllText(Path.Combine(contextDir, package + ".md"), text, new UTF8Encoding(false));
             sizes.Add((package + ".md", text.Length));
         }
 
-        var portfolio = BuildPortfolio(outDir, genRoot, packages, perPackage);
+        var contextWritten = allPackages
+            .Where(p => File.Exists(Path.Combine(contextDir, p + ".md")))
+            .ToHashSet(StringComparer.Ordinal);
+
+        var portfolio = BuildPortfolio(outDir, genRoot, allPackages, perPackage, contextWritten);
         File.WriteAllText(Path.Combine(contextDir, "PORTFOLIO.md"), portfolio, new UTF8Encoding(false));
         sizes.Add(("PORTFOLIO.md", portfolio.Length));
 
+        // findings.json: a scoped run keeps findings of packages it did not select, replaces the rest.
+        var selectedSet = selected.ToHashSet(StringComparer.Ordinal);
+        var rows = new List<FindingRow>();
+        if (!scopeAll && File.Exists(findingsPath))
+        {
+            var existing = ReadExistingFindings(findingsPath);
+            if (existing is null)
+            {
+                Console.Error.WriteLine($"error: '{findingsPath}' exists but is not valid findings JSON. " +
+                                        "Fix or delete it, or run without --package to rewrite it.");
+                return ExitCodes.UsageOrInputError;
+            }
+            rows.AddRange(existing.Where(r => !selectedSet.Contains(r.Package)));
+        }
+        rows.AddRange(freshFindings.Where(f => selectedSet.Contains(f.Package))
+            .Select(f => new FindingRow(f.Package, f.File, f.Line, f.Rule, f)));
+        rows = rows
+            .OrderBy(r => r.Package, StringComparer.Ordinal)
+            .ThenBy(r => r.File, StringComparer.Ordinal)
+            .ThenBy(r => r.Line)
+            .ThenBy(r => r.Rule, StringComparer.Ordinal)
+            .ToList();
+
+        var packagesScanned = rows.Select(r => r.Package)
+            .Concat(contextWritten)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(p => p, StringComparer.Ordinal)
+            .ToList();
+
+        // The hash is always over every package's files, so it is the same whichever --package was given.
         var inputHash = HashInputs(allFiles);
-        var doc = new FindingsDocument(inputHash, findings);
+        var doc = new FindingsDocument(inputHash,
+            new FindingsScope(selected, scopeAll),
+            packagesScanned,
+            rows.Select(r => (object)r.Payload).ToList());
         var json = JsonSerializer.Serialize(doc, new JsonSerializerOptions
         {
             WriteIndented = true,
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         });
-        File.WriteAllText(Path.Combine(advisoryDir, "findings.json"), json + "\n", new UTF8Encoding(false));
+        File.WriteAllText(findingsPath, json + "\n", new UTF8Encoding(false));
 
-        Console.WriteLine($"  scanned {allFiles.Count} file(s), inputHash {inputHash}");
-        Console.WriteLine("  findings per rule:");
-        foreach (var group in findings.GroupBy(f => f.Rule).OrderBy(g => g.Key, StringComparer.Ordinal))
-            Console.WriteLine($"    {group.Key}: {group.Count()}");
-        if (findings.Count == 0) Console.WriteLine("    (none)");
+        Console.WriteLine($"  scanned {allFiles.Count} file(s) in {allPackages.Count} package(s), inputHash {inputHash}");
+        Console.WriteLine($"  findings written for {string.Join(", ", selected)}; {rows.Count} finding(s) in total.");
         Console.WriteLine("  context file sizes (chars):");
         foreach (var (name, chars) in sizes)
             Console.WriteLine($"    {name}: {chars}");
-        Console.WriteLine($"  wrote {Path.Combine(advisoryDir, "findings.json")} and {contextDir}");
+        Console.WriteLine($"  wrote {findingsPath} and {contextDir}");
 
         return ExitCodes.Ok;
+    }
+
+    private sealed record FindingRow(string Package, string File, int Line, string Rule, object Payload);
+
+    /// <summary>
+    /// Reads an existing findings.json as rows, keeping each finding's own JSON so that a merge
+    /// re-emits it byte-for-byte. Returns null when the file is not a findings document.
+    /// </summary>
+    private static List<FindingRow>? ReadExistingFindings(string path)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("findings", out var list) ||
+                list.ValueKind != JsonValueKind.Array)
+                return null;
+
+            var rows = new List<FindingRow>();
+            foreach (var element in list.EnumerateArray())
+            {
+                var package = JsonField(element, "package");
+                var file = JsonField(element, "file") ?? string.Empty;
+                var rule = JsonField(element, "rule") ?? string.Empty;
+                if (package is null) return null;
+                var line = element.TryGetProperty("line", out var lineEl) && lineEl.ValueKind == JsonValueKind.Number
+                    ? lineEl.GetInt32()
+                    : 0;
+                rows.Add(new FindingRow(package, file, line, rule, element.Clone()));
+            }
+            return rows;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     // ---- inputs -----------------------------------------------------------------------------
@@ -550,7 +623,7 @@ internal static class AdvisoryPackCommand
     }
 
     private static string BuildPortfolio(string outDir, string genRoot, List<string> packages,
-        Dictionary<string, List<SourceFile>> perPackage)
+        Dictionary<string, List<SourceFile>> perPackage, HashSet<string> contextWritten)
     {
         var sb = new StringBuilder();
         var relGen = Path.GetRelativePath(outDir, genRoot).Replace('\\', '/');
@@ -560,11 +633,12 @@ internal static class AdvisoryPackCommand
         sb.Append("# Portfolio\n\n");
         sb.Append($"- Generated packages: {packages.Count}\n");
         sb.Append($"- Generated .cs files (bin/obj and .Tests excluded): {totalFiles}, {totalLines} lines\n\n");
-        sb.Append("## Packages\n\n| Package | Files | Lines |\n|---|---|---|\n");
+        sb.Append("## Packages\n\n| Package | Files | Lines | Context written |\n|---|---|---|---|\n");
         foreach (var package in packages)
         {
             var files = perPackage[package];
-            sb.Append($"| `{package}` | {files.Count} | {files.Sum(f => f.Lines.Length)} |\n");
+            var written = contextWritten.Contains(package) ? "yes" : "no";
+            sb.Append($"| `{package}` | {files.Count} | {files.Sum(f => f.Lines.Length)} | {written} |\n");
         }
         sb.Append('\n');
 

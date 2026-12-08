@@ -521,10 +521,25 @@ export type AdvisoryInstructions = {
   body: string;
 };
 
+/** One row per package, for the popup's package selector. Never scoped. */
+export type AdvisoryPackageRow = {
+  name: string;
+  hasContext: boolean;
+  findings: number;
+  chunks: number;
+  applied: number;
+};
+
 export type AdvisoryResult = {
+  /** The selected package, or null for every package. */
+  scope: { package: string | null };
   packAvailable: boolean;
+  /** Findings for the scope (one package, or the whole workspace). */
   findingsCount: number;
+  /** Chunks are filtered to the scope; `planTotal` is the whole plan's count. */
   plan: AdvisoryPlanState;
+  planTotal: number;
+  packages: AdvisoryPackageRow[];
   instructions: AdvisoryInstructions;
   /** Every file the advisory flow writes, in pipeline order. */
   files: AdvisoryFileEntry[];
@@ -566,8 +581,10 @@ export type BenchSummary = {
   packages: BenchPackageSummary[];
 };
 
-export function getAdvisory(workspaceId: string): Promise<AdvisoryResult> {
-  return fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/advisory`).then((r) =>
+/** `pkg` scopes the result to one package; omitted or null means every package. */
+export function getAdvisory(workspaceId: string, pkg?: string | null): Promise<AdvisoryResult> {
+  const qs = pkg ? `?package=${encodeURIComponent(pkg)}` : "";
+  return fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/advisory${qs}`).then((r) =>
     handle<AdvisoryResult>(r),
   );
 }

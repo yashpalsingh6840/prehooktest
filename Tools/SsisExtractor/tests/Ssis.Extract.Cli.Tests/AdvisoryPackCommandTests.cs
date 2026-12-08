@@ -100,4 +100,88 @@ public class AdvisoryPackCommandTests : IDisposable
         Assert.Equal(64, firstHash.Length);
         Assert.Equal(firstFindings, File.ReadAllText(Path.Combine(_root, "advisory", "findings.json")));
     }
+
+    /// <summary>Adds a second generated package (its own SELECT * finding) next to <see cref="Package"/>.</summary>
+    private void WriteSecondPackage(string name)
+    {
+        var pkgDir = Path.Combine(_root, "gen", "generate", name);
+        Directory.CreateDirectory(pkgDir);
+        File.WriteAllText(Path.Combine(pkgDir, name + ".csproj"), "<Project />\n");
+        File.WriteAllText(Path.Combine(pkgDir, name + ".cs"),
+            "namespace " + name + ";\n" +
+            "public static class Q\n" +
+            "{\n" +
+            "    public const string Q1 = \"SELECT * FROM dbo.Other\";\n" +
+            "}\n");
+    }
+
+    private static HashSet<string> FindingPackages(JsonDocument doc) =>
+        doc.RootElement.GetProperty("findings").EnumerateArray()
+            .Select(f => f.GetProperty("package").GetString()!)
+            .ToHashSet(StringComparer.Ordinal);
+
+    private static string FindingsHash(JsonDocument doc) =>
+        doc.RootElement.GetProperty("inputHash").GetString()!;
+
+    [Fact]
+    public void ScopedRunsForAThenB_KeepBothPackagesFindingsAndContext()
+    {
+        WriteFakePipeline();
+        WriteSecondPackage("Pkg2");
+
+        Assert.Equal(0, AdvisoryPackCommand.Run(new[] { "--out", _root, "--package", Package }));
+        Assert.Equal(0, AdvisoryPackCommand.Run(new[] { "--out", _root, "--package", "Pkg2" }));
+
+        using var doc = ReadFindings();
+        Assert.Equal(new[] { Package, "Pkg2" }, FindingPackages(doc).OrderBy(p => p, StringComparer.Ordinal));
+        Assert.False(doc.RootElement.GetProperty("scope").GetProperty("all").GetBoolean());
+        Assert.Equal("Pkg2", doc.RootElement.GetProperty("scope").GetProperty("packages")[0].GetString());
+        Assert.Equal(new[] { Package, "Pkg2" },
+            doc.RootElement.GetProperty("packagesScanned").EnumerateArray().Select(e => e.GetString()!));
+
+        Assert.True(File.Exists(Path.Combine(_root, "advisory", "context", Package + ".md")));
+        Assert.True(File.Exists(Path.Combine(_root, "advisory", "context", "Pkg2.md")));
+    }
+
+    [Fact]
+    public void InputHash_IsIdenticalForAScopedRunAndAFullRun()
+    {
+        WriteFakePipeline();
+        WriteSecondPackage("Pkg2");
+
+        Assert.Equal(0, AdvisoryPackCommand.Run(new[] { "--out", _root, "--package", Package }));
+        string scopedHash;
+        using (var scoped = ReadFindings()) scopedHash = FindingsHash(scoped);
+
+        Assert.Equal(0, AdvisoryPackCommand.Run(new[] { "--out", _root }));
+        using var full = ReadFindings();
+
+        Assert.Equal(scopedHash, FindingsHash(full));
+        Assert.True(full.RootElement.GetProperty("scope").GetProperty("all").GetBoolean());
+    }
+
+    [Fact]
+    public void ScopedRun_LeavesUnselectedPackageContextFilesUntouched()
+    {
+        WriteFakePipeline();
+        WriteSecondPackage("Pkg2");
+        Assert.Equal(0, AdvisoryPackCommand.Run(new[] { "--out", _root }));
+
+        var pkg2Context = Path.Combine(_root, "advisory", "context", "Pkg2.md");
+        File.WriteAllText(pkg2Context, "sentinel");
+
+        Assert.Equal(0, AdvisoryPackCommand.Run(new[] { "--out", _root, "--package", Package }));
+
+        Assert.Equal("sentinel", File.ReadAllText(pkg2Context));
+    }
+
+    [Fact]
+    public void UnknownPackage_ExitsTwo_ListingTheAvailablePackages()
+    {
+        WriteFakePipeline();
+        WriteSecondPackage("Pkg2");
+
+        Assert.Equal(2, AdvisoryPackCommand.Run(new[] { "--out", _root, "--package", "Nope" }));
+        Assert.False(File.Exists(Path.Combine(_root, "advisory", "findings.json")));
+    }
 }

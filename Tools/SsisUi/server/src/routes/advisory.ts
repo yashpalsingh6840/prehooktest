@@ -13,6 +13,14 @@ import {
 } from "../pipeline/advisoryInstructions.js";
 import { listPackages } from "../pipeline/commands.js";
 import { detectStale, listAdvisoryFiles, readBenchSummary } from "../pipeline/advisoryArtifacts.js";
+import {
+  knownPackageNames,
+  packageRows,
+  resolveScope,
+  scopeChunks,
+  scopeFiles,
+  scopeFindingsCount,
+} from "../pipeline/advisoryScope.js";
 
 // Mounted at /api/workspaces/:id/advisory (mergeParams so :id from the parent
 // mount is visible here). Everything lives under <outputPath>/gen/advisory,
@@ -38,34 +46,56 @@ const ChunkStatusBody = z.object({
   status: z.enum(["pending", "approved", "skipped"]),
 });
 
+// Optional `?package=Name` scopes the counts, files, plan chunks and instructions
+// to one package. Without it everything is workspace-wide, as before.
 router.get("/", (req, res) => {
   const ws = requireWorkspace(req, res);
   if (!ws) return;
   const gen = genOut(ws.outputPath);
   const plan = readAdvisoryPlan(gen);
   const findings = readAdvisoryFindings(gen);
+  const allChunks = plan.plan?.chunks ?? [];
 
-  // Implement instructions only once a human has approved at least one chunk;
-  // otherwise the plan phase is what the user needs next.
-  const anyApproved = plan.plan?.chunks.some((c) => c.status === "approved") ?? false;
-  const packageNames = listPackages(ws);
+  const extracted = listPackages(ws);
+  const names = knownPackageNames(extracted, findings.findingsByPackage, allChunks);
+  const resolved = resolveScope(req.query.package, names);
+  if (!resolved.ok) {
+    res.status(404).json({ error: resolved.message });
+    return;
+  }
+  const scope = resolved.scope;
+
+  // Implement instructions only once a human has approved at least one chunk
+  // in scope; otherwise the plan phase is what the user needs next.
+  const scopedChunks = scopeChunks(allChunks, scope);
+  const anyApproved = scopedChunks.some((c) => c.status === "approved");
   const instructions = anyApproved
-    ? buildAdvisoryImplementInstructions(ws, gen, packageNames, plan.plan)
-    : buildAdvisoryPlanInstructions(ws, gen, packageNames, findings.findingsByPackage, plan.plan);
+    ? buildAdvisoryImplementInstructions(ws, gen, names, plan.plan, scope ?? undefined)
+    : buildAdvisoryPlanInstructions(ws, gen, names, findings.findingsByPackage, plan.plan, scope ?? undefined);
 
   const stale = detectStale(gen);
 
   res.json({
+    // The selected scope, or null for every package.
+    scope: { package: scope },
     packAvailable: findings.packAvailable,
-    findingsCount: findings.findingsCount,
-    plan,
+    findingsCount: scopeFindingsCount(findings.findingsCount, findings.findingsByPackage, scope),
+    // Chunks are filtered to the scope; planTotal is always the whole plan's count.
+    plan:
+      plan.plan && scope !== null
+        ? { ...plan, plan: { ...plan.plan, chunks: scopedChunks } }
+        : plan,
+    planTotal: allChunks.length,
     instructions,
     // Every file the advisory flow writes, with what it is for and whether it exists yet.
-    files: listAdvisoryFiles(gen),
+    files: scopeFiles(listAdvisoryFiles(gen), scope),
+    // One row per package, for the selector in the popup.
+    packages: packageRows(names, gen, findings.findingsByPackage, allChunks),
     // True when plan.json was written from a scan that has since changed.
     stale: stale.stale,
     staleReason: stale.staleReason,
-    // Null until a bench run has written bench-latest.json.
+    // Null until a bench run has written bench-latest.json. Not scoped: the
+    // client filters it to the selected package.
     bench: readBenchSummary(gen),
   });
 });
