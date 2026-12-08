@@ -32,6 +32,12 @@ export type InstructionFrame<P> = {
   noPackagesLine: string;
   packageLine: (p: P) => string;
   rules: (ctx: InstructionContext) => string[];
+  /**
+   * Optional. Assistant-specific execution guidance (how to run the steps: subagents,
+   * one-chunk-per-message, model picker). Rendered as its own section between Rules and
+   * Steps, so the shared rules stay identical for every assistant.
+   */
+  execution?: (ctx: InstructionContext) => string[];
   steps: (ctx: InstructionContext) => string[];
 };
 
@@ -92,6 +98,7 @@ export function buildAiInstructions<P extends { name: string }>(
     "## Rules",
     ...frame.rules(ctx),
     "",
+    ...(frame.execution ? ["## Execution", ...frame.execution(ctx), ""] : []),
     "## Steps",
     ...frame.steps(ctx),
   ].join("\n");

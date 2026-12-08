@@ -19,7 +19,7 @@ import Badge, { type BadgeColor } from "./Badge";
 import CodeBlock from "./CodeBlock";
 import ErrorState from "./ErrorState";
 import LoadingState from "./LoadingState";
-import { CopyButton } from "./AiPromptModal";
+import { CopyButton, invocationFor, type Assistant } from "./AiPromptModal";
 import { formatDateTime } from "../utils/formatDateTime";
 
 /** localStorage key for the package the popup is scoped to, per workspace. */
@@ -46,6 +46,30 @@ function writeAdvisoryScope(workspaceId: string, pkg: string | null): void {
     else localStorage.removeItem(scopeStorageKey(workspaceId));
   } catch {
     // localStorage unavailable -- the selection simply does not persist.
+  }
+}
+
+/** Copilot Chat slash command for this popup. Claude Code uses the same name (.claude/commands). */
+const ADVISORY_SLASH = "/ssisx-advisory";
+
+/** localStorage key for the Copilot | Claude choice. Global, not per workspace. */
+const ASSISTANT_STORAGE_KEY = "ssisui.advisoryAssistant";
+
+/** The remembered assistant, defaulting to Copilot (the first tab, as in the other AI popup). */
+export function readAdvisoryAssistant(): Assistant {
+  try {
+    const v = localStorage.getItem(ASSISTANT_STORAGE_KEY);
+    return v === "claude" || v === "copilot" ? v : "copilot";
+  } catch {
+    return "copilot";
+  }
+}
+
+function writeAdvisoryAssistant(a: Assistant): void {
+  try {
+    localStorage.setItem(ASSISTANT_STORAGE_KEY, a);
+  } catch {
+    // localStorage unavailable -- the choice simply does not persist.
   }
 }
 
@@ -134,15 +158,23 @@ export default function AdvisoryModal({
   const [runError, setRunError] = useState<string | null>(null);
   // null = every package. Persisted per workspace (see readAdvisoryScope).
   const [scope, setScopeState] = useState<string | null>(() => readAdvisoryScope(workspace.id));
+  // Which assistant the instructions are written for. The server returns a different
+  // Execution section for each; everything else in the body is identical.
+  const [assistant, setAssistantState] = useState<Assistant>(() => readAdvisoryAssistant());
 
   function setScope(pkg: string | null) {
     setScopeState(pkg);
     writeAdvisoryScope(workspace.id, pkg);
   }
 
+  function setAssistant(a: Assistant) {
+    setAssistantState(a);
+    writeAdvisoryAssistant(a);
+  }
+
   const query = useQuery({
-    queryKey: ["advisory", workspace.id, scope ?? "all"],
-    queryFn: () => getAdvisory(workspace.id, scope),
+    queryKey: ["advisory", workspace.id, scope ?? "all", assistant],
+    queryFn: () => getAdvisory(workspace.id, scope, assistant),
     refetchInterval: 5000,
   });
   const fetched = query.data;
@@ -279,6 +311,8 @@ export default function AdvisoryModal({
                 onSetStatus={(chunkId, status) => chunkMutation.mutate({ chunkId, status })}
                 copied={copied}
                 onCopy={copyInstructions}
+                assistant={assistant}
+                onAssistantChange={setAssistant}
               />
             </>
           )}
@@ -407,7 +441,49 @@ function ContextTab({
   );
 }
 
+/** The Copilot | Claude toggle, with the one-line invocation above the copy block. */
+function AssistantPicker({ assistant, onChange }: { assistant: Assistant; onChange: (a: Assistant) => void }) {
+  const invocation = invocationFor(assistant, ADVISORY_SLASH, ADVISORY_SLASH);
+  return (
+    <div className="flex flex-col gap-2">
+      <div role="tablist" aria-label="AI assistant" className="flex gap-1 border-b border-gray-200">
+        {(["copilot", "claude"] as Assistant[]).map((a) => (
+          <button
+            key={a}
+            type="button"
+            role="tab"
+            aria-selected={assistant === a}
+            className={`cursor-pointer -mb-px border-b-2 px-3 py-1.5 text-sm ${
+              assistant === a
+                ? "border-blue-600 font-semibold text-blue-700"
+                : "border-transparent text-gray-500 hover:text-gray-700"
+            }`}
+            onClick={() => onChange(a)}
+          >
+            {invocationFor(a, ADVISORY_SLASH, ADVISORY_SLASH).heading}
+          </button>
+        ))}
+      </div>
+      <p className="text-xs text-gray-600">{invocation.line}</p>
+    </div>
+  );
+}
+
+/** Plan tab: the assistant picker, then the plan body. */
 function PlanTab({
+  assistant,
+  onAssistantChange,
+  ...rest
+}: { assistant: Assistant; onAssistantChange: (a: Assistant) => void } & Parameters<typeof PlanBody>[0]) {
+  return (
+    <div className="flex flex-col gap-3">
+      <AssistantPicker assistant={assistant} onChange={onAssistantChange} />
+      <PlanBody {...rest} />
+    </div>
+  );
+}
+
+function PlanBody({
   result,
   pendingChunk,
   onSetStatus,

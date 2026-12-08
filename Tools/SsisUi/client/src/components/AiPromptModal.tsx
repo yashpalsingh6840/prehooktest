@@ -5,7 +5,7 @@ import CodeBlock from "./CodeBlock";
 import LoadingState from "./LoadingState";
 import ErrorState from "./ErrorState";
 
-type Assistant = "copilot" | "claude";
+export type Assistant = "copilot" | "claude";
 
 /** What a server instruction builder returns. Both Apply Fills and Apply Tests use this shape. */
 export type AiInstructions = {
@@ -39,7 +39,11 @@ export type AiPromptConfig = {
 
 /** Only the invocation line differs between the two tabs -- both paste the same
  * server-built body, so both assistants follow the same rules. */
-function invocationFor(assistant: Assistant, slash: string | undefined): { heading: string; line: string } {
+export function invocationFor(
+  assistant: Assistant,
+  slash: string | undefined,
+  claudeSlash?: string,
+): { heading: string; line: string } {
   if (assistant === "copilot") {
     return {
       heading: "GitHub Copilot",
@@ -48,7 +52,12 @@ function invocationFor(assistant: Assistant, slash: string | undefined): { headi
         : "In Copilot Chat (Agent mode), paste the block below as your message.",
     };
   }
-  return { heading: "Claude", line: "In Claude Code, paste the block below as your message." };
+  return {
+    heading: "Claude",
+    line: claudeSlash
+      ? `In Claude Code, type ${claudeSlash}, then paste the block below as your message.`
+      : "In Claude Code, paste the block below as your message.",
+  };
 }
 
 /**

@@ -126,3 +126,68 @@ test("scoped implement instructions list only the scoped package's approved coun
   assert.match(body, /Package_A: 1 approved chunk\(s\)/);
   assert.doesNotMatch(body, /Package_B/);
 });
+
+// --- Assistant-specific execution guidance -----------------------------------
+
+const CORE_PLAN_RULES = [
+  /ONLY .*advisory\\context/,
+  /NEVER propose editing only/,
+  /STOP after writing PLAN\.md and plan\.json/,
+  /Do not implement any chunk/,
+  /Do not commit anything/,
+];
+const CORE_IMPLEMENT_RULES = [
+  /ONLY chunks whose status is "approved"/,
+  /One chunk at a time/,
+  /STOP on the first failure/,
+  /Do not commit anything/,
+];
+
+test("parseAdvisoryAssistant defaults to claude and rejects unknown values", async () => {
+  const { parseAdvisoryAssistant } = await import("./advisoryInstructions.js");
+  assert.equal(parseAdvisoryAssistant(undefined), "claude");
+  assert.equal(parseAdvisoryAssistant("claude"), "claude");
+  assert.equal(parseAdvisoryAssistant("copilot"), "copilot");
+  assert.equal(parseAdvisoryAssistant("gpt"), null);
+  assert.equal(parseAdvisoryAssistant(["copilot"]), null);
+});
+
+test("plan instructions: both assistants share every core rule and differ only in Execution", () => {
+  const claude = buildAdvisoryPlanInstructions(ws, GEN_OUT, ["Package_A"], new Map([["Package_A", 1]]), PLAN, undefined, "claude").body;
+  const copilot = buildAdvisoryPlanInstructions(ws, GEN_OUT, ["Package_A"], new Map([["Package_A", 1]]), PLAN, undefined, "copilot").body;
+  for (const rule of CORE_PLAN_RULES) {
+    assert.match(claude, rule);
+    assert.match(copilot, rule);
+  }
+  assert.match(claude, /## Execution/);
+  assert.match(copilot, /## Execution/);
+  assert.doesNotMatch(claude, /model picker/);
+  assert.match(copilot, /Copilot model picker/);
+  assert.notEqual(claude, copilot);
+});
+
+test("implement instructions: Claude delegates per chunk to subagents, Copilot does one chunk per message", () => {
+  const claude = buildAdvisoryImplementInstructions(ws, GEN_OUT, ["Package_A", "Package_B"], PLAN, undefined, "claude").body;
+  const copilot = buildAdvisoryImplementInstructions(ws, GEN_OUT, ["Package_A", "Package_B"], PLAN, undefined, "copilot").body;
+  for (const rule of CORE_IMPLEMENT_RULES) {
+    assert.match(claude, rule);
+    assert.match(copilot, rule);
+  }
+  // Claude: subagent per chunk, chosen by the chunk's model.
+  assert.match(claude, /subagent/);
+  assert.match(claude, /Never run two chunks in parallel/);
+  assert.doesNotMatch(claude, /reply "next"/);
+  // Copilot: one chunk per message, model picker guidance, wait for "next".
+  assert.match(copilot, /ONE chunk per chat message/);
+  assert.match(copilot, /Copilot model picker/);
+  assert.match(copilot, /reply "next"/);
+  assert.doesNotMatch(copilot, /subagent/);
+  // Vendor model names are never hardcoded in either body.
+  assert.doesNotMatch(copilot, /GPT|Gemini|Claude [A-Za-z]+ \d/);
+});
+
+test("the default assistant is claude", () => {
+  const implicit = buildAdvisoryImplementInstructions(ws, GEN_OUT, ["Package_A"], PLAN).body;
+  const explicit = buildAdvisoryImplementInstructions(ws, GEN_OUT, ["Package_A"], PLAN, undefined, "claude").body;
+  assert.equal(implicit, explicit);
+});

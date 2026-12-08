@@ -10,6 +10,7 @@ import {
 import {
   buildAdvisoryImplementInstructions,
   buildAdvisoryPlanInstructions,
+  parseAdvisoryAssistant,
 } from "../pipeline/advisoryInstructions.js";
 import { listPackages } from "../pipeline/commands.js";
 import { detectStale, listAdvisoryFiles, readBenchSummary } from "../pipeline/advisoryArtifacts.js";
@@ -48,9 +49,16 @@ const ChunkStatusBody = z.object({
 
 // Optional `?package=Name` scopes the counts, files, plan chunks and instructions
 // to one package. Without it everything is workspace-wide, as before.
+// Optional `?assistant=claude|copilot` (default claude) picks the execution guidance
+// in the instructions body; every other field is the same for both.
 router.get("/", (req, res) => {
   const ws = requireWorkspace(req, res);
   if (!ws) return;
+  const assistant = parseAdvisoryAssistant(req.query.assistant);
+  if (!assistant) {
+    res.status(400).json({ error: "assistant must be claude or copilot" });
+    return;
+  }
   const gen = genOut(ws.outputPath);
   const plan = readAdvisoryPlan(gen);
   const findings = readAdvisoryFindings(gen);
@@ -70,8 +78,8 @@ router.get("/", (req, res) => {
   const scopedChunks = scopeChunks(allChunks, scope);
   const anyApproved = scopedChunks.some((c) => c.status === "approved");
   const instructions = anyApproved
-    ? buildAdvisoryImplementInstructions(ws, gen, names, plan.plan, scope ?? undefined)
-    : buildAdvisoryPlanInstructions(ws, gen, names, findings.findingsByPackage, plan.plan, scope ?? undefined);
+    ? buildAdvisoryImplementInstructions(ws, gen, names, plan.plan, scope ?? undefined, assistant)
+    : buildAdvisoryPlanInstructions(ws, gen, names, findings.findingsByPackage, plan.plan, scope ?? undefined, assistant);
 
   const stale = detectStale(gen);
 

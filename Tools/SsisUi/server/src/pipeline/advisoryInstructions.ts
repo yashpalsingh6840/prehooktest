@@ -27,6 +27,47 @@ export type AdvisoryPackageSummary = {
 
 export type AdvisoryInstructions = AiInstructions<AdvisoryPackageSummary>;
 
+/**
+ * Which AI assistant will run the instructions. Only the "## Execution" section
+ * differs between them; every shared rule and step is identical.
+ */
+export type AdvisoryAssistant = "claude" | "copilot";
+
+/** Absent means claude (the default). Anything else is rejected by the route. */
+export function parseAdvisoryAssistant(raw: unknown): AdvisoryAssistant | null {
+  if (raw === undefined) return "claude";
+  return raw === "claude" || raw === "copilot" ? raw : null;
+}
+
+const MODEL_PICKER_GUIDE =
+  'for "haiku" pick a small, fast model; for "sonnet" a mid-tier model; for "opus" the strongest model available';
+
+function planExecution(assistant: AdvisoryAssistant): string[] {
+  if (assistant === "claude") {
+    return [
+      "Planning runs in this session. Do not spawn subagents for this phase: write PLAN.md and plan.json yourself.",
+    ];
+  }
+  return [
+    "This chat cannot spawn agents, so write the whole plan in this one message.",
+    "The plan decides each chunk's model, so before you start, select the strongest model available in the Copilot model picker.",
+  ];
+}
+
+function implementExecution(assistant: AdvisoryAssistant): string[] {
+  if (assistant === "claude") {
+    return [
+      'Delegate each selected chunk to a subagent. For each chunk, in order, start ONE subagent with the Agent tool and choose its model from the chunk\'s "model" field (haiku, sonnet or opus). Give it the chunk\'s full plan.json entry, the Rules above and the verification it must run.',
+      "Wait for each subagent to finish, check its result yourself, build, then set the chunk's status. Never run two chunks in parallel.",
+    ];
+  }
+  return [
+    "This chat cannot spawn agents, so process ONE chunk per chat message.",
+    `For the chunk you take now, first tell the user which model to select in the Copilot model picker, using the chunk's "model" field: ${MODEL_PICKER_GUIDE}.`,
+    'Implement it, build, run its verification and set its status. Then STOP and wait for the user to reply "next". Do not start the next chunk in the same message.',
+  ];
+}
+
 // `ssisx advisory-pack` takes --out and --package, not --fills, so the shared
 // builder's default command line (which appends --fills) would be wrong here.
 function advisoryCommand(genOut: string): string {
@@ -61,7 +102,7 @@ function summarize(
  * reads only that package's context and writes only that package's chunks,
  * leaving every other package's chunks and PLAN.md section untouched.
  */
-function planFrame(scope: string | undefined): InstructionFrame<AdvisoryPackageSummary> {
+function planFrame(scope: string | undefined, assistant: AdvisoryAssistant): InstructionFrame<AdvisoryPackageSummary> {
   const scoped = scope !== undefined;
   return {
     title: scoped ? `AI advisory: plan for package ${scope}` : "AI advisory: plan",
@@ -100,6 +141,7 @@ function planFrame(scope: string | undefined): InstructionFrame<AdvisoryPackageS
         '{ "generatedAt": "<ISO time>", "inputHash": "<copied from findings.json>", "chunks": [ { "id", "title", "package", "category": "perf|robustness|readability|test", "severity": "info|warning|high", "estimatedGain", "risk": "low|medium|high", "behaviourPreserving", "needsDecision", "home": "emitter|appsettings|fill|etl-core", "model": "haiku|sonnet|opus", "files": [], "instruction", "verification", "status": "pending" } ] }',
       ];
     },
+    execution: () => planExecution(assistant),
     steps: ({ genOut }) => [
       scoped
         ? `1. Read the context ${path.join(genOut, "advisory", "context", `${scope}.md`)} and the ${scope} findings in ${path.join(genOut, "advisory", "findings.json")}.`
@@ -115,7 +157,7 @@ function planFrame(scope: string | undefined): InstructionFrame<AdvisoryPackageS
  * The implement frame. Unscoped it implements approved chunks for every package;
  * scoped it implements only the approved chunks whose package is `scope`.
  */
-function implementFrame(scope: string | undefined): InstructionFrame<AdvisoryPackageSummary> {
+function implementFrame(scope: string | undefined, assistant: AdvisoryAssistant): InstructionFrame<AdvisoryPackageSummary> {
   const scoped = scope !== undefined;
   return {
     title: scoped ? `AI advisory: implement approved chunks for package ${scope}` : "AI advisory: implement approved chunks",
@@ -134,11 +176,12 @@ function implementFrame(scope: string | undefined): InstructionFrame<AdvisoryPac
       "6. STOP on the first failure. Do not continue to later chunks, and do not try to repair a failed chunk by widening its scope.",
       "7. Do not commit anything. Leave the changes for the human to review.",
     ],
+    execution: () => implementExecution(assistant),
     steps: ({ genOut }) => [
       scoped
         ? `1. Read ${path.join(genOut, "advisory", "plan.json")} and select the chunks with status "approved" whose package is ${scope}.`
         : `1. Read ${path.join(genOut, "advisory", "plan.json")} and select the chunks with status "approved".`,
-      "2. For each selected chunk, in order: implement it, build, run its verification, then set its status to applied or failed.",
+      "2. Process the selected chunks as described under Execution: implement, build, run its verification, then set its status to applied or failed.",
       "3. Stop on the first failed chunk and report it.",
       "4. Report: chunks applied, chunks failed (with the reason), and chunks still pending or approved.",
     ],
@@ -148,6 +191,7 @@ function implementFrame(scope: string | undefined): InstructionFrame<AdvisoryPac
 /**
  * Plan phase: the AI reads the context, writes PLAN.md + plan.json, then stops.
  * `scopePackage` limits the instructions to one package; omitted = every package.
+ * `assistant` changes only the Execution section.
  */
 export function buildAdvisoryPlanInstructions(
   ws: Workspace,
@@ -156,6 +200,7 @@ export function buildAdvisoryPlanInstructions(
   findingsByPackage: Map<string, number>,
   plan: AdvisoryPlan | null,
   scopePackage?: string,
+  assistant: AdvisoryAssistant = "claude",
 ): AdvisoryInstructions {
   return {
     ...buildAiInstructions(
@@ -164,7 +209,7 @@ export function buildAdvisoryPlanInstructions(
       "advisory-pack",
       summarize(packageNames, findingsByPackage, plan),
       scopePackage === undefined ? undefined : [scopePackage],
-      planFrame(scopePackage),
+      planFrame(scopePackage, assistant),
     ),
     command: advisoryCommand(genOut),
   };
@@ -180,6 +225,7 @@ export function buildAdvisoryImplementInstructions(
   packageNames: string[],
   plan: AdvisoryPlan | null,
   scopePackage?: string,
+  assistant: AdvisoryAssistant = "claude",
 ): AdvisoryInstructions {
   return {
     ...buildAiInstructions(
@@ -189,7 +235,7 @@ export function buildAdvisoryImplementInstructions(
       // Only packages with approved chunks are in scope for implementation.
       summarize(packageNames, new Map(), plan).filter((p) => p.approved > 0),
       scopePackage === undefined ? undefined : [scopePackage],
-      implementFrame(scopePackage),
+      implementFrame(scopePackage, assistant),
     ),
     command: advisoryCommand(genOut),
   };

@@ -582,9 +582,14 @@ export type BenchSummary = {
 };
 
 /** `pkg` scopes the result to one package; omitted or null means every package. */
-export function getAdvisory(workspaceId: string, pkg?: string | null): Promise<AdvisoryResult> {
-  const qs = pkg ? `?package=${encodeURIComponent(pkg)}` : "";
-  return fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/advisory${qs}`).then((r) =>
+export function getAdvisory(
+  workspaceId: string,
+  pkg?: string | null,
+  assistant: "claude" | "copilot" = "claude",
+): Promise<AdvisoryResult> {
+  const params = new URLSearchParams({ assistant });
+  if (pkg) params.set("package", pkg);
+  return fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/advisory?${params}`).then((r) =>
     handle<AdvisoryResult>(r),
   );
 }
