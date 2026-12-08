@@ -27,6 +27,19 @@ export default function CoverageInfoContent() {
             if either the package's tests or the Etl.Core tests ran it. A separate "Etl.Core (own tests)"
             row shows the library on its own.
           </li>
+          <li>
+            <strong>Overall %</strong> -- one combined figure, the same one SonarQube/SonarCloud report. It is{" "}
+            <em>not</em> a plain average of line % and branch %; each side counts in proportion to how many
+            items it has:
+            <div className="mt-1 rounded bg-gray-50 px-3 py-2 font-mono text-xs">
+              Overall % = (covered lines + covered branches) / (total lines + total branches)
+            </div>
+            <span className="mt-1 block">
+              Example: 900 of 1000 lines (90%) and 50 of 100 branches (50%) gives (900 + 50) / (1000 + 100) =
+              86.4%, where a plain average would say 70%. Because most code is lines, Overall % sits close to
+              line %. A Sonar quality gate checks this figure on new code (80% by default).
+            </span>
+          </li>
         </ul>
       </section>
 
