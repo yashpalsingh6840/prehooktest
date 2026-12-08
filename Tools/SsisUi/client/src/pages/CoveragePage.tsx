@@ -254,10 +254,10 @@ export default function CoveragePage({ workspace }: { workspace: Workspace }) {
         />
         {gatePcts.some((v) => v !== null) && (
           <CountChip
-            label="Avg PR gate % (Sonar)"
+            label="Avg Overall %"
             value={average(gatePcts) ?? 0}
             color="blue"
-            hint="Combined line + branch coverage, the single figure SonarQube/SonarCloud gate a PR on (default 80% on new code)."
+            hint="Combined line + branch coverage, weighted by count (not a plain average) -- the figure SonarQube/SonarCloud report."
           />
         )}
       </div>

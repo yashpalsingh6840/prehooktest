@@ -243,7 +243,7 @@ foreach ($proj in $testProjects) {
 Write-Host ""
 Write-Host "=== Coverage summary (Category!=Integration) ===" -ForegroundColor Cyan
 if ($coreTestsRow) { $rows += $coreTestsRow }
-$rows | Format-Table Package, @{L='Test'; E={ if ($_.TestExit -eq 0) {'PASS'} else {'FAIL'} }}, @{L='Line %'; E={$_.LinePct}}, @{L='Branch %'; E={$_.BranchPct}}, @{L='PR gate % (Sonar)'; E={$_.CombinedPct}}, @{L='Package code %'; E={$_.OwnPct}} -AutoSize
+$rows | Format-Table Package, @{L='Test'; E={ if ($_.TestExit -eq 0) {'PASS'} else {'FAIL'} }}, @{L='Line %'; E={$_.LinePct}}, @{L='Branch %'; E={$_.BranchPct}}, @{L='Overall %'; E={$_.CombinedPct}}, @{L='Package code %'; E={$_.OwnPct}} -AutoSize
 
 $reportPath = Join-Path $GeneratedRoot 'coverage-report.md'
 $lines = @(
@@ -253,7 +253,7 @@ $lines = @(
     '',
     '**Scope: unit tests only.** Integration-tagged tests (real database / real files) are excluded from these numbers.',
     '',
-    '| Package | Test result | Overall line % | Overall branch % | PR gate % (Sonar) |',
+    '| Package | Test result | Overall line % | Overall branch % | Overall % |',
     '|---|---|---|---|---|'
 )
 foreach ($r in $rows) {
@@ -264,7 +264,7 @@ $lines += ''
 $lines += '"Overall line %" and "Overall branch %" cover the package''s own generated code AND the shared Etl.Core library,'
 $lines += 'counting a line as covered if either the package''s tests or the Etl.Core tests ran it -- the same'
 $lines += 'blended figure a whole-branch coverage run reports.'
-$lines += '"PR gate %" is the single combined figure SonarQube/SonarCloud report: (covered lines + covered conditions) / (lines + conditions).'
+$lines += '"Overall %" is one combined figure, weighted by count (not a plain average of the two): (covered lines + covered conditions) / (lines + conditions) -- the figure SonarQube/SonarCloud report.
 $lines += 'A Sonar quality gate checks it on NEW code (default 80%); Codecov uses line coverage. Compare this column to your gate target.'
 $lines += 'The coverage gate (-Threshold) checks the generated code alone. This report never deletes any prior `TestResults\` output --'
 $lines += 'each run adds a fresh, GUID-named result folder alongside whatever was already there.'
