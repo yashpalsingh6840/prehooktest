@@ -162,14 +162,17 @@ if (Test-Path $coreTestsProj) {
     $coreExit = $LASTEXITCODE
     $coreCov = Get-ChildItem -Path (Join-Path (Split-Path $coreTestsProj) 'TestResults') -Filter 'coverage.cobertura.xml' -Recurse -ErrorAction SilentlyContinue |
         Where-Object { $_.LastWriteTimeUtc -ge $coreStart } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    $coreLine = $null; $coreBranch = $null
+    $coreLine = $null; $coreBranch = $null; $coreCombined = $null
     if ($coreCov) {
         $coreFromTests = Read-CoverageLines $coreCov.FullName
         [xml]$cx = Get-Content $coreCov.FullName -Raw
         $coreLine = [math]::Round([double]$cx.coverage.'line-rate' * 100, 1)
         $coreBranch = [math]::Round([double]$cx.coverage.'branch-rate' * 100, 1)
+        $cLv = 0; $cLc = 0; $cCt = 0; $cCc = 0
+        foreach ($v in $coreFromTests.Values) { $cLv++; if ($v.Hits -gt 0) { $cLc++ }; $cCt += $v.CondTotal; $cCc += $v.CondCovered }
+        if (($cLv + $cCt) -gt 0) { $coreCombined = [math]::Round(100.0 * ($cLc + $cCc) / ($cLv + $cCt), 1) }
     } else { Write-Warning "Etl.Core.Tests -- no coverage.cobertura.xml produced." }
-    $coreTestsRow = [pscustomobject]@{ Package = 'Etl.Core (own tests)'; TestExit = $coreExit; LinePct = $coreLine; BranchPct = $coreBranch; OwnPct = $null }
+    $coreTestsRow = [pscustomobject]@{ Package = 'Etl.Core (own tests)'; TestExit = $coreExit; LinePct = $coreLine; BranchPct = $coreBranch; OwnPct = $null; CombinedPct = $coreCombined }
 }
 
 $rows = @()
@@ -200,7 +203,7 @@ foreach ($proj in $testProjects) {
 
     if (-not $coverageFile) {
         Write-Warning "$pkgName -- no coverage.cobertura.xml produced (test run may have failed before collection)."
-        $rows += [pscustomobject]@{ Package = $pkgName; TestExit = $testExit; LinePct = $null; BranchPct = $null; OwnPct = $null; CorePct = $null }
+        $rows += [pscustomobject]@{ Package = $pkgName; TestExit = $testExit; LinePct = $null; BranchPct = $null; OwnPct = $null; CorePct = $null; CombinedPct = $null }
         continue
     }
 
@@ -224,6 +227,8 @@ foreach ($proj in $testProjects) {
     $ownPct = if ($ownValid -gt 0) { [math]::Round(100.0 * $ownCovered / $ownValid, 1) } else { $null }
     $linePct = if ($allValid -gt 0) { [math]::Round(100.0 * $allCovered / $allValid, 1) } else { $null }
     $branchPct = if ($condTot -gt 0) { [math]::Round(100.0 * $condCov / $condTot, 1) } else { 100.0 }
+    # What SonarQube/SonarCloud report: (covered lines + covered conditions) / (lines + conditions).
+    $combinedPct = if (($allValid + $condTot) -gt 0) { [math]::Round(100.0 * ($allCovered + $condCov) / ($allValid + $condTot), 1) } else { $null }
 
     $rows += [pscustomobject]@{
         Package   = $pkgName
@@ -231,13 +236,14 @@ foreach ($proj in $testProjects) {
         LinePct   = $linePct
         BranchPct = $branchPct
         OwnPct    = $ownPct
+        CombinedPct = $combinedPct
     }
 }
 
 Write-Host ""
 Write-Host "=== Coverage summary (Category!=Integration) ===" -ForegroundColor Cyan
 if ($coreTestsRow) { $rows += $coreTestsRow }
-$rows | Format-Table Package, @{L='Test'; E={ if ($_.TestExit -eq 0) {'PASS'} else {'FAIL'} }}, @{L='Line %'; E={$_.LinePct}}, @{L='Branch %'; E={$_.BranchPct}}, @{L='Package code %'; E={$_.OwnPct}} -AutoSize
+$rows | Format-Table Package, @{L='Test'; E={ if ($_.TestExit -eq 0) {'PASS'} else {'FAIL'} }}, @{L='Line %'; E={$_.LinePct}}, @{L='Branch %'; E={$_.BranchPct}}, @{L='PR gate % (Sonar)'; E={$_.CombinedPct}}, @{L='Package code %'; E={$_.OwnPct}} -AutoSize
 
 $reportPath = Join-Path $GeneratedRoot 'coverage-report.md'
 $lines = @(
@@ -247,17 +253,19 @@ $lines = @(
     '',
     '**Scope: unit tests only.** Integration-tagged tests (real database / real files) are excluded from these numbers.',
     '',
-    '| Package | Test result | Overall line % | Overall branch % |',
-    '|---|---|---|---|'
+    '| Package | Test result | Overall line % | Overall branch % | PR gate % (Sonar) |',
+    '|---|---|---|---|---|'
 )
 foreach ($r in $rows) {
     $testResult = if ($r.TestExit -eq 0) { 'PASS' } else { "FAIL (exit $($r.TestExit))" }
-    $lines += "| $($r.Package) | $testResult | $($r.LinePct)% | $($r.BranchPct)% |"
+    $lines += "| $($r.Package) | $testResult | $($r.LinePct)% | $($r.BranchPct)% | $($r.CombinedPct)% |"
 }
 $lines += ''
 $lines += '"Overall line %" and "Overall branch %" cover the package''s own generated code AND the shared Etl.Core library,'
 $lines += 'counting a line as covered if either the package''s tests or the Etl.Core tests ran it -- the same'
 $lines += 'blended figure a whole-branch coverage run reports.'
+$lines += '"PR gate %" is the single combined figure SonarQube/SonarCloud report: (covered lines + covered conditions) / (lines + conditions).'
+$lines += 'A Sonar quality gate checks it on NEW code (default 80%); Codecov uses line coverage. Compare this column to your gate target.'
 $lines += 'The coverage gate (-Threshold) checks the generated code alone. This report never deletes any prior `TestResults\` output --'
 $lines += 'each run adds a fresh, GUID-named result folder alongside whatever was already there.'
 Set-Content -Path $reportPath -Value ($lines -join "`r`n") -Encoding utf8

@@ -19,6 +19,7 @@ const COL = {
   testResult: 1,
   linePct: 2,
   branchPct: 3,
+  gatePct: 4,
 } as const;
 
 /** "67.5%" -> 67.5; "%" (a null PowerShell value renders as a bare "%") or
@@ -168,6 +169,7 @@ export default function CoveragePage({ workspace }: { workspace: Workspace }) {
   const branchPctBars: BarDatum[] = [];
   const linePcts: (number | null)[] = [];
   const branchPcts: (number | null)[] = [];
+  const gatePcts: (number | null)[] = [];
 
   for (const row of [...filteredRows].sort((a, b) => a[COL.package].localeCompare(b[COL.package]))) {
     const pkg = row[COL.package];
@@ -175,6 +177,7 @@ export default function CoveragePage({ workspace }: { workspace: Workspace }) {
     const branch = parsePercent(row[COL.branchPct]);
     linePcts.push(line);
     branchPcts.push(branch);
+    gatePcts.push(parsePercent(row[COL.gatePct]));
     // A missing value (a crashed test run never reached coverage collection)
     // renders as 0 in the chart rather than being omitted -- 0 reads correctly
     // here ("no coverage measured"), unlike the averages above which must
@@ -249,6 +252,14 @@ export default function CoveragePage({ workspace }: { workspace: Workspace }) {
           color="blue"
           hint="Line coverage including the shared Etl.Core library, as a whole-branch coverage run reports it."
         />
+        {gatePcts.some((v) => v !== null) && (
+          <CountChip
+            label="Avg PR gate % (Sonar)"
+            value={average(gatePcts) ?? 0}
+            color="blue"
+            hint="Combined line + branch coverage, the single figure SonarQube/SonarCloud gate a PR on (default 80% on new code)."
+          />
+        )}
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
