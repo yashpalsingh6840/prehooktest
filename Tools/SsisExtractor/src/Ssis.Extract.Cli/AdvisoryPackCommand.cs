@@ -175,7 +175,8 @@ internal static class AdvisoryPackCommand
         {
             var text = BuildPackageContext(package, perPackage[package], walkthroughDir, gapsByPackage,
                 freshFindings.Where(f => f.Package == package).ToList(), freshCoverage[package],
-                File.Exists(Path.Combine(outDir, "coverage-gaps", package + ".md")));
+                File.Exists(Path.Combine(outDir, "coverage-gaps", package + ".md")),
+                ReadUnconsumedSection(outDir, package));
             File.WriteAllText(Path.Combine(contextDir, package + ".md"), text, new UTF8Encoding(false));
             sizes.Add((package + ".md", text.Length));
         }
@@ -600,9 +601,23 @@ internal static class AdvisoryPackCommand
 
     // ---- outputs ----------------------------------------------------------------------------
 
+    /// <summary>The `## {package}` table from generate's unconsumed-attributes.md, or null.</summary>
+    private static string? ReadUnconsumedSection(string outDir, string package)
+    {
+        var path = Path.Combine(outDir, "unconsumed-attributes.md");
+        if (!File.Exists(path)) return null;
+        var text = File.ReadAllText(path).Replace("\r\n", "\n");
+        var header = $"\n## {package}\n";
+        var start = ("\n" + text).IndexOf(header, StringComparison.Ordinal);
+        if (start < 0) return null;
+        var body = ("\n" + text)[(start + header.Length)..];
+        var next = body.IndexOf("\n## ", StringComparison.Ordinal);
+        return (next < 0 ? body : body[..next]).Trim();
+    }
+
     private static string BuildPackageContext(string package, List<SourceFile> files, string? walkthroughDir,
         Dictionary<string, List<GapRow>> gapsByPackage, List<Finding> findings, CoverageRecord coverage,
-        bool hasCoveragePacket)
+        bool hasCoveragePacket, string? unconsumedSection = null)
     {
         var sb = new StringBuilder();
         var totalLines = files.Sum(f => f.Lines.Length);
@@ -649,6 +664,14 @@ internal static class AdvisoryPackCommand
         }
 
         AppendCoverageSection(sb, package, coverage, hasCoveragePacket);
+
+        sb.Append("## Unconsumed attributes (from unconsumed-attributes.md)\n\n");
+        if (string.IsNullOrWhiteSpace(unconsumedSection))
+            sb.Append("_None recorded (or `ssisx generate` has not written unconsumed-attributes.md for this run)._\n\n");
+        else
+            sb.Append("Properties the package sets that the reader/generator never reads. Advisory; many are inert. " +
+                      "Judge whether any should change the generated behaviour.\n\n")
+              .Append(unconsumedSection.TrimEnd()).Append("\n\n");
 
         sb.Append("## Anti-pattern findings\n\n");
         if (findings.Count == 0) sb.Append("_No anti-pattern findings._\n");
