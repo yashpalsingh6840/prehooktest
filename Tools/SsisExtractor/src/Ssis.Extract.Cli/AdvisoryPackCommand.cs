@@ -608,12 +608,23 @@ internal static class AdvisoryPackCommand
         var path = Path.Combine(outDir, "unconsumed-attributes.md");
         if (!File.Exists(path)) return null;
         var text = File.ReadAllText(path).Replace("\r\n", "\n");
-        var header = $"\n## {package}\n";
-        var start = ("\n" + text).IndexOf(header, StringComparison.Ordinal);
-        if (start < 0) return null;
-        var body = ("\n" + text)[(start + header.Length)..];
-        var next = body.IndexOf("\n## ", StringComparison.Ordinal);
-        return (next < 0 ? body : body[..next]).Trim();
+        text = "\n" + text;
+        string? Take(string header)
+        {
+            var start = text.IndexOf(header, StringComparison.Ordinal);
+            if (start < 0) return null;
+            var body = text[(start + header.Length)..];
+            var next = body.IndexOf("\n#", StringComparison.Ordinal); // next heading of any level
+            return (next < 0 ? body : body[..next]).Trim();
+        }
+        var pipeline = Take($"\n## {package}\n");
+        var typed = Take($"\n### {package}\n");
+        if (pipeline is null && typed is null) return null;
+        return string.Join("\n\n", new[]
+        {
+            pipeline is null ? null : "Pipeline properties:\n\n" + pipeline,
+            typed is null ? null : "Typed fields:\n\n" + typed,
+        }.Where(s => s is not null));
     }
 
     /// <summary>Bullet list of this package's open items in the UI-written validation-triage.json, or null.</summary>

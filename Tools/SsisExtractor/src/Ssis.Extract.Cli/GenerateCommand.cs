@@ -344,7 +344,9 @@ internal static class GenerateCommand
         // Advisory: pipeline attributes the packages set that nothing in the reader/generator reads.
         File.WriteAllText(
             Path.Combine(outDir, "unconsumed-attributes.md"),
-            ConsumedAttributeLedger.RenderMarkdown(ConsumedAttributeLedger.Build(loaded.Packages)));
+            ConsumedAttributeLedger.RenderMarkdown(
+                ConsumedAttributeLedger.Build(loaded.Packages),
+                ConsumedAttributeLedger.BuildTyped(loaded.Packages)));
 
         var reportPath = Path.Combine(outDir, "generate-report.md");
         WriteReport(reportPath, results, loaded.Failures, crashedPackages, fixedFileGaps, allGaps, decisionOutcomes,

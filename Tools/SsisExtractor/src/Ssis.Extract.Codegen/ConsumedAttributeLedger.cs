@@ -80,6 +80,109 @@ public static class ConsumedAttributeLedger
         !p.IsArray && (string.IsNullOrWhiteSpace(p.Value) ||
                        p.Value is "false" or "False" or "0");
 
+    // ---- typed fields (control flow, precedence constraints, typed payloads) ----------------------
+
+    public sealed record TypedFinding(string Package, string Type, string Property, int Occurrences, string SampleValue);
+
+    /// <summary>Model properties that never describe behaviour: identity, layout, and the raw/derived echoes.</summary>
+    private static readonly HashSet<string> TypedNoRuntimeEffect = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Description", "ObjectName", "RefId", "Id", "CreationName", "LocaleId", "Dtsid", "VersionGuid",
+        "CreatorName", "CreatorComputerName", "CreationDate", "VersionBuild", "VersionMajor", "VersionMinor",
+        "VersionComments", "FileSizeBytes", "Sha256", "SourcePath", "Layout", "DesignerLayout",
+    };
+
+    /// <summary>Model types that are tool output (coverage, lineage, unmapped dump), not package behaviour.</summary>
+    private static readonly HashSet<string> TypedNoiseTypes = new(StringComparer.Ordinal)
+    {
+        "CoverageStats", "LineageEdgeSpec", "LineageColumnRefSpec", "UnmappedFragment",
+    };
+
+    private static HashSet<string>? _getters;
+
+    /// <summary>Every <c>get_X</c> member the reader/generator assemblies call anywhere (by name).</summary>
+    public static HashSet<string> ReferencedGetters()
+    {
+        if (_getters is not null) return _getters;
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var asm in new[]
+                 {
+                     typeof(ConsumedAttributeLedger).Assembly,
+                     typeof(Ssis.Extract.Dtsx.LineageBuilder).Assembly,
+                 }.Distinct())
+        {
+            if (string.IsNullOrEmpty(asm.Location) || !File.Exists(asm.Location)) continue;
+            using var pe = new PEReader(File.OpenRead(asm.Location));
+            var md = pe.GetMetadataReader();
+            foreach (var h in md.MemberReferences)
+            {
+                var n = md.GetString(md.GetMemberReference(h).Name);
+                if (n.StartsWith("get_", StringComparison.Ordinal)) set.Add(n[4..]);
+            }
+        }
+        return _getters = set;
+    }
+
+    private static bool IsDefaultTyped(object? v) => v switch
+    {
+        null => true,
+        string s => string.IsNullOrWhiteSpace(s),
+        bool b => !b,
+        Enum e => Convert.ToInt64(e) == 0,
+        IEnumerable => true, // collections are walked, never reported themselves
+        _ when v.GetType().IsPrimitive => Convert.ToDouble(v) == 0,
+        _ => true,
+    };
+
+    /// <summary>
+    /// Typed model properties a package sets (non-default) that no reader/generator code ever gets.
+    /// Coarse by name, advisory only -- the same trade as <see cref="Build"/>.
+    /// </summary>
+    public static IReadOnlyList<TypedFinding> BuildTyped(IEnumerable<PackageSpec> packages, ISet<string>? referencedGetters = null)
+    {
+        referencedGetters ??= ReferencedGetters();
+        var findings = new List<TypedFinding>();
+        foreach (var pkg in packages)
+        {
+            var seen = new Dictionary<(string Type, string Prop), (int N, string Sample)>();
+            WalkTyped(pkg, new HashSet<object>(ReferenceEqualityComparer.Instance), (type, prop, value) =>
+            {
+                if (TypedNoRuntimeEffect.Contains(prop) || TypedNoiseTypes.Contains(type) ||
+                    prop.EndsWith("Raw", StringComparison.Ordinal) || prop.EndsWith("Display", StringComparison.Ordinal) ||
+                    referencedGetters.Contains(prop) || IsDefaultTyped(value)) return;
+                var key = (type, prop);
+                seen[key] = seen.TryGetValue(key, out var e) ? (e.N + 1, e.Sample) : (1, value?.ToString() ?? "");
+            });
+            findings.AddRange(seen
+                .OrderBy(kv => kv.Key.Type, StringComparer.Ordinal).ThenBy(kv => kv.Key.Prop, StringComparer.Ordinal)
+                .Select(kv => new TypedFinding(pkg.ObjectName, kv.Key.Type, kv.Key.Prop, kv.Value.N, kv.Value.Sample)));
+        }
+        return findings;
+    }
+
+    private static void WalkTyped(object? node, HashSet<object> visited, Action<string, string, object?> report)
+    {
+        if (node is null || node is string || node.GetType().IsPrimitive || node is Enum) return;
+        if (node is IEnumerable items)
+        {
+            foreach (var i in items) WalkTyped(i, visited, report);
+            return;
+        }
+        var t = node.GetType();
+        if (!t.IsClass || !visited.Add(node)) return;
+        // Generic pipeline properties are the other ledger's job; do not double-report them here.
+        if (node is PipelinePropertySpec) return;
+        var ours = t.Namespace?.StartsWith("Ssis.Extract.Model", StringComparison.Ordinal) == true;
+        foreach (var prop in t.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (prop.GetIndexParameters().Length > 0) continue;
+            object? v;
+            try { v = prop.GetValue(node); } catch { continue; }
+            if (ours) report(t.Name, prop.Name, v);
+            WalkTyped(v, visited, report);
+        }
+    }
+
     public static IReadOnlyList<Finding> Build(IEnumerable<PackageSpec> packages, ISet<string>? consumedNames = null)
     {
         consumedNames ??= ReaderAndGeneratorLiterals();
@@ -132,7 +235,35 @@ public static class ConsumedAttributeLedger
         }
     }
 
-    public static string RenderMarkdown(IReadOnlyList<Finding> findings)
+    public static string RenderMarkdown(IReadOnlyList<Finding> findings, IReadOnlyList<TypedFinding>? typed = null)
+    {
+        var md = RenderPipelineMarkdown(findings);
+        if (typed is null || typed.Count == 0) return md;
+        var sb = new System.Text.StringBuilder(md);
+        sb.AppendLine();
+        sb.AppendLine("# Unconsumed typed fields");
+        sb.AppendLine();
+        sb.AppendLine("Model fields (control flow, precedence constraints, typed payloads) a package sets to a non-default value that no");
+        sb.AppendLine("reader or generator code ever reads. Coarse and advisory: a field read under the same name elsewhere counts as read.");
+        sb.AppendLine();
+        foreach (var byPkg in typed.GroupBy(f => f.Package))
+        {
+            sb.AppendLine($"### {byPkg.Key}");
+            sb.AppendLine();
+            sb.AppendLine("| Type | Field | Occurrences | Example value |");
+            sb.AppendLine("|---|---|---|---|");
+            foreach (var f in byPkg)
+            {
+                var v = f.SampleValue.Replace("|", "\\|").Replace("\r", " ").Replace("\n", " ");
+                if (v.Length > 60) v = v[..60] + "...";
+                sb.AppendLine($"| {f.Type} | {f.Property} | {f.Occurrences} | `{v}` |");
+            }
+            sb.AppendLine();
+        }
+        return sb.ToString();
+    }
+
+    private static string RenderPipelineMarkdown(IReadOnlyList<Finding> findings)
     {
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("# Unconsumed package attributes");
