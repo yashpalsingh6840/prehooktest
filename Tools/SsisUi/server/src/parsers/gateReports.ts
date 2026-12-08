@@ -36,6 +36,8 @@ export type SummaryItem = {
   tier2Verdict?: string | null;
   tier2Rationale?: string | null;
   reason?: string;
+  /** The gate's own explanation, when the item came from a gate report. */
+  detail?: string;
 };
 
 export type FinalSummary = {

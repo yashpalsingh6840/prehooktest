@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { updatePlanChunkStatusAt, type ChunkStatusUpdate } from "./planStatus.js";
 
 // Mirrors `<out>/advisory/plan.json`, written by the AI Advisory step (see
 // pipeline/advisoryInstructions.ts). The AI proposes chunks; a human flips
@@ -172,54 +173,22 @@ export function readAdvisoryFindings(outDir: string): AdvisoryFindingsSummary {
   return { packAvailable: true, findingsCount: findings.length, findingsByPackage: byPackage };
 }
 
-export type UpdateChunkStatusResult =
-  | { ok: true; chunk: AdvisoryChunk }
-  | { ok: false; reason: "no-plan" | "malformed" | "chunk-not-found" | "chunk-applied"; message: string };
+export type UpdateChunkStatusResult = ChunkStatusUpdate<AdvisoryChunk>;
 
-/**
- * Sets one chunk's status in `<outDir>/advisory/plan.json`. The file is edited
- * as raw JSON so fields this server does not model survive the write, and the
- * write goes to a temp file that is then renamed over plan.json, so a reader
- * never sees a half-written file. A chunk the AI already marked "applied" is
- * refused: that status records work done and must not be silently reverted.
- */
+/** Sets one chunk's status in `<outDir>/advisory/plan.json` (see planStatus.ts for the rules). */
 export function updateAdvisoryChunkStatus(
   outDir: string,
   chunkId: string,
   status: "pending" | "approved" | "skipped",
 ): UpdateChunkStatusResult {
-  const planPath = path.join(outDir, "advisory", "plan.json");
-  let text: string;
-  try {
-    text = fs.readFileSync(planPath, "utf8");
-  } catch {
-    return { ok: false, reason: "no-plan", message: "No advisory plan exists yet." };
-  }
-  const parsed = parseAdvisoryPlan(text);
-  if (!parsed.ok) {
-    return { ok: false, reason: "malformed", message: parsed.error.message };
-  }
-  const existing = parsed.plan.chunks.find((c) => c.id === chunkId);
-  if (!existing) {
-    return { ok: false, reason: "chunk-not-found", message: `No chunk '${chunkId}' in plan.json.` };
-  }
-  if (existing.status === "applied") {
-    return {
-      ok: false,
-      reason: "chunk-applied",
-      message: `Chunk '${chunkId}' is already applied and its status cannot be changed.`,
-    };
-  }
-
-  const raw = JSON.parse(text.replace(/^﻿/, "")) as { chunks: { id: string; status: string }[] };
-  const target = raw.chunks.find((c) => c.id === chunkId);
-  if (!target) {
-    return { ok: false, reason: "chunk-not-found", message: `No chunk '${chunkId}' in plan.json.` };
-  }
-  target.status = status;
-
-  const tmp = `${planPath}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(raw, null, 2) + "\n", "utf8");
-  fs.renameSync(tmp, planPath);
-  return { ok: true, chunk: { ...existing, status } };
+  return updatePlanChunkStatusAt<AdvisoryChunk>(
+    path.join(outDir, "advisory", "plan.json"),
+    chunkId,
+    status,
+    "No advisory plan exists yet.",
+    (text) => {
+      const parsed = parseAdvisoryPlan(text);
+      return parsed.ok ? { ok: true, chunks: parsed.plan.chunks } : { ok: false, message: parsed.error.message };
+    },
+  );
 }

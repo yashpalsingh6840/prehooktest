@@ -82,6 +82,8 @@ export type TriageItem = {
   tier1Verdict: string | null;
   tier2Verdict: string | null;
   tier2Rationale: string | null;
+  /** The gate's own explanation of why it could not decide / what differs. */
+  tier1Detail: string | null;
   category: TriageCategory;
   categoryReason: string;
   ruleId: string | null;
@@ -205,6 +207,7 @@ export function mergeItems(pkg: string, items: SummaryItem[], classIds: Map<stri
         tier1Verdict: it.tier1Verdict ?? null,
         tier2Verdict: it.tier2Verdict ?? null,
         tier2Rationale: it.tier2Rationale ?? null,
+        tier1Detail: it.detail ?? it.reason ?? null,
       };
       byName.set(name, m);
     }
@@ -294,6 +297,7 @@ export function needsReviewItems(outputPath: string, pkg: string): SummaryItem[]
         tier1Verdict: f.verdict,
         tier2Verdict: t2,
         tier2Rationale: typeof r?.rationale === "string" ? r.rationale : null,
+        detail: typeof f.detail === "string" ? f.detail : undefined,
       });
     }
   }
