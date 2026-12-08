@@ -36,8 +36,8 @@ Everything the advisory flow reads and writes is under `<gen>/advisory/`.
    - `home`: `emitter` (generator code), `appsettings`, `fill` (under the fills folder) or
      `etl-core` (the shared runtime library).
    - `model`: `haiku` for mechanical single-file edits; `sonnet` for emitter changes or anything
-     spanning several files; `opus` for semantic changes (transactions, concurrency, data loss).
-     An `opus` chunk also gets `needsDecision: true`.
+     spanning several files; semantic changes (transactions, concurrency, data loss) also use `sonnet`.
+     Such a chunk also gets `needsDecision: true`.
    - Perf findings need a verification method (a benchmark re-run with before/after numbers, or a
      no-output-diff check against golden files). A perf claim with no verification is rejected.
    - Set `behaviourPreserving: false` only for an intentional behaviour change, and then
@@ -68,7 +68,7 @@ Everything the advisory flow reads and writes is under `<gen>/advisory/`.
 2. **This chat cannot spawn agents, so process ONE chunk per chat message.** For the chunk you
    take now:
    - Tell the user which model to select in the Copilot model picker: for `haiku` a small, fast
-     model; for `sonnet` a mid-tier model; for `opus` the strongest model available.
+     model; for `sonnet` a mid-tier model.
    - Edit only the files the chunk lists, plus any file you justify. Respect its `home`.
    - Build the solution (`dotnet build`), then run the tests the chunk names (or its
      verification). For perf chunks, record the before and after numbers.

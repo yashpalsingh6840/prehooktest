@@ -32,7 +32,7 @@ export const NO_TESTS: AdvisoryTests = { required: false, description: "", files
 export const ADVISORY_SEVERITIES = ["info", "warning", "high"] as const;
 export const ADVISORY_RISKS = ["low", "medium", "high"] as const;
 export const ADVISORY_HOMES = ["emitter", "appsettings", "fill", "etl-core"] as const;
-export const ADVISORY_MODELS = ["haiku", "sonnet", "opus"] as const;
+export const ADVISORY_MODELS = ["haiku", "sonnet"] as const;
 export const ADVISORY_STATUSES = ["pending", "approved", "applied", "failed", "skipped"] as const;
 
 export const AdvisoryChunkSchema = z.object({
@@ -46,7 +46,8 @@ export const AdvisoryChunkSchema = z.object({
   behaviourPreserving: z.boolean(),
   needsDecision: z.boolean(),
   home: z.enum(ADVISORY_HOMES),
-  model: z.enum(ADVISORY_MODELS),
+  // Older plans may say "opus"; only haiku and sonnet are used now, so read it as sonnet.
+  model: z.preprocess((v) => (v === "opus" ? "sonnet" : v), z.enum(ADVISORY_MODELS)),
   files: z.array(z.string()),
   instruction: z.string(),
   verification: z.string(),

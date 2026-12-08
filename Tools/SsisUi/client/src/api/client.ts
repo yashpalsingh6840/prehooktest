@@ -535,7 +535,7 @@ export const ADVISORY_FOCUS_ALL: AdvisoryFocus[] = ["perf", "robustness", "maint
 export type AdvisorySeverity = "info" | "warning" | "high";
 export type AdvisoryRisk = "low" | "medium" | "high";
 export type AdvisoryHome = "emitter" | "appsettings" | "fill" | "etl-core";
-export type AdvisoryModel = "haiku" | "sonnet" | "opus";
+export type AdvisoryModel = "haiku" | "sonnet";
 
 export type AdvisoryChunk = {
   id: string;

@@ -40,8 +40,8 @@ Do this yourself in this session. Do not spawn subagents for planning.
    - `home`: `emitter` (generator code), `appsettings`, `fill` (under the fills folder) or
      `etl-core` (the shared runtime library).
    - `model`: `haiku` for mechanical single-file edits; `sonnet` for emitter changes or anything
-     spanning several files; `opus` for semantic changes (transactions, concurrency, data loss).
-     An `opus` chunk also gets `needsDecision: true`.
+     spanning several files; semantic changes (transactions, concurrency, data loss) also use `sonnet`.
+     Such a chunk also gets `needsDecision: true`.
    - Perf findings need a verification method (a benchmark re-run with before/after numbers, or a
      no-output-diff check against golden files). A perf claim with no verification is rejected.
    - Set `behaviourPreserving: false` only for an intentional behaviour change, and then
@@ -70,7 +70,7 @@ Do this yourself in this session. Do not spawn subagents for planning.
 1. Read `<gen>/advisory/plan.json` and select the chunks whose `status` is `approved` (and whose
    `package` matches, when a package is given), in the order listed. If none, say so and stop.
 2. For each selected chunk, in order, **delegate it to one subagent** using the Agent tool:
-   - Choose the subagent's model from the chunk's `model` field: `haiku`, `sonnet` or `opus`.
+   - Choose the subagent's model from the chunk's `model` field: `haiku` or `sonnet`.
    - Give it the chunk's full `plan.json` entry, the ground rules above, the chunk's `home`
      constraint, and the verification it must run (`dotnet build`, then the tests the chunk names,
      or its verification; for perf chunks, before and after numbers).

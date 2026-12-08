@@ -182,7 +182,8 @@ function currentStage(result: AdvisoryResult): { stage: number; complete: boolea
 const MODEL_COLOR: Record<AdvisoryModel, BadgeColor> = {
   haiku: "green",
   sonnet: "blue",
-  opus: "purple",
+
+
 };
 
 const STATUS_COLOR: Record<AdvisoryChunkStatus, BadgeColor> = {

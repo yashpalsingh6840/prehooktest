@@ -83,7 +83,7 @@ function focusRule(focus: readonly AdvisoryFocus[]): string {
 }
 
 const MODEL_PICKER_GUIDE =
-  'for "haiku" pick a small, fast model; for "sonnet" a mid-tier model; for "opus" the strongest model available';
+  'for "haiku" pick a small, fast model; for "sonnet" a mid-tier model. Never use opus';
 
 export function planExecution(assistant: AdvisoryAssistant): string[] {
   if (assistant === "claude") {
@@ -100,7 +100,7 @@ export function planExecution(assistant: AdvisoryAssistant): string[] {
 export function implementExecution(assistant: AdvisoryAssistant): string[] {
   if (assistant === "claude") {
     return [
-      'Delegate each selected chunk to a subagent. For each chunk, in order, start ONE subagent with the Agent tool and choose its model from the chunk\'s "model" field (haiku, sonnet or opus). Give it the chunk\'s full plan.json entry, the Rules above and the verification it must run.',
+      'Delegate each selected chunk to a subagent. For each chunk, in order, start ONE subagent with the Agent tool and choose its model from the chunk\'s "model" field (haiku or sonnet). Give it the chunk\'s full plan.json entry, the Rules above and the verification it must run.',
       "Wait for each subagent to finish, check its result yourself, build, then set the chunk's status. Never run two chunks in parallel.",
     ];
   }
@@ -179,10 +179,10 @@ function planFrame(
         `   - fill: a hand-written fill under ${ws.fillsPath}.`,
         "   - etl-core: the shared runtime library Tools/Etl.Core.",
         `   NEVER propose editing only ${genOut}\\generate\\ to fix something. That tree is regenerated from scratch, so the change would vanish. Every fix to generated code must go through the emitter, appsettings, a fill, or Etl.Core.`,
-        "5. Split the work into small, independent chunks. Each chunk must be buildable and testable on its own. Choose the model per chunk:",
+        "5. Split the work into small, independent chunks. Each chunk must be buildable and testable on its own. Choose the model per chunk (haiku or sonnet only. Never use opus):",
         "   - haiku: mechanical, single-file edits with no judgement (renames, config values, comments).",
         "   - sonnet: emitter changes or anything spanning several files.",
-        "   - opus: semantic changes, such as anything touching the transaction model, concurrency, or data-loss paths. Also set needsDecision true for these so a human confirms them first.",
+        "   - Semantic changes, such as anything touching the transaction model, concurrency, or data-loss paths, also use sonnet, but set needsDecision true so a human confirms them first.",
         "6. Every perf finding needs a verification method in its chunk: a benchmark re-run with the before/after numbers recorded, or a no-output-diff check against the golden files. A perf claim with no verification is not acceptable.",
         "7. Set behaviourPreserving=false only when the chunk intentionally changes observable behaviour, and then needsDecision must be true.",
         ...(testFocus ? [coverageRule] : []),
@@ -191,7 +191,7 @@ function planFrame(
         "11. Do not commit anything.",
         "",
         "plan.json shape:",
-        '{ "generatedAt": "<ISO time>", "inputHash": "<copied from findings.json>", "chunks": [ { "id", "title", "package", "category": "perf|robustness|maintainability|test", "severity": "info|warning|high", "estimatedGain", "risk": "low|medium|high", "behaviourPreserving", "needsDecision", "home": "emitter|appsettings|fill|etl-core", "model": "haiku|sonnet|opus", "files": [], "instruction", "verification", "tests": { "required": true, "description", "files": [] }, "coverageImpact", "status": "pending" } ] }',
+        '{ "generatedAt": "<ISO time>", "inputHash": "<copied from findings.json>", "chunks": [ { "id", "title", "package", "category": "perf|robustness|maintainability|test", "severity": "info|warning|high", "estimatedGain", "risk": "low|medium|high", "behaviourPreserving", "needsDecision", "home": "emitter|appsettings|fill|etl-core", "model": "haiku|sonnet", "files": [], "instruction", "verification", "tests": { "required": true, "description", "files": [] }, "coverageImpact", "status": "pending" } ] }',
       ];
     },
     execution: () => planExecution(assistant),

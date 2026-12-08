@@ -34,7 +34,7 @@ const PLAN: AdvisoryPlan = {
     {
       id: "C2", title: "t", package: "Package_B", category: "robustness", severity: "high",
       estimatedGain: "x", risk: "high", behaviourPreserving: false, needsDecision: true,
-      home: "etl-core", model: "opus", files: [], instruction: "i", verification: "v",
+      home: "etl-core", model: "sonnet", files: [], instruction: "i", verification: "v",
       tests: { required: true, description: "round trip", files: ["Package_B.Tests/X.cs"] },
       status: "pending",
     },
@@ -54,7 +54,7 @@ test("plan instructions carry the key advisory rules", () => {
   assert.match(body, /etl-core/);
   assert.match(body, /haiku/);
   assert.match(body, /sonnet/);
-  assert.match(body, /opus/);
+  assert.match(body, /Never use opus/);
   assert.match(body, /verification method/);
   assert.match(body, /STOP after writing/);
   assert.match(body, /Do not implement/);
