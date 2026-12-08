@@ -15,25 +15,21 @@ export default function CoverageInfoContent() {
       </section>
 
       <section>
-        <h3 className="mb-1 font-semibold text-gray-900">Own code vs shared Etl.Core</h3>
+        <h3 className="mb-1 font-semibold text-gray-900">Package code vs Etl.Core</h3>
         <p>
           Every generated package references <strong>Etl.Core</strong>, a shared runtime library (SQL
-          bulk copy, Excel and fixed-width readers, the step runner). The report splits each package's
-          numbers:
+          bulk copy, Excel and fixed-width readers, the step runner). Etl.Core's own tests ship with it
+          and are included, so each package's figures match what a whole-branch run reports:
         </p>
         <ul className="mt-1 list-inside list-disc space-y-1">
           <li>
-            <strong>Own generated code</strong> -- only that package's own classes. This is the honest
-            figure for judging a starter-test baseline.
+            <strong>Package code</strong> -- only the generated package's own classes. This is the figure
+            the coverage gate checks.
           </li>
           <li>
-            <strong>Shared Etl.Core</strong> -- the library's own coverage. Much of it is integration-only
-            code (real database writes, real file readers) that unit tests are not meant to exercise, so
-            it reads low.
-          </li>
-          <li>
-            <strong>Line % / Branch %</strong> -- blended across both, so they are dragged down by Etl.Core.
-            Read them as the overall picture, not as the package's own quality.
+            <strong>Line % / Branch %</strong> -- the package's code plus Etl.Core, counting a line as covered
+            if either the package's tests or the Etl.Core tests ran it. A separate "Etl.Core (own tests)"
+            row shows the library on its own.
           </li>
         </ul>
       </section>

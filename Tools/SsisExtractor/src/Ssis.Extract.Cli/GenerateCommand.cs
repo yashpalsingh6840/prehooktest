@@ -694,6 +694,25 @@ internal static class GenerateCommand
             slnLines.Add("  </Folder>");
         }
 
+        // Etl.Core's own unit tests travel with --etl-core (a sibling "Etl.Core.Tests" folder next to
+        // the Etl.Core path), so coverage for the branch includes the shared library.
+        var etlCoreTestsSource = etlCorePath is null
+            ? null
+            : Path.Combine(Path.GetDirectoryName(Path.GetFullPath(etlCorePath).TrimEnd(Path.DirectorySeparatorChar)) ?? "", "Etl.Core.Tests");
+        if (etlCoreTestsSource is not null && !Directory.Exists(etlCoreTestsSource)) etlCoreTestsSource = null;
+        if (etlCoreTestsSource is not null && testProjectPackageNames.Count == 0)
+        {
+            slnLines.Add("  <Folder Name=\"/tests/\">");
+            slnLines.Add("    <Project Path=\"Etl.Core.Tests/Etl.Core.Tests.csproj\" />");
+            slnLines.Add("  </Folder>");
+        }
+        else if (etlCoreTestsSource is not null)
+        {
+            // Add to the existing /tests/ folder written above.
+            var closeIdx = slnLines.FindLastIndex(l => l == "  </Folder>");
+            slnLines.Insert(closeIdx, "    <Project Path=\"Etl.Core.Tests/Etl.Core.Tests.csproj\" />");
+        }
+
         slnLines.Add("</Solution>");
         File.WriteAllText(Path.Combine(generateDir, "Generated.slnx"), JoinLines(slnLines));
 
@@ -708,7 +727,7 @@ internal static class GenerateCommand
             "      <DataCollector friendlyName=\"XPlat Code Coverage\">",
             "        <Configuration>",
             "          <Format>cobertura</Format>",
-            "          <Exclude>[Etl.Core]*,[*.Tests]*</Exclude>",
+            "          <Exclude>[*.Tests]*</Exclude>",
             "          <ExcludeByAttribute>GeneratedCodeAttribute,CompilerGeneratedAttribute,ExcludeFromCodeCoverageAttribute</ExcludeByAttribute>",
             "        </Configuration>",
             "      </DataCollector>",
@@ -736,6 +755,11 @@ internal static class GenerateCommand
                 // maintained copy to have been kept current).
                 File.WriteAllText(Path.Combine(etlCoreDest, "Directory.Build.props"), JoinLines(BuildDirectoryBuildProps(framework)));
                 File.WriteAllText(Path.Combine(etlCoreDest, "Directory.Packages.props"), JoinLines(BuildDirectoryPackagesProps(framework)));
+                if (etlCoreTestsSource is not null)
+                {
+                    var testsCopied = CopyDirectoryExcludingBuildOutput(etlCoreTestsSource, Path.Combine(generateDir, "Etl.Core.Tests"));
+                    Console.WriteLine($"copied Etl.Core.Tests ({testsCopied} file(s)) -> {Path.Combine(generateDir, "Etl.Core.Tests")}");
+                }
                 Console.WriteLine($"copied Etl.Core ({copied} file(s)) from {Path.GetFullPath(etlCorePath)} -> {etlCoreDest} (targeting {framework})");
             }
             catch (Exception ex)

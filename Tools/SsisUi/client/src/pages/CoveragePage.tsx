@@ -20,7 +20,6 @@ const COL = {
   linePct: 2,
   branchPct: 3,
   ownPct: 4,
-  corePct: 5,
 } as const;
 
 /** "67.5%" -> 67.5; "%" (a null PowerShell value renders as a bare "%") or
@@ -35,9 +34,9 @@ function parsePercent(cell: string | undefined): number | null {
 const COVERAGE_INTRO =
   "Test coverage of ssisx-generated C# code, measured by actually running each package's " +
   "generated .Tests project (produced by the Coverage step on the Pipeline page, after " +
-  "Generate and a successful Build). \"Line %\" / \"Branch %\" are blended with the shared " +
-  "Etl.Core library every package depends on; \"Own Code %\" counts only that package's own " +
-  "generated code and is the more honest figure for judging a starter-test baseline.";
+  "Generate and a successful Build). \"Line %\" / \"Branch %\" include the shared Etl.Core library " +
+  "(counting a line as covered if the package's tests or the Etl.Core tests ran it), the same figure a " +
+  "whole-branch coverage run reports; \"Package code %\" counts only the generated package code.";
 
 function average(values: (number | null)[]): number | null {
   const valid = values.filter((v): v is number => v !== null);
@@ -169,22 +168,18 @@ export default function CoveragePage({ workspace }: { workspace: Workspace }) {
   const linePctBars: BarDatum[] = [];
   const branchPctBars: BarDatum[] = [];
   const ownPctBars: BarDatum[] = [];
-  const corePctBars: BarDatum[] = [];
   const linePcts: (number | null)[] = [];
   const branchPcts: (number | null)[] = [];
   const ownPcts: (number | null)[] = [];
-  const corePcts: (number | null)[] = [];
 
   for (const row of [...filteredRows].sort((a, b) => a[COL.package].localeCompare(b[COL.package]))) {
     const pkg = row[COL.package];
     const line = parsePercent(row[COL.linePct]);
     const branch = parsePercent(row[COL.branchPct]);
     const own = parsePercent(row[COL.ownPct]);
-    const core = parsePercent(row[COL.corePct]);
     linePcts.push(line);
     branchPcts.push(branch);
     ownPcts.push(own);
-    corePcts.push(core);
     // A missing value (a crashed test run never reached coverage collection)
     // renders as 0 in the chart rather than being omitted -- 0 reads correctly
     // here ("no coverage measured"), unlike the averages above which must
@@ -192,7 +187,6 @@ export default function CoveragePage({ workspace }: { workspace: Workspace }) {
     linePctBars.push({ label: pkg, value: line ?? 0 });
     branchPctBars.push({ label: pkg, value: branch ?? 0 });
     ownPctBars.push({ label: pkg, value: own ?? 0 });
-    corePctBars.push({ label: pkg, value: core ?? 0 });
   }
 
   return (
@@ -256,16 +250,16 @@ export default function CoveragePage({ workspace }: { workspace: Workspace }) {
           hint="Packages whose generated test suite failed, or crashed before coverage was even collected."
         />
         <CountChip
-          label="Avg own code %"
+          label="Avg package code %"
           value={average(ownPcts) ?? 0}
           color="blue"
-          hint="Headline figure: average coverage of each package's own generated code only, excluding the shared Etl.Core library."
+          hint="Headline figure: average coverage of each package's generated code only, excluding the shared Etl.Core library."
         />
         <CountChip
-          label="Avg line % (incl. Etl.Core)"
+          label="Avg line % (with Etl.Core)"
           value={average(linePcts) ?? 0}
           color="gray"
-          hint="Blended figure: line coverage including the shared Etl.Core library, which is mostly untested here and pulls this number down."
+          hint="Line coverage including the shared Etl.Core library, as a whole-branch coverage run reports it."
         />
       </div>
 
@@ -280,13 +274,9 @@ export default function CoveragePage({ workspace }: { workspace: Workspace }) {
         </div>
         <div>
           <h4 className="mb-1 text-sm font-semibold text-gray-700">
-            Own generated code % by package
+            Package code % by package
           </h4>
           <BarChart data={ownPctBars} unit="%" />
-        </div>
-        <div>
-          <h4 className="mb-1 text-sm font-semibold text-gray-700">Shared Etl.Core % by package</h4>
-          <BarChart data={corePctBars} unit="%" />
         </div>
       </div>
 

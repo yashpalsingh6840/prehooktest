@@ -9,7 +9,7 @@
   `ssisx generate` itself, `TestProjectEmitter.cs`/`GenerateCommand.BuildDirectoryPackagesProps`),
   so `dotnet test --collect:"XPlat Code Coverage"` works out of the box with no manual patching.
   This script just runs it per package, parses each `coverage.cobertura.xml` (plain XML, no
-  external tool needed), and reports line/branch coverage split into "this package's own
+  external tool needed), and reports line/branch coverage split into "this package''s own
   generated code" vs. "the shared Etl.Core library" -- the blended total is dragged down by
   Etl.Core's own infrastructure (SQL bulk-copy paths, Excel readers, ...) that a starter test
   suite was never meant to fully exercise, so the split is the more honest number.
@@ -38,7 +38,7 @@
 
 .NOTES
   Exit codes: 0 = every test project passed; 1 = at least one test project failed; 4 = -Threshold
-  given and a package's own-code line % is below it (checked only when no test failed); 2 = no
+  given and a package''s own-code line % is below it (checked only when no test failed); 2 = no
   `{Package}.Tests.csproj` exists at all (or none matched -Package) -- expected, not an error,
   whenever 0 packages fully generated a wired Program.cs (every flow in the portfolio was blocked
   on a Tier-3/unfilled-seam gap). This is a plain exit code, never a terminating error -- a caller
@@ -54,7 +54,7 @@ param(
 
     [string] $Configuration = 'Release',
 
-    # P0.2 (D1): when > 0, exit 4 if any package's own-generated-code line % is below it.
+    # P0.2 (D1): when > 0, exit 4 if any package''s own-generated-code line % is below it.
     [double] $Threshold = 0
 )
 
@@ -68,14 +68,14 @@ $GeneratedRoot = (Resolve-Path $GeneratedRoot).Path
 
 # Phase 3.1 (R2): read the project list from Generated.slnx itself, not a filesystem glob -- a
 # stale *.Tests.csproj left on disk from a renamed/removed package (ssisx generate now cleans a
-# package's OWN prior output, but a whole folder for a package no longer generated at all is
+# package''s OWN prior output, but a whole folder for a package no longer generated at all is
 # reported, not deleted -- see GenerateCommand.ReportStalePackageFolders) must not be picked up
 # here and tested against code that no longer matches what ssisx actually produced this run.
 $slnxPath = Join-Path $GeneratedRoot 'Generated.slnx'
 if (-not (Test-Path $slnxPath)) { Write-Error "Generated.slnx not found under $GeneratedRoot -- run 'ssisx generate' first." -ErrorAction Stop }
 [xml]$slnx = Get-Content $slnxPath -Raw
 $testProjects = $slnx.SelectNodes('//Project') |
-    Where-Object { $_.Path -like '*.Tests/*.Tests.csproj' } |
+    Where-Object { $_.Path -like '*.Tests/*.Tests.csproj' -and $_.Path -ne 'Etl.Core.Tests/Etl.Core.Tests.csproj' } |
     ForEach-Object { Get-Item (Join-Path $GeneratedRoot ($_.Path -replace '/', '\')) }
 
 if ($Package) {
@@ -117,6 +117,61 @@ if (-not $testProjects) {
     exit 2
 }
 
+# Per-line coverage out of a cobertura file: "<file>|<line>" -> @{ Hits; CondCovered; CondTotal; IsCore }.
+# Etl.Core files are keyed from the "Etl.Core" path segment on, so the same source file lines up
+# across different test projects' reports (their relative roots differ).
+function Read-CoverageLines([string]$path) {
+    [xml]$x = Get-Content $path -Raw
+    $map = @{}
+    foreach ($class in $x.SelectNodes('//class')) {
+        $fn = [string]$class.filename
+        # A report from the Etl.Core test project carries filenames relative to Etl.Core (no
+        # "Etl.Core" segment), so the cobertura <package> name is what identifies a core class.
+        $isCore = ($fn -match 'Etl\.Core') -or ([string]$class.ParentNode.ParentNode.name -eq 'Etl.Core')
+        $key = if (-not $isCore) { $fn } elseif ($fn -match 'Etl\.Core') { $fn.Substring($fn.IndexOf('Etl.Core')).Replace('/', '\') } else { 'Etl.Core\' + $fn.Replace('/', '\') }
+        foreach ($ln in $class.SelectNodes('lines/line')) {
+            $k = "$key|$($ln.number)"
+            $cc = 0; $ct = 0
+            if ($ln.'condition-coverage' -match '\((\d+)/(\d+)\)') { $cc = [int]$Matches[1]; $ct = [int]$Matches[2] }
+            $hits = [int]$ln.hits
+            if ($map.ContainsKey($k)) {
+                $e = $map[$k]
+                $e.Hits = [math]::Max($e.Hits, $hits); $e.CondCovered = [math]::Max($e.CondCovered, $cc)
+            } else { $map[$k] = @{ Hits = $hits; CondCovered = $cc; CondTotal = $ct; IsCore = $isCore } }
+        }
+    }
+    return $map
+}
+
+# Etl.Core's own unit tests (shipped beside Etl.Core by ssisx generate --etl-core) run once; their
+# Etl.Core line hits are merged into every package''s figure below, so each package''s coverage is
+# what the whole branch measures: its own generated code plus the shared library, whichever tests
+# exercised it.
+$coreTestsRow = $null
+$coreFromTests = @{}
+$coreTestsProj = Join-Path $GeneratedRoot 'Etl.Core.Tests\Etl.Core.Tests.csproj'
+if (Test-Path $coreTestsProj) {
+    Write-Host ""
+    Write-Host "=== Etl.Core.Tests ===" -ForegroundColor Cyan
+    $coreStart = [DateTime]::UtcNow
+    $coreSettings = @()
+    $coreRunSettings = Join-Path $GeneratedRoot 'coverage.runsettings'
+    if (Test-Path $coreRunSettings) { $coreSettings = @('--settings', $coreRunSettings) }
+    & dotnet test $coreTestsProj -c $Configuration -nodeReuse:false --filter 'Category!=Integration' --collect:"XPlat Code Coverage" @coreSettings |
+        ForEach-Object { Write-Host $_ }
+    $coreExit = $LASTEXITCODE
+    $coreCov = Get-ChildItem -Path (Join-Path (Split-Path $coreTestsProj) 'TestResults') -Filter 'coverage.cobertura.xml' -Recurse -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTimeUtc -ge $coreStart } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    $coreLine = $null; $coreBranch = $null
+    if ($coreCov) {
+        $coreFromTests = Read-CoverageLines $coreCov.FullName
+        [xml]$cx = Get-Content $coreCov.FullName -Raw
+        $coreLine = [math]::Round([double]$cx.coverage.'line-rate' * 100, 1)
+        $coreBranch = [math]::Round([double]$cx.coverage.'branch-rate' * 100, 1)
+    } else { Write-Warning "Etl.Core.Tests -- no coverage.cobertura.xml produced." }
+    $coreTestsRow = [pscustomobject]@{ Package = 'Etl.Core (own tests)'; TestExit = $coreExit; LinePct = $coreLine; BranchPct = $coreBranch; OwnPct = $null }
+}
+
 $rows = @()
 foreach ($proj in $testProjects) {
     $pkgName = $proj.BaseName -replace '\.Tests$', ''
@@ -149,38 +204,40 @@ foreach ($proj in $testProjects) {
         continue
     }
 
-    [xml]$cov = Get-Content $coverageFile.FullName -Raw
-    $lineRate = [double]$cov.coverage.'line-rate'
-    $branchRate = [double]$cov.coverage.'branch-rate'
-
-    $ownCovered = 0; $ownValid = 0; $coreCovered = 0; $coreValid = 0
-    foreach ($class in $cov.SelectNodes('//class')) {
-        $isCore = $class.filename -match 'Etl\.Core'
-        $lines = $class.SelectNodes('lines/line')
-        $valid = $lines.Count
-        # @(...) : a Where-Object result with exactly one match is unwrapped to a bare element
-        # with no .Count member (PowerShell 5.1) -- silently reading $null as the covered count
-        # for a class with exactly 1 covered line, understating its own coverage. Same bug as R4.
-        $covered = @($lines | Where-Object { [int]$_.hits -gt 0 }).Count
-        if ($isCore) { $coreCovered += $covered; $coreValid += $valid }
-        else { $ownCovered += $covered; $ownValid += $valid }
+    $pkgLines = Read-CoverageLines $coverageFile.FullName
+    # Etl.Core lines: this package''s own test run, unioned with the Etl.Core test project's run.
+    $merged = @{}
+    foreach ($k in $pkgLines.Keys) { $merged[$k] = $pkgLines[$k] }
+    foreach ($k in $coreFromTests.Keys) {
+        if ($merged.ContainsKey($k)) {
+            $e = $merged[$k]
+            $o = $coreFromTests[$k]
+            $merged[$k] = @{ Hits = [math]::Max($e.Hits, $o.Hits); CondCovered = [math]::Max($e.CondCovered, $o.CondCovered); CondTotal = $e.CondTotal; IsCore = $e.IsCore }
+        } else { $merged[$k] = $coreFromTests[$k] }
+    }
+    $ownCovered = 0; $ownValid = 0; $allCovered = 0; $allValid = 0; $condCov = 0; $condTot = 0
+    foreach ($v in $merged.Values) {
+        $allValid++; if ($v.Hits -gt 0) { $allCovered++ }
+        $condCov += $v.CondCovered; $condTot += $v.CondTotal
+        if (-not $v.IsCore) { $ownValid++; if ($v.Hits -gt 0) { $ownCovered++ } }
     }
     $ownPct = if ($ownValid -gt 0) { [math]::Round(100.0 * $ownCovered / $ownValid, 1) } else { $null }
-    $corePct = if ($coreValid -gt 0) { [math]::Round(100.0 * $coreCovered / $coreValid, 1) } else { $null }
+    $linePct = if ($allValid -gt 0) { [math]::Round(100.0 * $allCovered / $allValid, 1) } else { $null }
+    $branchPct = if ($condTot -gt 0) { [math]::Round(100.0 * $condCov / $condTot, 1) } else { 100.0 }
 
     $rows += [pscustomobject]@{
         Package   = $pkgName
         TestExit  = $testExit
-        LinePct   = [math]::Round($lineRate * 100, 1)
-        BranchPct = [math]::Round($branchRate * 100, 1)
+        LinePct   = $linePct
+        BranchPct = $branchPct
         OwnPct    = $ownPct
-        CorePct   = $corePct
     }
 }
 
 Write-Host ""
 Write-Host "=== Coverage summary (Category!=Integration) ===" -ForegroundColor Cyan
-$rows | Format-Table Package, @{L='Test'; E={ if ($_.TestExit -eq 0) {'PASS'} else {'FAIL'} }}, @{L='Line %'; E={$_.LinePct}}, @{L='Branch %'; E={$_.BranchPct}}, @{L='Own code %'; E={$_.OwnPct}}, @{L='Etl.Core %'; E={$_.CorePct}} -AutoSize
+if ($coreTestsRow) { $rows += $coreTestsRow }
+$rows | Format-Table Package, @{L='Test'; E={ if ($_.TestExit -eq 0) {'PASS'} else {'FAIL'} }}, @{L='Line %'; E={$_.LinePct}}, @{L='Branch %'; E={$_.BranchPct}}, @{L='Package code %'; E={$_.OwnPct}} -AutoSize
 
 $reportPath = Join-Path $GeneratedRoot 'coverage-report.md'
 $lines = @(
@@ -190,19 +247,20 @@ $lines = @(
     '',
     '**Scope: unit tests only.** Integration-tagged tests (real database / real files) are excluded from these numbers.',
     '',
-    '| Package | Test result | Line % | Branch % | Own generated code | Shared Etl.Core |',
-    '|---|---|---|---|---|---|'
+    '| Package | Test result | Line % | Branch % | Package code |',
+    '|---|---|---|---|---|'
 )
 foreach ($r in $rows) {
     $testResult = if ($r.TestExit -eq 0) { 'PASS' } else { "FAIL (exit $($r.TestExit))" }
-    $lines += "| $($r.Package) | $testResult | $($r.LinePct)% | $($r.BranchPct)% | $($r.OwnPct)% | $($r.CorePct)% |"
+    $own = if ($null -eq $r.OwnPct) { '' } else { "$($r.OwnPct)%" }
+    $lines += "| $($r.Package) | $testResult | $($r.LinePct)% | $($r.BranchPct)% | $own |"
 }
 $lines += ''
-$lines += '"Own generated code" is the more honest figure for a starter-test baseline -- the blended'
-$lines += '"Line %" column is dragged down by Etl.Core, a large shared library whose own Integration-only'
-$lines += 'code paths (SQL bulk-copy, Excel/fixed-width readers, ...) a starter suite was never meant to'
-$lines += 'fully exercise. This report never deletes any prior `TestResults\` output -- each run adds a'
-$lines += 'fresh, GUID-named result folder alongside whatever was already there.'
+$lines += '"Line %" and "Branch %" cover the package''s own generated code AND the shared Etl.Core library,'
+$lines += 'counting a line as covered if either the package''s tests or the Etl.Core tests ran it -- the same'
+$lines += 'blended figure a whole-branch coverage run reports. "Package code" is the generated code alone'
+$lines += '(the figure the coverage gate checks). This report never deletes any prior `TestResults\` output --'
+$lines += 'each run adds a fresh, GUID-named result folder alongside whatever was already there.'
 Set-Content -Path $reportPath -Value ($lines -join "`r`n") -Encoding utf8
 
 Write-Host ""
@@ -210,7 +268,7 @@ Write-Host "Coverage report written: $reportPath" -ForegroundColor Green
 
 # R4: with exactly one row (one package), a Where-Object match unwraps to a bare PSCustomObject
 # with no .Count member, so the old `(...).Count -gt 0` compared `$null -gt 0` (always false) and
-# this script silently exited 0 even though that one package's own test run just failed. @(...)
+# this script silently exited 0 even though that one package''s own test run just failed. @(...)
 # forces a real array, whose .Count is always correct regardless of match count.
 $anyTestFailed = @($rows | Where-Object { $_.TestExit -ne 0 }).Count -gt 0
 if ($anyTestFailed) { exit 1 }
@@ -218,7 +276,7 @@ if ($anyTestFailed) { exit 1 }
 # P0.2 (D1): coverage gate, checked only after test failures (exit 1 beats exit 4). A package with
 # no coverage file at all counts as 0%.
 if ($Threshold -gt 0) {
-    $belowGate = @($rows | Where-Object { $null -eq $_.OwnPct -or $_.OwnPct -lt $Threshold })
+    $belowGate = @($rows | Where-Object { $_.Package -ne 'Etl.Core (own tests)' -and ($null -eq $_.OwnPct -or $_.OwnPct -lt $Threshold) })
     foreach ($r in $belowGate) {
         $pct = if ($null -eq $r.OwnPct) { 0 } else { $r.OwnPct }
         Write-Host "COVERAGE GATE FAILED: $($r.Package) $pct% < $Threshold%" -ForegroundColor Red

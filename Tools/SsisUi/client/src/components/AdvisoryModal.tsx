@@ -531,7 +531,7 @@ function FocusPicker({ focus, onChange }: { focus: AdvisoryFocus[]; onChange: (n
 }
 
 /**
- * Own-code coverage per package against the target. Packages come from the
+ * Package code coverage per package against the target. Packages come from the
  * workspace list (so a package with no coverage number still shows, as "no
  * coverage run yet"); the numbers come from advisory/coverage.json.
  */
@@ -547,7 +547,7 @@ function CoverageSection({ result, scope }: { result: AdvisoryResult; scope: str
   return (
     <section className="flex flex-col gap-2 rounded border border-gray-200 p-3" aria-label="Test coverage">
       <h3 className="text-xs font-semibold uppercase tracking-wide text-gray-500">
-        Own-code coverage (target {target}%)
+        Package code coverage (target {target}%)
       </h3>
       {names.length === 0 ? (
         <p className="text-xs text-gray-500">No packages in this workspace yet.</p>
