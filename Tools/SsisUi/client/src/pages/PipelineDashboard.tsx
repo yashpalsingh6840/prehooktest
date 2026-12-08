@@ -23,7 +23,7 @@ import ApplyFillsModal from "../components/ApplyFillsModal";
 import ApplyTestsModal from "../components/ApplyTestsModal";
 import AiReviewModal from "../components/AiReviewModal";
 import BenchDbModal from "../components/BenchDbModal";
-import AdvisoryModal, { advisoryStatusText, readAdvisoryScope } from "../components/AdvisoryModal";
+import AdvisoryModal, { advisoryDetailLines, advisoryStatusText, readAdvisoryScope } from "../components/AdvisoryModal";
 import { formatDateTime } from "../utils/formatDateTime";
 
 const STEP_LABELS: Record<Step, string> = {
@@ -762,10 +762,22 @@ function AdvisoryCard({
     refetchInterval: 5000,
   });
   const statusText = advisoryStatusText(data);
+  const details = advisoryDetailLines(data);
+  const queryClient = useQueryClient();
+  const { isFetching } = useQuery({ queryKey: ["advisory", workspace.id], queryFn: () => getAdvisory(workspace.id), enabled: false });
   return (
     <div className="relative flex flex-col gap-2 rounded-lg border border-dashed border-gray-300 bg-violet-50 p-3 shadow-sm">
       <AiStepBadge text="AI step: the advisory plan is written by an AI assistant (Claude or Copilot), not by this app. Approving a chunk is your call." />
       <div className="absolute right-2 top-2 flex items-center gap-1">
+        <button
+          type="button"
+          title="Refresh the AI Advisory status"
+          aria-label="Refresh AI Advisory"
+          className="flex h-4 w-4 items-center justify-center rounded-full border border-gray-300 bg-white text-[10px] text-gray-500 hover:bg-gray-100"
+          onClick={() => queryClient.invalidateQueries({ queryKey: ["advisory", workspace.id] })}
+        >
+          <span className={isFetching ? "inline-block animate-spin" : "inline-block"}>⟳</span>
+        </button>
         <InfoPopover label="About AI Advisory">
           <p className="mb-2">{info.what}</p>
           <p className="mb-1">
@@ -787,6 +799,13 @@ function AdvisoryCard({
 
       <strong className="px-5 text-center text-sm">AI Advisory</strong>
       <div className="text-xs text-gray-500">{blockedReason ?? statusText}</div>
+      {!blockedReason && details.length > 0 && (
+        <ul className="space-y-0.5 text-[11px] text-gray-500">
+          {details.map((d) => (
+            <li key={d}>{d}</li>
+          ))}
+        </ul>
+      )}
       <button
         className="mt-auto rounded border border-violet-500 bg-white px-3 py-1.5 text-sm font-medium text-violet-700 hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-50"
         onClick={onOpen}

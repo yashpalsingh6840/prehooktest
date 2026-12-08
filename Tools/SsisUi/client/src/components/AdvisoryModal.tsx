@@ -204,6 +204,30 @@ export function advisoryStatusText(result: AdvisoryResult | undefined): string {
   return applied > 0 ? `${planned}, ${applied} applied` : planned;
 }
 
+/** Short detail lines for the AI Advisory card once the pack has run. */
+export function advisoryDetailLines(result: AdvisoryResult | undefined): string[] {
+  if (!result || !result.packAvailable) return [];
+  const lines: string[] = [`${result.findingsCount} findings`];
+  const chunks = result.plan.available ? result.plan.plan?.chunks ?? [] : [];
+  if (chunks.length > 0) {
+    const approved = chunks.filter((c) => c.status === "approved").length;
+    const applied = chunks.filter((c) => c.status === "applied").length;
+    lines.push(`Plan: ${chunks.length} chunks, ${approved} approved, ${applied} applied`);
+  }
+  const cov = result.coverage.packages.filter((p) => p.ownLinePct != null);
+  if (result.coverage.available && cov.length > 0) {
+    const below = cov.filter((p) => !p.meetsTarget).length;
+    const min = Math.min(...cov.map((p) => p.ownLinePct as number));
+    lines.push(
+      below === 0
+        ? `Coverage: all ${cov.length} at or above ${result.coverage.target}%`
+        : `Coverage: ${below} of ${cov.length} below ${result.coverage.target}% (lowest ${min.toFixed(1)}%)`,
+    );
+  }
+  if (result.stale) lines.push("Plan is stale: re-run the pack");
+  return lines;
+}
+
 /**
  * The AI Advisory popup. The AI builds the context pack and proposes a plan; the
  * human approves or skips each chunk here, and only then is anything implemented.
@@ -339,6 +363,17 @@ export default function AdvisoryModal({
       >
         <div className="flex shrink-0 items-center justify-between border-b border-gray-200 px-4 py-3">
           <h2 className="text-base font-semibold text-gray-800">AI Advisory</h2>
+          <div className="flex items-center gap-1">
+          <button
+            type="button"
+            aria-label="Refresh"
+            title="Re-read the advisory files from disk"
+            className="cursor-pointer rounded px-2 py-1 text-sm text-gray-500 hover:bg-gray-100 disabled:opacity-50"
+            onClick={refresh}
+            disabled={query.isFetching}
+          >
+            <span className={query.isFetching ? "inline-block animate-spin" : "inline-block"}>⟳</span>
+          </button>
           <button
             type="button"
             aria-label="Close"
@@ -347,6 +382,7 @@ export default function AdvisoryModal({
           >
             ✕
           </button>
+          </div>
         </div>
 
         <div className="min-h-[14rem] min-w-0 flex-1 overflow-y-auto px-4 py-3 text-sm text-gray-700">
