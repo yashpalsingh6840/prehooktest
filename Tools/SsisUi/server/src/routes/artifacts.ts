@@ -79,6 +79,7 @@ router.get("/step-status", (req, res) => {
   const fillsFile = path.join(gen, "fills-applied.json");
   const coverageFile = path.join(gen, "generate", "coverage-report.md");
   const advisoryFindings = path.join(gen, "advisory", "findings.json");
+  const benchLatest = path.join(gen, "advisory", "bench", "bench-latest.json");
 
   const validation = validationStatus(ws.outputPath);
   const done = {
@@ -90,6 +91,7 @@ router.get("/step-status", (req, res) => {
     applyTests: fs.existsSync(path.join(genOut(ws.outputPath), "tests-applied.json")),
     coverage: fs.existsSync(coverageFile),
     advisory: fs.existsSync(advisoryFindings),
+    bench: fs.existsSync(benchLatest),
     validate: validation.validate.done,
     aiContext: validation.aiContext.done,
     aiReview: validation.aiReview.done,
@@ -106,6 +108,7 @@ router.get("/step-status", (req, res) => {
     applyTests: mtimeOf(path.join(gen, "tests-applied.json")),
     coverage: mtimeOf(coverageFile),
     advisory: mtimeOf(advisoryFindings),
+    bench: mtimeOf(benchLatest),
     validate: validation.validate.completedAt,
     aiContext: validation.aiContext.completedAt,
     aiReview: validation.aiReview.completedAt,

@@ -99,6 +99,8 @@ export const STEPS = [
   "build",
   "coverage",
   "advisory",
+  "bench",
+  "bench-baseline",
   "validate",
   "ai-context",
   "final-summary",
@@ -301,6 +303,7 @@ export type StepKey =
   | "applyTests"
   | "coverage"
   | "advisory"
+  | "bench"
   | "validate"
   | "aiContext"
   | "aiReview"
@@ -523,6 +526,44 @@ export type AdvisoryResult = {
   findingsCount: number;
   plan: AdvisoryPlanState;
   instructions: AdvisoryInstructions;
+  /** Every file the advisory flow writes, in pipeline order. */
+  files: AdvisoryFileEntry[];
+  /** True when plan.json was written from a scan that has since changed. */
+  stale: boolean;
+  staleReason: string | null;
+  /** Null until a bench run has written bench-latest.json. */
+  bench: BenchSummary | null;
+};
+
+/** Who writes an advisory artifact. Listed in pipeline order. */
+export type AdvisoryArtifactWriter = "ssisx advisory-pack" | "AI review" | "AI implement" | "bench step";
+
+/** One file in the advisory flow: what it is for and whether it exists yet. */
+export type AdvisoryFileEntry = {
+  /** Relative to the gen folder, forward slashes. */
+  path: string;
+  purpose: string;
+  writtenBy: AdvisoryArtifactWriter;
+  exists: boolean;
+  sizeBytes: number | null;
+  modifiedAt: string | null;
+};
+
+export type BenchPackageSummary = {
+  name: string;
+  status: string | null;
+  medianMs: number | null;
+  peakMemMb: number | null;
+  /** Percent change of medianMs against the baseline; null when there is no baseline. */
+  deltaPct: number | null;
+  /** True when rows-per-step differ from the baseline. */
+  outputDiff: boolean;
+};
+
+export type BenchSummary = {
+  latestAt: string | null;
+  baselineAt: string | null;
+  packages: BenchPackageSummary[];
 };
 
 export function getAdvisory(workspaceId: string): Promise<AdvisoryResult> {

@@ -4,11 +4,14 @@ import {
   getAdvisory,
   setAdvisoryChunkStatus,
   startRun,
+  type AdvisoryArtifactWriter,
   type AdvisoryChunk,
   type AdvisoryChunkWritableStatus,
+  type AdvisoryFileEntry,
   type AdvisoryModel,
   type AdvisoryResult,
   type AdvisoryChunkStatus,
+  type BenchSummary,
   type Workspace,
 } from "../api/client";
 import Badge, { type BadgeColor } from "./Badge";
@@ -16,14 +19,50 @@ import CodeBlock from "./CodeBlock";
 import ErrorState from "./ErrorState";
 import LoadingState from "./LoadingState";
 import { CopyButton } from "./AiPromptModal";
+import { formatDateTime } from "../utils/formatDateTime";
 
-type Tab = "context" | "plan" | "results";
+type Tab = "context" | "plan" | "results" | "files";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "context", label: "Context" },
   { id: "plan", label: "Plan" },
   { id: "results", label: "Results" },
+  { id: "files", label: "Files" },
 ];
+
+/** The five stages of the advisory flow, in order, for the "How this works" strip. */
+const STAGES = [
+  "Run pack (no AI)",
+  "AI writes plan",
+  "You approve chunks",
+  "AI implements",
+  "Bench proves it",
+] as const;
+
+/** Pipeline order for the Files tab's grouping. */
+const WRITER_ORDER: AdvisoryArtifactWriter[] = [
+  "ssisx advisory-pack",
+  "AI review",
+  "AI implement",
+  "bench step",
+];
+
+/**
+ * Which stage (1-5) the flow is on, from the server state alone. `complete` is
+ * true only once a bench run exists, so every stage is then done.
+ */
+function currentStage(result: AdvisoryResult): { stage: number; complete: boolean } {
+  const complete = result.bench !== null;
+  if (!result.packAvailable) return { stage: 1, complete };
+  const plan = result.plan.available && result.plan.plan ? result.plan.plan : null;
+  if (!plan) return { stage: 2, complete };
+  if (complete) return { stage: 5, complete };
+  const approved = plan.chunks.filter((c) => c.status === "approved").length;
+  const applied = plan.chunks.filter((c) => c.status === "applied").length;
+  if (approved > 0) return { stage: 4, complete };
+  if (applied > 0) return { stage: 5, complete };
+  return { stage: 3, complete };
+}
 
 const MODEL_COLOR: Record<AdvisoryModel, BadgeColor> = {
   haiku: "green",
@@ -143,6 +182,8 @@ export default function AdvisoryModal({
         </div>
 
         <div className="min-h-[14rem] min-w-0 flex-1 overflow-y-auto px-4 py-3 text-sm text-gray-700">
+          {data && <HowItWorks result={data} />}
+
           <div role="tablist" className="mb-3 flex gap-1 border-b border-gray-200">
             {TABS.map((t) => (
               <button
@@ -174,16 +215,21 @@ export default function AdvisoryModal({
           )}
 
           {data && tab === "plan" && (
-            <PlanTab
-              result={data}
-              pendingChunk={chunkMutation.isPending ? chunkMutation.variables?.chunkId ?? null : null}
-              onSetStatus={(chunkId, status) => chunkMutation.mutate({ chunkId, status })}
-              copied={copied}
-              onCopy={copyInstructions}
-            />
+            <>
+              {data.stale && <StaleBanner reason={data.staleReason} />}
+              <PlanTab
+                result={data}
+                pendingChunk={chunkMutation.isPending ? chunkMutation.variables?.chunkId ?? null : null}
+                onSetStatus={(chunkId, status) => chunkMutation.mutate({ chunkId, status })}
+                copied={copied}
+                onCopy={copyInstructions}
+              />
+            </>
           )}
 
           {data && tab === "results" && <ResultsTab result={data} />}
+
+          {data && tab === "files" && <FilesTab files={data.files} />}
         </div>
 
         <div className="flex shrink-0 flex-col gap-2 border-t border-gray-200 px-4 py-3">
@@ -414,6 +460,15 @@ function ChunkRow({
 }
 
 function ResultsTab({ result }: { result: AdvisoryResult }) {
+  return (
+    <div className="flex flex-col gap-5">
+      <PlanResults result={result} />
+      <BenchSection bench={result.bench} />
+    </div>
+  );
+}
+
+function PlanResults({ result }: { result: AdvisoryResult }) {
   const plan = result.plan;
   if (!plan.available || !plan.plan) {
     return <p className="text-gray-500">No results yet. Results appear here once a plan has been implemented.</p>;
@@ -472,5 +527,188 @@ function ResultsTab({ result }: { result: AdvisoryResult }) {
         </div>
       )}
     </div>
+  );
+}
+
+/** The "How this works" strip above the tabs: the five stages, current one highlighted. */
+function HowItWorks({ result }: { result: AdvisoryResult }) {
+  const { stage, complete } = currentStage(result);
+  return (
+    <ol className="mb-3 flex flex-wrap items-center gap-1 rounded border border-gray-200 bg-gray-50 p-2 text-xs">
+      {STAGES.map((label, i) => {
+        const n = i + 1;
+        const done = complete || n < stage;
+        const current = !complete && n === stage;
+        const tone = done
+          ? "border-green-300 bg-green-50 text-green-800"
+          : current
+          ? "border-blue-500 bg-blue-50 font-semibold text-blue-800"
+          : "border-gray-200 bg-white text-gray-400";
+        return (
+          <li key={label} className="flex items-center gap-1">
+            {i > 0 && <span className="text-gray-300" aria-hidden="true">{"->"}</span>}
+            <span
+              aria-current={current ? "step" : undefined}
+              className={`rounded border px-2 py-0.5 ${tone}`}
+            >
+              {n} {label}
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+/** Amber banner shown on the Plan tab when the generated code has changed since the plan. */
+function StaleBanner({ reason }: { reason: string | null }) {
+  return (
+    <div role="alert" className="mb-3 rounded border border-amber-300 bg-amber-50 p-3 text-amber-900">
+      <p className="font-semibold">Plan may be out of date</p>
+      {reason && <p className="mt-1 text-xs">{reason}</p>}
+      <p className="mt-1 text-xs">
+        Regenerated code changed since this plan was made - re-run the AI review before approving.
+      </p>
+    </div>
+  );
+}
+
+/** Files tab: every advisory artifact, grouped by who writes it, in pipeline order. */
+function FilesTab({ files }: { files: AdvisoryFileEntry[] }) {
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="text-xs text-gray-500">
+        Each file the advisory flow writes, who writes it, and whether it exists yet.
+      </p>
+      <div className="overflow-x-auto">
+        <table className="min-w-full border-collapse text-left text-xs">
+          <thead>
+            <tr className="border-b border-gray-200 text-gray-500">
+              <th className="px-2 py-1.5 font-semibold">File</th>
+              <th className="px-2 py-1.5 font-semibold">Written by</th>
+              <th className="px-2 py-1.5 font-semibold">Purpose</th>
+              <th className="px-2 py-1.5 font-semibold">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {WRITER_ORDER.map((writer) => {
+              const group = files.filter((f) => f.writtenBy === writer);
+              if (group.length === 0) return null;
+              return (
+                <FileGroup key={writer} writer={writer} files={group} />
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function FileGroup({ writer, files }: { writer: AdvisoryArtifactWriter; files: AdvisoryFileEntry[] }) {
+  return (
+    <>
+      <tr className="bg-gray-100">
+        <td colSpan={4} className="px-2 py-1 font-semibold text-gray-700">
+          {writer}
+        </td>
+      </tr>
+      {files.map((f) => (
+        <tr key={f.path} className="border-b border-gray-100 align-top">
+          <td className="px-2 py-1.5 font-mono text-[11px] break-all">{f.path}</td>
+          <td className="px-2 py-1.5">{f.writtenBy}</td>
+          <td className="px-2 py-1.5">{f.purpose}</td>
+          <td className="px-2 py-1.5 whitespace-nowrap">
+            {f.exists ? (
+              <div className="flex flex-col gap-0.5">
+                <Badge color="green">Exists</Badge>
+                <span className="text-[11px] text-gray-500">
+                  {f.sizeBytes !== null ? formatBytes(f.sizeBytes) : "-"}
+                  {f.modifiedAt ? ` · ${formatDateTime(f.modifiedAt)}` : ""}
+                </span>
+              </div>
+            ) : (
+              <Badge color="gray">not yet</Badge>
+            )}
+          </td>
+        </tr>
+      ))}
+    </>
+  );
+}
+
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Bench table: time, memory and output check per package, or an explanation when empty. */
+function BenchSection({ bench }: { bench: BenchSummary | null }) {
+  if (!bench || bench.packages.length === 0) {
+    return (
+      <div className="flex flex-col gap-2 rounded border border-gray-200 bg-gray-50 p-3">
+        <h3 className="font-semibold text-gray-800">Benchmark</h3>
+        <p className="text-gray-600">
+          No benchmark has run yet. Run <strong>Benchmark</strong> on the pipeline dashboard to time
+          each generated package and record its memory and rows per step. To prove a change, first
+          press <strong>Save as baseline</strong> before the change, then run Benchmark again after
+          it: the table shows the time delta, and a red OUTPUT DIFF badge if the rows changed.
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-2">
+      <h3 className="font-semibold text-gray-800">Benchmark</h3>
+      <p className="text-xs text-gray-500">
+        Latest run {bench.latestAt ? formatDateTime(bench.latestAt) : "-"}
+        {" · "}
+        Baseline {bench.baselineAt ? formatDateTime(bench.baselineAt) : "none saved"}
+      </p>
+      <div className="overflow-x-auto">
+        <table className="min-w-full border-collapse text-left text-xs">
+          <thead>
+            <tr className="border-b border-gray-200 text-gray-500">
+              <th className="px-2 py-1.5 font-semibold">Package</th>
+              <th className="px-2 py-1.5 font-semibold">Status</th>
+              <th className="px-2 py-1.5 font-semibold">Median ms</th>
+              <th className="px-2 py-1.5 font-semibold">Peak mem MB</th>
+              <th className="px-2 py-1.5 font-semibold">Delta</th>
+              <th className="px-2 py-1.5 font-semibold">Output</th>
+            </tr>
+          </thead>
+          <tbody>
+            {bench.packages.map((p) => (
+              <tr key={p.name} className="border-b border-gray-100">
+                <td className="px-2 py-1.5 font-mono">{p.name}</td>
+                <td className="px-2 py-1.5">{p.status ?? "-"}</td>
+                <td className="px-2 py-1.5">{p.medianMs !== null ? p.medianMs.toFixed(0) : "-"}</td>
+                <td className="px-2 py-1.5">{p.peakMemMb !== null ? p.peakMemMb.toFixed(1) : "-"}</td>
+                <td className="px-2 py-1.5">
+                  <DeltaCell deltaPct={p.deltaPct} />
+                </td>
+                <td className="px-2 py-1.5">
+                  {p.outputDiff ? <Badge color="red">OUTPUT DIFF</Badge> : <span className="text-gray-400">-</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+/** Green when faster than the baseline (negative), red when slower; "-" with no baseline. */
+function DeltaCell({ deltaPct }: { deltaPct: number | null }) {
+  if (deltaPct === null) return <span className="text-gray-400">-</span>;
+  const faster = deltaPct < 0;
+  const sign = deltaPct > 0 ? "+" : "";
+  return (
+    <span className={`font-semibold ${faster ? "text-green-700" : deltaPct > 0 ? "text-red-700" : "text-gray-600"}`}>
+      {sign}
+      {deltaPct.toFixed(1)}%
+    </span>
   );
 }

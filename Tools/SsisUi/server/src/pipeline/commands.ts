@@ -4,6 +4,7 @@ import type { Workspace } from "../routes/workspaces.js";
 import { gateReportsRoot } from "../parsers/gateReports.js";
 import {
   ETL_CORE_PATH,
+  RUN_BENCH_SCRIPT,
   RUN_COVERAGE_SCRIPT,
   RUN_PIPELINE_SCRIPT,
   VALIDATOR_ROOT,
@@ -25,6 +26,8 @@ export const STEPS = [
   "build",
   "coverage",
   "advisory",
+  "bench",
+  "bench-baseline",
   "validate",
   "ai-context",
   "final-summary",
@@ -86,6 +89,9 @@ export function outputFolderForStep(ws: Workspace, step: Step): string {
       return path.join(genOut(ws), "generate");
     case "advisory":
       return path.join(genOut(ws), "advisory");
+    case "bench":
+    case "bench-baseline":
+      return path.join(genOut(ws), "advisory", "bench");
     case "validate":
     case "ai-context":
     case "final-summary":
@@ -425,6 +431,26 @@ function buildPhase1Command(ws: Workspace, step: Step, pkg?: string): ResolvedCo
         command,
         args: [...baseArgs, "advisory-pack", "--out", genOut(ws), ...pkgArgs],
       };
+    }
+    case "bench":
+    case "bench-baseline": {
+      // -Strict makes Run-Bench exit 1 when a package failed to run or changed output;
+      // without it the script always exits 0 and the exit-code mapping never fires.
+      const args = [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        RUN_BENCH_SCRIPT,
+        "-OutputPath",
+        ws.outputPath,
+        "-Framework",
+        ws.framework,
+        "-Strict",
+      ];
+      if (step === "bench-baseline") args.push("-SaveBaseline");
+      if (pkg) args.push("-Package", pkg);
+      return { step, command: "powershell.exe", args };
     }
     case "all": {
       const args = [

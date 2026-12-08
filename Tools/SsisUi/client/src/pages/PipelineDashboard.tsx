@@ -35,6 +35,8 @@ const STEP_LABELS: Record<Step, string> = {
   build: "Build",
   coverage: "Coverage",
   advisory: "AI Advisory",
+  bench: "Benchmark",
+  "bench-baseline": "Save as baseline",
   validate: "Validate",
   "ai-context": "Evidence Packets",
   "final-summary": "Final Summary",
@@ -60,6 +62,7 @@ const STEP_STATUS_KEY: Partial<Record<Step, StepKey>> = {
   "apply-tests": "applyTests",
   coverage: "coverage",
   advisory: "advisory",
+  bench: "bench",
   validate: "validate",
   "ai-context": "aiContext",
   "final-summary": "finalSummary",
@@ -74,7 +77,7 @@ const PHASES: { id: "phase1" | "phase2"; title: string; blurb: string; cards: Ca
     blurb: "Turns the SSIS packages into a generated C# solution, then builds and tests it.",
     // "all" (Run Phase 1) is hidden while a new pipeline step is being added; its definition
     // above is kept so it can be listed here again.
-    cards: ["extract", "generate", "apply-fills", "apply-tests", "build", "coverage", "advisory"],
+    cards: ["extract", "generate", "apply-fills", "apply-tests", "build", "coverage", "advisory", "bench"],
   },
   {
     id: "phase2",
@@ -153,6 +156,20 @@ const STEP_INFO: Record<
     output: "gen\\advisory\\ (context pack, findings.json, plan.json, PLAN.md)",
     prereq: "Generate must have run first.",
     next: "Open AI Advisory, approve or skip each proposed chunk, then paste the implement instructions into your assistant. Results show in the popup's Results tab.",
+  },
+  bench: {
+    what:
+      "Runs each generated package several times and records time, memory and rows per step. Compare with a saved baseline to prove a change is faster and output unchanged. Needs the target database reachable.",
+    output: "gen\\advisory\\bench\\",
+    prereq: "Generate must have run first. The target database must be reachable.",
+    next: "Save as baseline before a change, then run Benchmark again after the AI implements it to compare.",
+  },
+  "bench-baseline": {
+    what:
+      "Runs the same benchmark and saves its results as the baseline that later Benchmark runs are compared against.",
+    output: "gen\\advisory\\bench\\bench-baseline.json",
+    prereq: "Generate must have run first. The target database must be reachable.",
+    next: "Run Benchmark after the change to see the time delta and any output difference.",
   },
   validate: {
     what:
@@ -394,6 +411,15 @@ export default function PipelineDashboard({
                     completedAt={completedAtFor(step)}
                     disabled={anyRunning}
                     blockedReason={blockedReason}
+                    secondary={
+                      step === "bench"
+                        ? {
+                            label: STEP_LABELS["bench-baseline"],
+                            title: "Run the benchmark and save its results as the baseline",
+                            onRun: () => runMutation.mutate({ step: "bench-baseline" }),
+                          }
+                        : undefined
+                    }
                     workspaceId={workspace.id}
                     outputPath={workspace.outputPath}
                     onRun={() =>
@@ -468,6 +494,7 @@ function StepCard({
   completedAt,
   disabled,
   blockedReason,
+  secondary,
   workspaceId,
   outputPath,
   onRun,
@@ -482,6 +509,8 @@ function StepCard({
   disabled: boolean;
   /** Set when an earlier phase has not run yet -- the card shows it and cannot run. */
   blockedReason: string | null;
+  /** An optional small second action under the main button (e.g. Save as baseline). */
+  secondary?: { label: string; title: string; onRun: () => void };
   workspaceId: string;
   outputPath: string;
   onRun: () => void;
@@ -598,6 +627,17 @@ function StepCard({
           }
         >
           {blockedReason ? blockedReason : hasRun ? "Rerun" : "Run"}
+        </button>
+      )}
+      {secondary && !onCancel && (
+        <button
+          type="button"
+          className="rounded border border-gray-300 bg-white px-3 py-1 text-xs font-medium text-gray-600 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+          onClick={secondary.onRun}
+          disabled={disabled || !!blockedReason}
+          title={secondary.title}
+        >
+          {secondary.label}
         </button>
       )}
     </div>

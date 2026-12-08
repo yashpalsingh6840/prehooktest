@@ -85,6 +85,11 @@ export function interpretExitCode(step: Step, code: number | null): RunStatus {
         default:
           return "failed";
       }
+    case "bench":
+    case "bench-baseline":
+      // Run-Bench -Strict: 1 = at least one package failed to run or changed output
+      // against the baseline. The report is still written, so this is a warning.
+      return code === 1 ? "warning" : "failed";
     case "advisory":
       // advisory-pack exits 0 whenever it ran; findings never change its exit code.
       // 2 = usage or input error (e.g. no generate output yet). Anything else is a crash.
@@ -189,6 +194,11 @@ export function describeStatus(
       return code === 2
         ? "AI Advisory pack could not run: no generated output was found under the output path. Run Generate first, then check the log."
         : `AI Advisory pack failed (exit code ${code}) -- check the log for the error.`;
+    case "bench":
+    case "bench-baseline":
+      return code === 1
+        ? "One or more packages failed to run, or changed output against the baseline (see bench-report.md)."
+        : `Benchmark failed (exit code ${code}) -- check the log for the error.`;
     case "validate":
       return code === 1
         ? "The validator reported at least one finding it could not confirm as a match (Mismatch, LeftOnly, RightOnly or Unrecognized) -- open the package's Validation page to see which."

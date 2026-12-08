@@ -12,6 +12,7 @@ import {
   buildAdvisoryPlanInstructions,
 } from "../pipeline/advisoryInstructions.js";
 import { listPackages } from "../pipeline/commands.js";
+import { detectStale, listAdvisoryFiles, readBenchSummary } from "../pipeline/advisoryArtifacts.js";
 
 // Mounted at /api/workspaces/:id/advisory (mergeParams so :id from the parent
 // mount is visible here). Everything lives under <outputPath>/gen/advisory,
@@ -52,11 +53,20 @@ router.get("/", (req, res) => {
     ? buildAdvisoryImplementInstructions(ws, gen, packageNames, plan.plan)
     : buildAdvisoryPlanInstructions(ws, gen, packageNames, findings.findingsByPackage, plan.plan);
 
+  const stale = detectStale(gen);
+
   res.json({
     packAvailable: findings.packAvailable,
     findingsCount: findings.findingsCount,
     plan,
     instructions,
+    // Every file the advisory flow writes, with what it is for and whether it exists yet.
+    files: listAdvisoryFiles(gen),
+    // True when plan.json was written from a scan that has since changed.
+    stale: stale.stale,
+    staleReason: stale.staleReason,
+    // Null until a bench run has written bench-latest.json.
+    bench: readBenchSummary(gen),
   });
 });
 

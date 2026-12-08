@@ -60,7 +60,7 @@ export type ParseAdvisoryPlanResult =
 export function parseAdvisoryPlan(text: string): ParseAdvisoryPlanResult {
   let raw: unknown;
   try {
-    raw = JSON.parse(text);
+    raw = JSON.parse(text.replace(/^﻿/, ""));
   } catch (e) {
     return {
       ok: false,
@@ -131,7 +131,7 @@ export function readAdvisoryFindings(outDir: string): AdvisoryFindingsSummary {
   };
   let raw: unknown;
   try {
-    raw = JSON.parse(fs.readFileSync(path.join(outDir, "advisory", "findings.json"), "utf8"));
+    raw = JSON.parse(fs.readFileSync(path.join(outDir, "advisory", "findings.json"), "utf8").replace(/^﻿/, ""));
   } catch {
     return empty;
   }
@@ -184,7 +184,7 @@ export function updateAdvisoryChunkStatus(
     };
   }
 
-  const raw = JSON.parse(text) as { chunks: { id: string; status: string }[] };
+  const raw = JSON.parse(text.replace(/^﻿/, "")) as { chunks: { id: string; status: string }[] };
   const target = raw.chunks.find((c) => c.id === chunkId);
   if (!target) {
     return { ok: false, reason: "chunk-not-found", message: `No chunk '${chunkId}' in plan.json.` };

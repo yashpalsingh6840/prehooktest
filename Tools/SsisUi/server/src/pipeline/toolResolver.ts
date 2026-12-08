@@ -20,6 +20,12 @@ export const RUN_COVERAGE_SCRIPT = path.join(
   "scripts",
   "Run-Coverage.ps1",
 );
+export const RUN_BENCH_SCRIPT = path.join(
+  TOOLS_ROOT,
+  "SsisExtractor",
+  "scripts",
+  "Run-Bench.ps1",
+);
 export const ETL_CORE_PATH = path.join(TOOLS_ROOT, "Etl.Core");
 
 // SSIS_RewriteValidationTool is a Python project run as `python -m
