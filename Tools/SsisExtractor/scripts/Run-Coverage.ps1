@@ -247,13 +247,12 @@ $lines = @(
     '',
     '**Scope: unit tests only.** Integration-tagged tests (real database / real files) are excluded from these numbers.',
     '',
-    '| Package | Test result | Line % | Branch % | Package code |',
-    '|---|---|---|---|---|'
+    '| Package | Test result | Overall line % | Overall branch % |',
+    '|---|---|---|---|'
 )
 foreach ($r in $rows) {
     $testResult = if ($r.TestExit -eq 0) { 'PASS' } else { "FAIL (exit $($r.TestExit))" }
-    $own = if ($null -eq $r.OwnPct) { '' } else { "$($r.OwnPct)%" }
-    $lines += "| $($r.Package) | $testResult | $($r.LinePct)% | $($r.BranchPct)% | $own |"
+    $lines += "| $($r.Package) | $testResult | $($r.LinePct)% | $($r.BranchPct)% |"
 }
 $lines += ''
 $lines += '"Line %" and "Branch %" cover the package''s own generated code AND the shared Etl.Core library,'
