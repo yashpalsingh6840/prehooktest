@@ -48,7 +48,7 @@ export function knownPackageNames(
 }
 
 /** Chunks for one package, or every chunk when there is no scope. */
-export function scopeChunks(chunks: AdvisoryChunk[], scope: string | null): AdvisoryChunk[] {
+export function scopeChunks<C extends { package: string }>(chunks: C[], scope: string | null): C[] {
   return scope === null ? chunks : chunks.filter((c) => c.package === scope);
 }
 

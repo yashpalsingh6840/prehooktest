@@ -85,7 +85,7 @@ function focusRule(focus: readonly AdvisoryFocus[]): string {
 const MODEL_PICKER_GUIDE =
   'for "haiku" pick a small, fast model; for "sonnet" a mid-tier model; for "opus" the strongest model available';
 
-function planExecution(assistant: AdvisoryAssistant): string[] {
+export function planExecution(assistant: AdvisoryAssistant): string[] {
   if (assistant === "claude") {
     return [
       "Planning runs in this session. Do not spawn subagents for this phase: write PLAN.md and plan.json yourself.",
@@ -97,7 +97,7 @@ function planExecution(assistant: AdvisoryAssistant): string[] {
   ];
 }
 
-function implementExecution(assistant: AdvisoryAssistant): string[] {
+export function implementExecution(assistant: AdvisoryAssistant): string[] {
   if (assistant === "claude") {
     return [
       'Delegate each selected chunk to a subagent. For each chunk, in order, start ONE subagent with the Agent tool and choose its model from the chunk\'s "model" field (haiku, sonnet or opus). Give it the chunk\'s full plan.json entry, the Rules above and the verification it must run.',
