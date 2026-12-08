@@ -378,7 +378,7 @@ function PlanSection({
                     <Badge color={ROUTE_COLOR[c.route] ?? "gray"}>{c.route}</Badge>
                   </td>
                   <td className="px-2 py-1.5">
-                    <Badge color={c.model === "haiku" ? "green" : c.model === "sonnet" ? "blue" : "purple"}>
+                    <Badge color={c.model === "haiku" ? "green" : "blue"}>
                       {c.model}
                     </Badge>
                   </td>

@@ -38,7 +38,7 @@ out. **Then stop.**
 ## Phase `implement` -- approved chunks only
 
 Select chunks with `status: approved` (and the given package). For each, in order, start ONE
-subagent with the Agent tool on the chunk's `model` (haiku, sonnet or opus); give it the chunk's
+subagent with the Agent tool on the chunk's `model` (haiku or sonnet); give it the chunk's
 plan.json entry and the rules above. Wait, check its result, then run `ssisx apply-fills`, build
 and the package tests for `fill`/`decision` chunks, and set `applied` or `failed` with a one-line
 `result`. Never run two chunks in parallel. Stop on the first failure. When done, tell the user

@@ -26,7 +26,8 @@ const ChunkSchema = z.object({
   /** TriageItem.key values ("<package>|<component>") this chunk answers. */
   findingKeys: z.array(z.string()).default([]),
   route: z.enum(RESOLVE_ROUTES),
-  model: z.enum(["haiku", "sonnet", "opus"]),
+  // Older plans may say "opus"; Resolve only uses haiku or sonnet, so treat it as sonnet.
+  model: z.preprocess((v) => (v === "opus" ? "sonnet" : v), z.enum(["haiku", "sonnet"])),
   files: z.array(z.string()).default([]),
   instruction: z.string().default(""),
   verification: z.string().default(""),

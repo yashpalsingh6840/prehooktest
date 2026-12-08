@@ -792,7 +792,7 @@ export type ResolveChunk = {
   package: string;
   findingKeys: string[];
   route: ResolveRoute;
-  model: "haiku" | "sonnet" | "opus";
+  model: "haiku" | "sonnet";
   files: string[];
   instruction: string;
   verification: string;
