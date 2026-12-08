@@ -86,12 +86,31 @@ export type TriageItem = {
   categoryReason: string;
   ruleId: string | null;
   relatedGaps: { gapId: string; location: string; reason: string }[];
+  /** Null until someone records a decision. */
+  status?: TriageStatus | null;
 };
+
+export type TriageStatusValue = "open" | "fixed" | "accepted";
+
+/** A reviewer's decision on one finding, kept in `<out>/validation-triage-status.json` so it
+ * survives regeneration and re-validation. `signature` records what the finding looked like when
+ * the decision was made; if the validator later reports something different the decision is
+ * shown as stale (needs a second look) rather than silently carried over. */
+export type TriageStatusEntry = {
+  status: TriageStatusValue;
+  note: string;
+  signature: string;
+  updatedAt: string;
+};
+
+export type TriageStatus = TriageStatusEntry & { stale: boolean };
 
 export type ValidationTriage = {
   packages: string[];
   counts: Record<TriageCategory, number>;
   countsByPackage: Record<string, Record<TriageCategory, number>>;
+  /** Findings with a current fixed/accepted decision (not included in `counts`). */
+  decided: number;
   items: TriageItem[];
   rulesSource: "default" | "workspace";
 };
@@ -290,17 +309,66 @@ export function buildValidationTriage(outputPath: string, genOutPath: string): V
     const merged = mergeItems(pkg, needsReviewItems(outputPath, pkg), readSpecClassIds(outputPath, pkg));
     items.push(...merged.map((m) => classify(m, gaps, rules)));
   }
+  const statuses = readTriageStatuses(outputPath);
+  for (const it of items) {
+    const s = statuses[it.key];
+    it.status = s ? { ...s, stale: s.signature !== triageSignature(it) } : null;
+  }
   items.sort(
     (a, b) =>
       CATEGORY_ORDER.indexOf(a.category) - CATEGORY_ORDER.indexOf(b.category) ||
       a.package.localeCompare(b.package) ||
       a.objectName.localeCompare(b.objectName),
   );
+  // Counts are what is still outstanding: a current (not stale) fixed/accepted decision is
+  // counted under `decided` instead of its category.
   const counts = zero();
   const countsByPackage: Record<string, Record<TriageCategory, number>> = {};
+  let decided = 0;
   for (const it of items) {
+    if (isDecided(it)) {
+      decided++;
+      continue;
+    }
     counts[it.category]++;
     (countsByPackage[it.package] ??= zero())[it.category]++;
   }
-  return { packages, counts, countsByPackage, items, rulesSource: source };
+  return { packages, counts, countsByPackage, decided, items, rulesSource: source };
+}
+
+export function isDecided(it: TriageItem): boolean {
+  return !!it.status && !it.status.stale && it.status.status !== "open";
+}
+
+const STATUS_FILE = "validation-triage-status.json";
+
+/** What a decision was made against. A change in any of these means the finding moved. */
+export function triageSignature(it: Pick<TriageItem, "tier1Verdict" | "tier2Verdict" | "category">): string {
+  return `${it.tier1Verdict ?? ""}|${it.tier2Verdict ?? ""}|${it.category}`;
+}
+
+export function readTriageStatuses(outputPath: string): Record<string, TriageStatusEntry> {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(outputPath, STATUS_FILE), "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Records a decision for one finding (by its `key`), stamped with the finding's current
+ * signature. Returns false when no current finding has that key. */
+export function setTriageStatus(
+  outputPath: string,
+  genOutPath: string,
+  key: string,
+  status: TriageStatusValue,
+  note: string,
+): boolean {
+  const item = buildValidationTriage(outputPath, genOutPath).items.find((i) => i.key === key);
+  if (!item) return false;
+  const all = readTriageStatuses(outputPath);
+  all[key] = { status, note, signature: triageSignature(item), updatedAt: new Date().toISOString() };
+  fs.writeFileSync(path.join(outputPath, STATUS_FILE), JSON.stringify(all, null, 2));
+  return true;
 }

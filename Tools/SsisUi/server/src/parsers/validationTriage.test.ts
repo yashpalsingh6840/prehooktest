@@ -11,6 +11,7 @@ import {
   componentClassIds,
   isOmissionSubject,
   mergeItems,
+  setTriageStatus,
 } from "./validationTriage.js";
 
 function gap(p: Partial<GapSpec>): GapSpec {
@@ -156,6 +157,30 @@ test("buildValidationTriage uses gate reports + ai-review when no final summary 
   const t2 = buildValidationTriage(out, path.join(out, "gen"));
   assert.equal(t2.rulesSource, "workspace");
   assert.equal(t2.items.find((i) => i.objectName === "SORT_A")?.category, "new");
+});
+
+test("a recorded decision is counted as decided, and goes stale when the finding changes", () => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "triage-"));
+  const gr = path.join(out, "gate_reports", "P");
+  const gate1 = (verdict: string) =>
+    write(path.join(gr, "gates", "P.gate1.json"), { package: "P", gate: 1, counts: {}, findings: [{ objectName: "SQL_X", verdict }] });
+  gate1("Mismatch");
+  const gen = path.join(out, "gen");
+
+  assert.equal(setTriageStatus(out, gen, "P|NOPE", "fixed", ""), false);
+  assert.equal(setTriageStatus(out, gen, "P|SQL_X", "accepted", "whole-package rollback by design"), true);
+  let t = buildValidationTriage(out, gen);
+  assert.equal(t.decided, 1);
+  assert.equal(t.counts.new, 0);
+  assert.equal(t.items[0].status?.status, "accepted");
+  assert.equal(t.items[0].status?.stale, false);
+
+  // The validator now reports something different for the same component -> stale, counted again.
+  gate1("LeftOnly");
+  t = buildValidationTriage(out, gen);
+  assert.equal(t.items[0].status?.stale, true);
+  assert.equal(t.decided, 0);
+  assert.equal(t.counts.new, 1);
 });
 
 test("buildValidationTriage prefers final-summary humanNeedsReview when present", () => {

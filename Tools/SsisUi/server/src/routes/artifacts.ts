@@ -17,7 +17,7 @@ import {
   summarizeValidation,
   validationStatus,
 } from "../parsers/gateReports.js";
-import { buildValidationTriage } from "../parsers/validationTriage.js";
+import { buildValidationTriage, setTriageStatus } from "../parsers/validationTriage.js";
 import { buildApplyFillsInstructions } from "../pipeline/applyFillsInstructions.js";
 import { buildApplyTestsInstructions } from "../pipeline/applyTestsInstructions.js";
 
@@ -130,6 +130,33 @@ router.get("/validation", (req, res) => {
 router.get("/validation-triage", (req, res) => {
   const ws = requireWorkspace(req, res);
   if (!ws) return;
+  res.json(buildValidationTriage(ws.outputPath, genOut(ws.outputPath)));
+});
+
+const triageStatusSchema = z.object({
+  key: z.string().min(1),
+  status: z.enum(["open", "fixed", "accepted"]),
+  note: z.string().max(2000).default(""),
+});
+
+// Record a reviewer decision on one finding; stored in <out>/validation-triage-status.json.
+router.put("/validation-triage/status", (req, res) => {
+  const ws = requireWorkspace(req, res);
+  if (!ws) return;
+  const parsed = triageStatusSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join("; ") });
+    return;
+  }
+  const { key, status, note } = parsed.data;
+  if (status === "accepted" && note.trim() === "") {
+    res.status(400).json({ error: "An accepted difference needs a note saying why." });
+    return;
+  }
+  if (!setTriageStatus(ws.outputPath, genOut(ws.outputPath), key, status, note)) {
+    res.status(404).json({ error: "No current validation finding with that key" });
+    return;
+  }
   res.json(buildValidationTriage(ws.outputPath, genOut(ws.outputPath)));
 });
 router.get("/validation/:pkg", (req, res) => {
