@@ -1,0 +1,42 @@
+---
+mode: agent
+description: Resolve validation findings. Phase "plan" writes RESOLVE-PLAN.md + plan.json and stops; phase "implement" applies only human-approved chunks, one per message.
+---
+
+# ssisx: resolve validation findings (plan, then implement approved chunks)
+
+Paste the block from the SSIS UI's **Resolve findings** popup as your message. It names the exact
+paths, the package scope, the phase and the rules for this run, and it is authoritative. This
+file only states the rules that never change.
+
+`<gen>` is the workspace's `gen` folder. Everything this flow reads and writes is under
+`<gen>/resolve/` (plus fills and decisions under the workspace's fills folder).
+
+## Ground rules (both phases)
+
+- **You decide how to resolve a finding, not whether the generated code matches SSIS.** A finding
+  with no AI verdict gets route `rerun-review`; the Validation AI review judges it, not you. That
+  review is independent on purpose.
+- Each chunk has one route and may write only that route's paths:
+  `fill` -> fills folder; `decision` -> `<fills>/<Package>.decisions.json` without `ConfirmedBy`;
+  `config` -> `<gen>/resolve/config-changes.md`; `tool-gap` -> `<gen>/resolve/tool-gaps/<chunkId>.md`;
+  `accept`, `validator-rule`, `rerun-review` -> write nothing (a person completes them).
+- **Never edit `<gen>/generate/`** (regenerated, the change would vanish), `<out>/gate_reports/`,
+  `validation-triage-status.json` or `validation-triage-rules.json`. Never patch generated code to
+  hide a generator gap: write a `tool-gap` request instead.
+- Do not commit anything.
+- **Run logging:** if the block you were given has a "Run logging" section, follow it.
+
+## Phase `plan` -- write the plan, then STOP
+
+Read only `<gen>/resolve/context/<package>.md` and `<gen>/resolve/findings.json`. Write
+`<gen>/resolve/RESOLVE-PLAN.md` and `<gen>/resolve/plan.json`, every chunk `"pending"`, copying
+`inputHash` from `findings.json`. Report the chunk count by route and model and any finding left
+out. **Then stop.**
+
+## Phase `implement` -- approved chunks only, one per message
+
+This chat cannot spawn agents. Take ONE approved chunk per message, tell the user which model to
+select, do only what its route allows, run `ssisx apply-fills`, build and the package tests for
+`fill`/`decision` chunks, then set `applied` or `failed` with a one-line `result`. Stop on the
+first failure. When done, tell the user to re-run Validation.
