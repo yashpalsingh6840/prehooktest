@@ -31,6 +31,9 @@ public sealed class FakeUnitOfWork(DbContext context) : IUnitOfWork
 
     public List<BulkInsertCall> BulkInserts { get; } = [];
 
+    /// <summary>The BatchSize each BulkInsertAsync attempt was called with, in order.</summary>
+    public List<int> BulkInsertBatchSizes { get; } = [];
+
     /// <summary>Every BulkInsertAsync call, including ones that failed.</summary>
     public int BulkInsertAttempts { get; private set; }
 
@@ -102,6 +105,7 @@ public sealed class FakeUnitOfWork(DbContext context) : IUnitOfWork
         CancellationToken ct)
     {
         BulkInsertAttempts++;
+        BulkInsertBatchSizes.Add(options.BatchSize);
         long rowsWritten = 0;
         while (await reader.ReadAsync(ct))
         {

@@ -39,6 +39,20 @@ public sealed class RedirectingSqlSink<TEntity, TErrorEntity>(
 
     private readonly BulkCopyOptions _bulk = (bulkOptions ?? Options.Create(new BulkCopyOptions())).Value;
 
+    /// <summary>The same options with one batch per bulk copy; used when there is no transaction to savepoint.</summary>
+    private BulkCopyOptions? _singleBatch;
+    private BulkCopyOptions _bulkSingleBatch => _singleBatch ??= new BulkCopyOptions
+    {
+        UseTableLock = _bulk.UseTableLock,
+        CheckConstraints = _bulk.CheckConstraints,
+        BatchSize = 0,
+        TimeoutSeconds = _bulk.TimeoutSeconds,
+        KeepIdentity = _bulk.KeepIdentity,
+        KeepNulls = _bulk.KeepNulls,
+        FireTriggers = _bulk.FireTriggers,
+        NotifyAfter = _bulk.NotifyAfter,
+    };
+
     public async Task<long> WriteAsync(IUnitOfWork uow, IAsyncEnumerable<TEntity> rows, CancellationToken ct)
     {
         var map = EntityTableMap.For(uow.Context, typeof(TEntity));
@@ -57,16 +71,21 @@ public sealed class RedirectingSqlSink<TEntity, TErrorEntity>(
         {
             if (chunk.Count == 0) return;
 
+            // WholePackage mode: a savepoint lets a failed chunk be undone inside the open transaction.
+            // PerTask mode has no transaction, so no savepoint exists; the chunk is instead sent as ONE
+            // bulk batch (BatchSize 0), which the server applies atomically -- a failure leaves no partial
+            // rows, so the row-by-row replay below cannot duplicate anything.
+            var hasTx = uow.HasActiveTransaction;
             var savepoint = $"redir{++chunkNo}";
-            await uow.SavepointAsync(savepoint, ct);
+            if (hasTx) await uow.SavepointAsync(savepoint, ct);
             try
             {
                 await using var reader = new ObjectDataReader<TEntity>(ToChunkAsync(chunk), map.Columns, ct);
-                written += await uow.BulkInsertAsync(map.QuotedName, reader, mappings, _bulk, ct);
+                written += await uow.BulkInsertAsync(map.QuotedName, reader, mappings, hasTx ? _bulk : _bulkSingleBatch, ct);
             }
             catch (Exception ex) when (ex is DbException or InvalidOperationException)
             {
-                await uow.RollbackToSavepointAsync(savepoint, ct);
+                if (hasTx) await uow.RollbackToSavepointAsync(savepoint, ct);
 
                 await using var prepared = await uow.PrepareAsync(insertSql, map.Columns.Count, ct);
                 foreach (var entity in chunk)

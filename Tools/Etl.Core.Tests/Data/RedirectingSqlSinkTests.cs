@@ -119,6 +119,7 @@ public class RedirectingSqlSinkTests
         };
         var errorSink = new IBulkSinkSpy();
         var sink = MakeChunkedSink(errorSink, chunkSize: 10);
+        await uow.BeginAsync(System.Data.IsolationLevel.ReadCommitted, CancellationToken.None);
 
         var written = await sink.WriteAsync(uow, Rows(Numbered(25)), CancellationToken.None);
 
@@ -136,6 +137,7 @@ public class RedirectingSqlSinkTests
         await using var context = new TestDbContext();
         var uow = new FakeUnitOfWork(context);
         var sink = MakeChunkedSink(new IBulkSinkSpy(), chunkSize: 10);
+        await uow.BeginAsync(System.Data.IsolationLevel.ReadCommitted, CancellationToken.None);
 
         var written = await sink.WriteAsync(uow, Rows(Numbered(3)), CancellationToken.None);
 
@@ -143,6 +145,34 @@ public class RedirectingSqlSinkTests
         Assert.Equal(0, uow.PreparedExecutions);
         Assert.Equal(new[] { "save redir1" }, uow.SavepointCalls);
         Assert.Single(uow.BulkInserts);
+    }
+
+    // PerTask mode: no transaction is open, so a savepoint cannot exist (the real UnitOfWork throws).
+    // The sink must skip savepoints, send each chunk as ONE bulk batch (atomic server-side), and still
+    // redirect only the failing row.
+    [Fact]
+    public async Task WriteAsync_PerTaskMode_UsesNoSavepoints_AndASingleBatchPerChunk()
+    {
+        await using var context = new TestDbContext();
+        var uow = new FakeUnitOfWork(context)
+        {
+            BulkInsertRejects = row => row.Contains("Row13"),
+            ParameterizedSqlFailure = values => values.Contains("Row13") ? new FakeDbException("duplicate key") : null,
+        };
+        Assert.False(uow.HasActiveTransaction);
+        var errorSink = new IBulkSinkSpy();
+        var logger = NullLogger<RedirectingSqlSink<TestEntity, TestErrorEntity>>.Instance;
+        var sink = new RedirectingSqlSink<TestEntity, TestErrorEntity>(
+            errorSink, (f, _) => new TestErrorEntity { Id = f.Id, Name = f.Name, ErrorCode = -1 }, logger,
+            chunkSize: 10,
+            bulkOptions: Microsoft.Extensions.Options.Options.Create(new BulkCopyOptions { BatchSize = 1000 }));
+
+        var written = await sink.WriteAsync(uow, Rows(Numbered(25)), CancellationToken.None);
+
+        Assert.Equal(24, written);
+        Assert.Empty(uow.SavepointCalls);
+        Assert.All(uow.BulkInsertBatchSizes, b => Assert.Equal(0, b));
+        Assert.Equal("Row13", Assert.Single(errorSink.Written).Name);
     }
 
     [Fact]
