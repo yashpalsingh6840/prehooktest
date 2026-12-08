@@ -41,3 +41,22 @@ def test_find_name_mentions_respects_max_matches_cap():
     # rather than being advisory only.
     matches = find_name_mentions(PACKAGE_LEGACY_GENERATED, "row", max_matches=2)
     assert len(matches) <= 2
+
+
+def test_resolves_component_prefixed_class_and_camel_case_field(tmp_path):
+    """A Lookup's cache class (`LKP_CountryCache`) is reached only through a field
+    (`lKP_CountryCache[row.Country]`) -- neither a `Name(` call nor the component's exact name."""
+    (tmp_path / "Mapping").mkdir()
+    (tmp_path / "Mapping" / "LKP_CountryCache.cs").write_text(
+        "internal static class LKP_CountryCache { /* SELECT CountryName, Region FROM dbo.CountryLookup */ }",
+        encoding="utf-8",
+    )
+    (tmp_path / "Mapping" / "Unrelated.cs").write_text("class Unrelated {}", encoding="utf-8")
+
+    by_prefix = collect_related_sources(tmp_path, None, component_name="LKP_Country")
+    assert "LKP_CountryCache" in by_prefix
+    assert "CountryLookup" in by_prefix["LKP_CountryCache"][0]["source"]
+
+    by_field = collect_related_sources(tmp_path, "var r = lKP_CountryCache[row.Country].Region;")
+    assert "LKP_CountryCache" in by_field
+    assert "Unrelated" not in by_field

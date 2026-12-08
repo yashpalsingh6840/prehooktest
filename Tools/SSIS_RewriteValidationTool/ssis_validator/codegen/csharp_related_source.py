@@ -103,6 +103,27 @@ def find_class_source(generated_package_dir: str | Path, class_name: str) -> lis
     return results
 
 
+_CAMEL_IDENTIFIER_RE = re.compile(r"(?<![\w.])([a-z]\w*[A-Z]\w*)\b")
+_ANY_CLASS_DECL_RE = re.compile(r"\bclass\s+(\w+)")
+
+
+def find_classes_with_prefix(
+    generated_package_dir: str | Path, prefix: str, max_classes: int = 3,
+) -> list[str]:
+    """Class names in this package's own directory that are `prefix` followed by more name
+    (`LKP_Country` -> `LKP_CountryCache`), never `prefix` itself (that is resolved directly).
+    Capped: this widens an AI packet, it must not turn into a project dump."""
+    found: list[str] = []
+    for cs_file in _iter_cs_files(generated_package_dir):
+        text = cs_file.read_text(encoding="utf-8-sig", errors="replace")
+        for cls in _ANY_CLASS_DECL_RE.findall(text):
+            if cls != prefix and cls.startswith(prefix) and cls not in found:
+                found.append(cls)
+                if len(found) >= max_classes:
+                    return sorted(found)
+    return sorted(found)
+
+
 def find_name_mentions(
     generated_package_dir: str | Path, name: str, max_matches: int = 5, context_lines: int = 6,
 ) -> list[dict[str, str]]:
@@ -166,6 +187,21 @@ def collect_related_sources(
     names = list(referenced_identifiers(excerpt)) if excerpt else []
     if component_name and component_name not in names:
         names.append(component_name)
+
+    # A field/local whose PascalCase form names a class in this package (e.g. a lookup cache held
+    # as `lKP_CountryCache` and indexed per row, `lKP_CountryCache[row.Country]`) -- the excerpt
+    # never calls that class by name, so the `Name(` scan above misses it.
+    if excerpt:
+        for field in _CAMEL_IDENTIFIER_RE.findall(excerpt):
+            pascal = field[0].upper() + field[1:]
+            if pascal not in names and find_class_source(generated_package_dir, pascal):
+                names.append(pascal)
+    # Classes named after the component with a suffix (e.g. `LKP_CountryCache`, `CSPLIT_XRouter`)
+    # carry that component's own logic even when the excerpt reaches them only indirectly.
+    if component_name:
+        for cls in find_classes_with_prefix(generated_package_dir, component_name):
+            if cls not in names:
+                names.append(cls)
 
     for name in names:
         entries: list[dict[str, str]] = []
