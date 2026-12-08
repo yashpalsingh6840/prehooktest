@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   cancelRun,
   listRuns,
+  getAdvisory,
   getStepStatus,
   getValidation,
   openStepFolder,
@@ -21,6 +22,7 @@ import NavIcon from "../components/NavIcon";
 import ApplyFillsModal from "../components/ApplyFillsModal";
 import ApplyTestsModal from "../components/ApplyTestsModal";
 import AiReviewModal from "../components/AiReviewModal";
+import AdvisoryModal, { advisoryStatusText } from "../components/AdvisoryModal";
 import { formatDateTime } from "../utils/formatDateTime";
 
 const STEP_LABELS: Record<Step, string> = {
@@ -32,6 +34,7 @@ const STEP_LABELS: Record<Step, string> = {
   "apply-tests": "Apply Tests",
   build: "Build",
   coverage: "Coverage",
+  advisory: "AI Advisory",
   validate: "Validate",
   "ai-context": "Evidence Packets",
   "final-summary": "Final Summary",
@@ -56,6 +59,7 @@ const STEP_STATUS_KEY: Partial<Record<Step, StepKey>> = {
   "apply-fills": "applyFills",
   "apply-tests": "applyTests",
   coverage: "coverage",
+  advisory: "advisory",
   validate: "validate",
   "ai-context": "aiContext",
   "final-summary": "finalSummary",
@@ -70,7 +74,7 @@ const PHASES: { id: "phase1" | "phase2"; title: string; blurb: string; cards: Ca
     blurb: "Turns the SSIS packages into a generated C# solution, then builds and tests it.",
     // "all" (Run Phase 1) is hidden while a new pipeline step is being added; its definition
     // above is kept so it can be listed here again.
-    cards: ["extract", "walkthrough", "sampledata", "generate", "apply-fills", "apply-tests", "build", "coverage"],
+    cards: ["extract", "generate", "apply-fills", "apply-tests", "build", "coverage", "advisory"],
   },
   {
     id: "phase2",
@@ -89,10 +93,10 @@ const STEP_INFO: Record<
 > = {
   extract: {
     what:
-      "Reads every .dtsx/.dtproj under the workspace's Input Path and writes a deterministic, redacted spec per package, plus analysis metadata (findings, portfolio digest, load failures).",
-    output: "extract\\",
+      "One combined step. Reads every .dtsx/.dtproj under the workspace's Input Path and writes a deterministic, redacted spec per package, plus analysis metadata (findings, portfolio digest, load failures); then runs `svk walkthrough` (a component-by-component markdown narrative per package, plus a claims file) and `svk sampledata` (representative sample rows per package).",
+    output: "extract\\ and svk\\walkthrough\\, svk\\sampledata\\",
     prereq: null,
-    next: "Run this first -- everything else reads from its output. Then try Walkthrough / Sample Data, or go straight to Generate.",
+    next: "Run this first -- everything else reads from its output. Then review the Walkthrough and Sample Data pages, or go straight to Generate.",
   },
   walkthrough: {
     what:
@@ -143,6 +147,13 @@ const STEP_INFO: Record<
     prereq: "Generate must have run first (and ideally a successful Build).",
     next: "Review coverage-report.md to see how much of the generated code the starter tests actually exercise.",
   },
+  advisory: {
+    what:
+      "Builds a context pack from the SSIS metadata and the generated code, then an AI assistant (Claude or Copilot) reviews it and proposes a chunked improvement plan. Nothing is changed until you approve a chunk in the popup and paste the implement instructions.",
+    output: "gen\\advisory\\ (context pack, findings.json, plan.json, PLAN.md)",
+    prereq: "Generate must have run first.",
+    next: "Open AI Advisory, approve or skip each proposed chunk, then paste the implement instructions into your assistant. Results show in the popup's Results tab.",
+  },
   validate: {
     what:
       "Runs the SSIS_RewriteValidationTool gates for every package (or the one named): Gate 1 compares SQL, Gate 2 the control and data-flow graph, Gate 3 each component's column schema. Each gate writes a report of what matches and what does not.",
@@ -173,7 +184,7 @@ const STEP_INFO: Record<
   },
   all: {
     what:
-      "Runs every Phase 1 step in order -- Extract, Walkthrough, Sample Data, Generate, Apply Fills, Build, Coverage -- stopping early only on a genuine failure. Phase 2 (Validation) is not included: run its cards yourself, after the AI review.",
+      "Runs every Phase 1 step in order -- Extract (including Walkthrough and Sample Data), Generate, Apply Fills, Build, Coverage -- stopping early only on a genuine failure. Phase 2 (Validation) is not included: run its cards yourself, after the AI review.",
     output: "Same locations as running each step individually.",
     prereq: null,
     next: "The easiest way to refresh everything after changing a package or a fill.",
@@ -204,6 +215,7 @@ export default function PipelineDashboard({
   const [showApplyFills, setShowApplyFills] = useState(false);
   const [showApplyTests, setShowApplyTests] = useState(false);
   const [showAiReview, setShowAiReview] = useState(false);
+  const [showAdvisory, setShowAdvisory] = useState(false);
 
   const { data: runs } = useQuery({
     queryKey: ["runs", workspace.id],
@@ -276,6 +288,9 @@ export default function PipelineDashboard({
       {showAiReview && (
         <AiReviewModal workspace={workspace} onClose={() => setShowAiReview(false)} />
       )}
+      {showAdvisory && (
+        <AdvisoryModal workspace={workspace} onClose={() => setShowAdvisory(false)} />
+      )}
       <h2 className="mb-1 text-base font-semibold">Pipeline</h2>
       <PageInfo
         summary="Two phases, each card below runs one real ssisx/svk step against this workspace's Input Path, streaming its output live -- click a card's own info icon for what that specific step does."
@@ -283,8 +298,8 @@ export default function PipelineDashboard({
           <>
             <p>
               <strong>Phase 1 - Extract/Generate</strong>: <strong>Extract</strong> is always
-              first (every other step reads its output), then optionally{" "}
-              <strong>Walkthrough</strong>/<strong>Sample Data</strong> for a read-only review,
+              first (every other step reads its output; it also produces the read-only{" "}
+              <strong>Walkthrough</strong> and <strong>Sample Data</strong> for review),
               then <strong>Generate</strong> (a runnable C# project per package, plus a gap
               report for anything it couldn't translate), <strong>Apply Fills</strong> (if a
               human/AI has written a decision or code fill into the workspace's Fills Path),{" "}
@@ -352,6 +367,19 @@ export default function PipelineDashboard({
                       blockedReason={blockedReason}
                       actionLabel={allReviewed ? "Review again" : "Open AI review"}
                       onOpen={() => setShowAiReview(true)}
+                    />
+                  );
+                }
+                if (card === "advisory") {
+                  return (
+                    <AdvisoryCard
+                      key={card}
+                      workspace={workspace}
+                      info={STEP_INFO.advisory}
+                      blockedReason={
+                        stepStatus && !stepStatus.done.generate ? "Run Generate first" : null
+                      }
+                      onOpen={() => setShowAdvisory(true)}
                     />
                   );
                 }
@@ -640,6 +668,61 @@ function ManualCard({
         disabled={!!blockedReason}
       >
         {actionLabel}
+      </button>
+    </div>
+  );
+}
+
+/** The AI Advisory card. Its status comes from the advisory endpoint; the popup
+ * owns the plan approval flow, so the card only opens it. */
+function AdvisoryCard({
+  workspace,
+  info,
+  blockedReason,
+  onOpen,
+}: {
+  workspace: Workspace;
+  info: { what: string; output: string; prereq: string | null; next: string };
+  blockedReason: string | null;
+  onOpen: () => void;
+}) {
+  const { data } = useQuery({
+    queryKey: ["advisory", workspace.id],
+    queryFn: () => getAdvisory(workspace.id),
+    refetchInterval: 5000,
+  });
+  const statusText = advisoryStatusText(data);
+  return (
+    <div className="relative flex flex-col gap-2 rounded-lg border border-dashed border-gray-300 bg-violet-50 p-3 shadow-sm">
+      <AiStepBadge text="AI step: the advisory plan is written by an AI assistant (Claude or Copilot), not by this app. Approving a chunk is your call." />
+      <div className="absolute right-2 top-2 flex items-center gap-1">
+        <InfoPopover label="About AI Advisory">
+          <p className="mb-2">{info.what}</p>
+          <p className="mb-1">
+            <span className="font-semibold text-gray-900">Output: </span>
+            <span className="break-all font-mono text-[11px]">{`${workspace.outputPath}\\${info.output}`}</span>
+          </p>
+          {info.prereq && (
+            <p className="mb-1">
+              <span className="font-semibold text-gray-900">Needs: </span>
+              {info.prereq}
+            </p>
+          )}
+          <p>
+            <span className="font-semibold text-gray-900">Next: </span>
+            {info.next}
+          </p>
+        </InfoPopover>
+      </div>
+
+      <strong className="px-5 text-center text-sm">AI Advisory</strong>
+      <div className="text-xs text-gray-500">{blockedReason ?? statusText}</div>
+      <button
+        className="mt-auto rounded border border-violet-500 bg-white px-3 py-1.5 text-sm font-medium text-violet-700 hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-50"
+        onClick={onOpen}
+        disabled={!!blockedReason}
+      >
+        Open AI Advisory
       </button>
     </div>
   );

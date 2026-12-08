@@ -45,6 +45,7 @@ internal static class Program
             "apply-tests" => ApplyTestsCommand.Run(rest),
             "review-packet" => ReviewPacketCommand.Run(rest),
             "coverage-gaps" => CoverageGapsCommand.Run(rest),
+            "advisory-pack" => AdvisoryPackCommand.Run(rest),
             // Merged into 'extract' (2026-09) -- all five always re-parsed the same --input
             // independently and never depended on one another, so they no longer exist as
             // separate top-level verbs. Redirect rather than a bare "unknown command", since
@@ -374,6 +375,15 @@ internal static class Program
             Every file and its outcome is written fresh to <out>/tests-applied.json every run
             (a separate manifest from fills-applied.json, on purpose). Exits 1 only when a
             package under fills[-library]/ was never generated into --out at all.
+
+              ssisx advisory-pack --out <dir> [--package <name>]
+
+            advisory-pack options: deterministic, no AI. <dir> is the pipeline root holding
+            gen/generate (or the generate folder itself). Writes <dir>/advisory/context/<Package>.md
+            (file index, svk walkthrough, gaps by tier, anti-pattern findings), context/PORTFOLIO.md,
+            and findings.json (rules: SERIAL-INDEPENDENT-STEPS, SELECT-STAR, NO-BATCH-SETTINGS,
+            LINQ-IN-TRANSFORM, STRING-CONCAT-IN-LOOP, SYNC-OVER-ASYNC, CATCH-SWALLOW). Exits 0 even
+            when findings exist; exit 2 only for a bad --out or --package.
 
               ssisx coverage-gaps --out <dir> [--package <name>] [--target 80]
 

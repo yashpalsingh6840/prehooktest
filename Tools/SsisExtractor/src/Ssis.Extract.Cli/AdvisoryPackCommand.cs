@@ -1,0 +1,613 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace Ssis.Extract.Cli;
+
+/// <summary>
+/// <c>ssisx advisory-pack --out &lt;dir&gt; [--package A,B]</c>. A deterministic, offline pass (no AI,
+/// no network) over the generated C# of one pipeline run, writing <c>&lt;out&gt;/advisory/</c>:
+/// <list type="bullet">
+/// <item><c>context/&lt;Package&gt;.md</c>: file index, the matching svk walkthrough, gaps by tier, and anti-pattern findings.</item>
+/// <item><c>context/PORTFOLIO.md</c>: package list, totals, and the shared Etl.Core runtime.</item>
+/// <item><c>findings.json</c>: every anti-pattern hit, plus <c>inputHash</c> (SHA256 over every scanned file, in order).</item>
+/// </list>
+/// <c>--out</c> is the pipeline root holding <c>gen/generate</c>. A folder that IS the generate root
+/// (it holds <c>&lt;Package&gt;/</c> folders directly) is also accepted. Read-only outside <c>advisory/</c>.
+/// Findings are advisory only: a run that finds something still exits 0.
+/// </summary>
+internal static class AdvisoryPackCommand
+{
+    private const int MaxWalkthroughChars = 8000;
+    private const int MaxSnippetChars = 200;
+    private const int SerialRunThreshold = 4;
+
+    private static readonly string[] TierOrder = { "MissingDatum", "MissingLogic", "MissingToolSupport", "Advisory" };
+
+    private static readonly Regex SelectStar = new(@"""[^""]*SELECT\s+\*[^""]*""", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex SyncOverAsync = new(@"\.Result\b|\.GetAwaiter\(\)\.GetResult\(\)|\.Wait\(\)", RegexOptions.Compiled);
+    private static readonly Regex RunAsyncDecl = new(@"\bRunAsync\s*\(", RegexOptions.Compiled);
+    private static readonly Regex SerialStep = new(@"^\s*await\s+(DFT_|SQL_|SEQ_|SCR_|FST_|FEL_|EXPR_)\w*\s*\(", RegexOptions.Compiled);
+    private static readonly Regex NoBatchTrigger = new(@"new\s+(BulkCopyOptions\b|SqlBulkSink<|FlatFileBulkSink<)", RegexOptions.Compiled);
+    private static readonly Regex MapSignature = new(@"^\s*(?!return\b)[\w<>\[\],?\s]+\bMap\s*\(", RegexOptions.Compiled);
+    private static readonly Regex LinqCall = new(@"\.(Select|Where|ToList|ToArray)\(", RegexOptions.Compiled);
+    private static readonly Regex LoopHeader = new(@"\b(for|foreach|while)\s*\(", RegexOptions.Compiled);
+    private static readonly Regex StringDecl = new(@"\bstring\??\s+(\w+)\s*[=;]", RegexOptions.Compiled);
+    private static readonly Regex ConcatAssign = new(@"\b(\w+)\s*\+=\s*(.*)$", RegexOptions.Compiled);
+    private static readonly Regex CatchHeader = new(@"\bcatch\s*(\(|\{|$)", RegexOptions.Compiled);
+
+    private sealed record SourceFile(string Package, string RelPath, string FullPath, byte[] Bytes, string[] Lines);
+
+    private sealed record Block(int Open, int Close, string Interior);
+
+    private sealed record Finding(string Id, string Package, string File, int Line, string Rule,
+        string Category, string Severity, string Snippet);
+
+    private sealed record FindingsDocument(string InputHash, List<Finding> Findings);
+
+    private sealed record GapRow(string GapId, string Tier);
+
+    public static int Run(string[] args)
+    {
+        string? outDir = null;
+        var requested = new List<string>();
+
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--out":
+                    if (!TryNext(args, ref i, "--out", out outDir)) return ExitCodes.UsageOrInputError;
+                    break;
+                case "--package":
+                    {
+                        if (!TryNext(args, ref i, "--package", out var pkgArg)) return ExitCodes.UsageOrInputError;
+                        requested.AddRange((pkgArg ?? string.Empty)
+                            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+                        break;
+                    }
+                default:
+                    Console.Error.WriteLine($"error: unknown option '{args[i]}'. Run 'ssisx --help'.");
+                    return ExitCodes.UsageOrInputError;
+            }
+        }
+
+        if (outDir is null)
+        {
+            Console.Error.WriteLine("error: advisory-pack requires --out <dir> (the pipeline root holding gen/, or the generate folder itself).");
+            return ExitCodes.UsageOrInputError;
+        }
+
+        outDir = Path.GetFullPath(outDir);
+        var genRoot = Path.Combine(outDir, "gen", "generate");
+        if (!Directory.Exists(genRoot))
+        {
+            genRoot = Path.Combine(outDir, "generate");
+            if (!Directory.Exists(genRoot))
+            {
+                Console.Error.WriteLine($"error: neither '{Path.Combine(outDir, "gen", "generate")}' nor '{genRoot}' exists -- run 'ssisx generate' first.");
+                return ExitCodes.UsageOrInputError;
+            }
+        }
+
+        var packages = Directory.EnumerateDirectories(genRoot)
+            .Select(Path.GetFileName)
+            .Where(n => n is not null && n != "Etl.Core" && n != "Shared" && !n.EndsWith(".Tests", StringComparison.Ordinal))
+            .Where(n => File.Exists(Path.Combine(genRoot, n!, n! + ".csproj")))
+            .Select(n => n!)
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .ToList();
+
+        if (requested.Count > 0)
+        {
+            foreach (var name in requested.Where(r => !packages.Contains(r, StringComparer.Ordinal)))
+            {
+                Console.Error.WriteLine($"error: --package '{name}' matched no generated package under '{genRoot}'.");
+                return ExitCodes.UsageOrInputError;
+            }
+            packages = packages.Where(p => requested.Contains(p, StringComparer.Ordinal)).ToList();
+        }
+
+        if (packages.Count == 0)
+        {
+            Console.Error.WriteLine($"error: no generated packages (a <Name>/<Name>.csproj folder) under '{genRoot}'.");
+            return ExitCodes.UsageOrInputError;
+        }
+
+        var advisoryDir = Path.Combine(outDir, "advisory");
+        using var _ = RunLog.Start(Path.Combine(advisoryDir, "advisory-pack.log"));
+
+        var gapsByPackage = LoadGaps(outDir, genRoot);
+        var walkthroughDir = FindWalkthroughDir(outDir, genRoot);
+
+        Console.WriteLine($"advisory-pack: {packages.Count} package(s) under '{genRoot}'.");
+        Console.WriteLine(walkthroughDir is null
+            ? "  no svk/walkthrough folder found -- context files will say so."
+            : $"  walkthroughs: {walkthroughDir}");
+
+        var allFiles = new List<SourceFile>();
+        var perPackage = new Dictionary<string, List<SourceFile>>(StringComparer.Ordinal);
+        foreach (var package in packages)
+        {
+            var files = LoadSources(genRoot, package);
+            perPackage[package] = files;
+            allFiles.AddRange(files);
+        }
+
+        var findings = new List<Finding>();
+        foreach (var package in packages)
+            findings.AddRange(ScanPackage(package, perPackage[package]));
+
+        findings = findings
+            .OrderBy(f => f.Package, StringComparer.Ordinal)
+            .ThenBy(f => f.File, StringComparer.Ordinal)
+            .ThenBy(f => f.Line)
+            .ThenBy(f => f.Rule, StringComparer.Ordinal)
+            .ToList();
+
+        // context/ is regenerated in full every run, so a package that has since been removed or
+        // filtered out never leaves a stale context file behind.
+        var contextDir = Path.Combine(advisoryDir, "context");
+        if (Directory.Exists(contextDir)) Directory.Delete(contextDir, recursive: true);
+        Directory.CreateDirectory(contextDir);
+
+        var sizes = new List<(string Name, int Chars)>();
+        foreach (var package in packages)
+        {
+            var text = BuildPackageContext(package, perPackage[package], walkthroughDir, gapsByPackage,
+                findings.Where(f => f.Package == package).ToList());
+            var path = Path.Combine(contextDir, package + ".md");
+            File.WriteAllText(path, text, new UTF8Encoding(false));
+            sizes.Add((package + ".md", text.Length));
+        }
+
+        var portfolio = BuildPortfolio(outDir, genRoot, packages, perPackage);
+        File.WriteAllText(Path.Combine(contextDir, "PORTFOLIO.md"), portfolio, new UTF8Encoding(false));
+        sizes.Add(("PORTFOLIO.md", portfolio.Length));
+
+        var inputHash = HashInputs(allFiles);
+        var doc = new FindingsDocument(inputHash, findings);
+        var json = JsonSerializer.Serialize(doc, new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        });
+        File.WriteAllText(Path.Combine(advisoryDir, "findings.json"), json + "\n", new UTF8Encoding(false));
+
+        Console.WriteLine($"  scanned {allFiles.Count} file(s), inputHash {inputHash}");
+        Console.WriteLine("  findings per rule:");
+        foreach (var group in findings.GroupBy(f => f.Rule).OrderBy(g => g.Key, StringComparer.Ordinal))
+            Console.WriteLine($"    {group.Key}: {group.Count()}");
+        if (findings.Count == 0) Console.WriteLine("    (none)");
+        Console.WriteLine("  context file sizes (chars):");
+        foreach (var (name, chars) in sizes)
+            Console.WriteLine($"    {name}: {chars}");
+        Console.WriteLine($"  wrote {Path.Combine(advisoryDir, "findings.json")} and {contextDir}");
+
+        return ExitCodes.Ok;
+    }
+
+    // ---- inputs -----------------------------------------------------------------------------
+
+    private static List<SourceFile> LoadSources(string genRoot, string package)
+    {
+        var pkgDir = Path.Combine(genRoot, package);
+        var files = new List<SourceFile>();
+        foreach (var full in Directory.EnumerateFiles(pkgDir, "*.cs", SearchOption.AllDirectories))
+        {
+            var rel = Path.GetRelativePath(pkgDir, full).Replace('\\', '/');
+            if (rel.Split('/').Any(s => s is "bin" or "obj")) continue;
+
+            var bytes = File.ReadAllBytes(full);
+            var text = Encoding.UTF8.GetString(bytes).Replace("\r\n", "\n");
+            var lines = text.Split('\n').ToList();
+            if (lines.Count > 0 && lines[^1].Length == 0) lines.RemoveAt(lines.Count - 1);
+            files.Add(new SourceFile(package, rel, full, bytes, lines.ToArray()));
+        }
+        return files.OrderBy(f => f.RelPath, StringComparer.Ordinal).ToList();
+    }
+
+    private static Dictionary<string, List<GapRow>> LoadGaps(string outDir, string genRoot)
+    {
+        var result = new Dictionary<string, List<GapRow>>(StringComparer.Ordinal);
+        var candidates = new[]
+        {
+            Path.Combine(outDir, "gen", "gaps.json"),
+            Path.Combine(outDir, "gaps.json"),
+            Path.Combine(Path.GetDirectoryName(genRoot) ?? outDir, "gaps.json"),
+        };
+        var path = candidates.FirstOrDefault(File.Exists);
+        if (path is null)
+        {
+            Console.WriteLine("  no gaps.json found -- gap summaries will be empty.");
+            return result;
+        }
+
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        if (doc.RootElement.ValueKind != JsonValueKind.Array) return result;
+
+        foreach (var element in doc.RootElement.EnumerateArray())
+        {
+            var package = JsonField(element, "Package");
+            var gapId = JsonField(element, "GapId");
+            if (package is null || gapId is null) continue;
+            if (!result.TryGetValue(package, out var list))
+                result[package] = list = new List<GapRow>();
+            list.Add(new GapRow(gapId, JsonField(element, "Tier") ?? "(unknown tier)"));
+        }
+        return result;
+    }
+
+    private static string? JsonField(JsonElement element, string name)
+    {
+        foreach (var prop in element.EnumerateObject())
+        {
+            if (!string.Equals(prop.Name, name, StringComparison.OrdinalIgnoreCase)) continue;
+            return prop.Value.ValueKind == JsonValueKind.String ? prop.Value.GetString() : prop.Value.ToString();
+        }
+        return null;
+    }
+
+    private static string? FindWalkthroughDir(string outDir, string genRoot)
+    {
+        var candidates = new[]
+        {
+            Path.Combine(outDir, "svk", "walkthrough"),
+            Path.Combine(outDir, "walkthrough"),
+            Path.GetFullPath(Path.Combine(genRoot, "..", "..", "svk", "walkthrough")),
+        };
+        return candidates.FirstOrDefault(Directory.Exists);
+    }
+
+    // ---- anti-pattern rules -----------------------------------------------------------------
+
+    private static List<Finding> ScanPackage(string package, List<SourceFile> files)
+    {
+        var findings = new List<Finding>();
+
+        void Add(string rule, string category, string severity, SourceFile file, int line, string text) =>
+            findings.Add(new Finding($"{rule}:{package}:{file.RelPath}:{line}", package, file.RelPath, line,
+                rule, category, severity, Snippet(text)));
+
+        foreach (var file in files)
+        {
+            // SERIAL-INDEPENDENT-STEPS: only the package's own main class, only its RunAsync body.
+            if (file.RelPath == package + ".cs")
+            {
+                foreach (var (line, text) in SerialSteps(file.Lines))
+                    Add("SERIAL-INDEPENDENT-STEPS", "perf", "info", file, line, text);
+            }
+
+            for (var i = 0; i < file.Lines.Length; i++)
+            {
+                var line = file.Lines[i];
+                if (IsComment(line)) continue;
+                if (SelectStar.IsMatch(line)) Add("SELECT-STAR", "perf", "warning", file, i + 1, line);
+                if (SyncOverAsync.IsMatch(line)) Add("SYNC-OVER-ASYNC", "robustness", "warning", file, i + 1, line);
+            }
+
+            foreach (var (line, text) in CatchSwallows(file.Lines))
+                Add("CATCH-SWALLOW", "robustness", "warning", file, line, text);
+
+            if (file.RelPath.StartsWith("Mapping/", StringComparison.Ordinal))
+            {
+                foreach (var (line, text) in LinqInMap(file.Lines))
+                    Add("LINQ-IN-TRANSFORM", "perf", "info", file, line, text);
+            }
+
+            if (file.RelPath.StartsWith("Mapping/", StringComparison.Ordinal) ||
+                file.RelPath.StartsWith("Sql/", StringComparison.Ordinal))
+            {
+                foreach (var (line, text) in StringConcatInLoops(file.Lines))
+                    Add("STRING-CONCAT-IN-LOOP", "perf", "warning", file, line, text);
+            }
+        }
+
+        // NO-BATCH-SETTINGS: a bulk sink/copy is constructed and no file in the package mentions BatchSize.
+        var trigger = files
+            .SelectMany(f => f.Lines.Select((l, i) => (File: f, Line: l, Index: i)))
+            .FirstOrDefault(x => !IsComment(x.Line) && NoBatchTrigger.IsMatch(x.Line));
+        var batchMentioned = files.Any(f => f.Lines.Any(l => l.Contains("BatchSize", StringComparison.Ordinal)));
+        if (trigger.File is not null && !batchMentioned)
+            Add("NO-BATCH-SETTINGS", "perf", "info", trigger.File, trigger.Index + 1, trigger.Line);
+
+        return findings;
+    }
+
+    /// <summary>Longest run of consecutive serial step awaits inside RunAsync. Blank and comment lines do not break a run.</summary>
+    private static List<(int Line, string Text)> SerialSteps(string[] lines)
+    {
+        var hits = new List<(int, string)>();
+        var declIndex = -1;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (RunAsyncDecl.IsMatch(lines[i]) && !lines[i].Contains("await", StringComparison.Ordinal))
+            {
+                declIndex = i;
+                break;
+            }
+        }
+        if (declIndex < 0) return hits;
+
+        var block = ReadBlock(lines, declIndex, 0);
+        if (block is null) return hits;
+
+        var run = 0;
+        var bestRun = 0;
+        var bestStart = -1;
+        var runStart = -1;
+        for (var li = block.Open; li <= block.Close; li++)
+        {
+            var line = lines[li];
+            if (SerialStep.IsMatch(line))
+            {
+                if (run == 0) runStart = li;
+                run++;
+                if (run > bestRun)
+                {
+                    bestRun = run;
+                    bestStart = runStart;
+                }
+            }
+            else if (string.IsNullOrWhiteSpace(line) || IsComment(line))
+            {
+                // transparent: does not end a run
+            }
+            else
+            {
+                run = 0;
+            }
+        }
+
+        if (bestRun >= SerialRunThreshold)
+            hits.Add((bestStart + 1,
+                $"{bestRun} consecutive serial step calls run one after another: {lines[bestStart].Trim()}"));
+        return hits;
+    }
+
+    private static List<(int Line, string Text)> CatchSwallows(string[] lines)
+    {
+        var hits = new List<(int, string)>();
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (IsComment(lines[i]) || !CatchHeader.IsMatch(lines[i])) continue;
+            var block = ReadBlock(lines, i, 0);
+            if (block is null) continue;
+
+            var meaningful = block.Interior.Split('\n')
+                .Where(l => !string.IsNullOrWhiteSpace(l) && !l.TrimStart().StartsWith("//", StringComparison.Ordinal));
+            if (!meaningful.Any()) hits.Add((i + 1, lines[i]));
+        }
+        return hits;
+    }
+
+    private static List<(int Line, string Text)> LinqInMap(string[] lines)
+    {
+        var hits = new List<(int, string)>();
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var line = lines[i];
+            if (IsComment(line) || line.Contains('=') || !MapSignature.IsMatch(line)) continue;
+            var block = ReadBlock(lines, i, 0);
+            if (block is null) continue;
+
+            for (var li = block.Open; li <= block.Close; li++)
+            {
+                if (LinqCall.IsMatch(lines[li]) && !IsComment(lines[li])) hits.Add((li + 1, lines[li]));
+            }
+            i = block.Close;
+        }
+        return hits;
+    }
+
+    private static List<(int Line, string Text)> StringConcatInLoops(string[] lines)
+    {
+        var stringNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var line in lines)
+            foreach (Match m in StringDecl.Matches(line))
+                stringNames.Add(m.Groups[1].Value);
+
+        var hits = new List<(int, string)>();
+        var seen = new HashSet<int>();
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (IsComment(lines[i]) || !LoopHeader.IsMatch(lines[i])) continue;
+            var block = ReadBlock(lines, i, 0);
+            if (block is null) continue;
+
+            for (var li = block.Open; li <= block.Close; li++)
+            {
+                if (IsComment(lines[li]) || !seen.Add(li)) continue;
+                var m = ConcatAssign.Match(lines[li]);
+                if (!m.Success) continue;
+
+                var rhs = m.Groups[2].Value.TrimStart();
+                var rhsIsString = rhs.StartsWith("\"", StringComparison.Ordinal) ||
+                                  rhs.StartsWith("$\"", StringComparison.Ordinal) ||
+                                  rhs.StartsWith("@\"", StringComparison.Ordinal);
+                if (stringNames.Contains(m.Groups[1].Value) || rhsIsString)
+                    hits.Add((li + 1, lines[li]));
+            }
+        }
+        return hits;
+    }
+
+    /// <summary>
+    /// The first brace-delimited block at or after <paramref name="startLine"/>: its opening and closing
+    /// line indices and the text strictly between the braces. Brace counting is naive (it does not skip
+    /// string literals), which is acceptable for this generated code's balanced braces.
+    /// </summary>
+    private static Block? ReadBlock(string[] lines, int startLine, int startCol)
+    {
+        var started = false;
+        var depth = 0;
+        var openLine = -1;
+        var interior = new StringBuilder();
+
+        for (var li = startLine; li < lines.Length; li++)
+        {
+            var text = lines[li];
+            for (var ci = li == startLine ? startCol : 0; ci < text.Length; ci++)
+            {
+                var ch = text[ci];
+                if (!started)
+                {
+                    if (ch != '{') continue;
+                    started = true;
+                    depth = 1;
+                    openLine = li;
+                    continue;
+                }
+
+                if (ch == '{') depth++;
+                else if (ch == '}')
+                {
+                    depth--;
+                    if (depth == 0) return new Block(openLine, li, interior.ToString());
+                }
+                interior.Append(ch);
+            }
+            if (started) interior.Append('\n');
+        }
+        return null;
+    }
+
+    private static bool IsComment(string line) => line.TrimStart().StartsWith("//", StringComparison.Ordinal);
+
+    private static string Snippet(string text)
+    {
+        var t = text.Trim();
+        return t.Length > MaxSnippetChars ? t[..MaxSnippetChars] + "..." : t;
+    }
+
+    // ---- outputs ----------------------------------------------------------------------------
+
+    private static string BuildPackageContext(string package, List<SourceFile> files, string? walkthroughDir,
+        Dictionary<string, List<GapRow>> gapsByPackage, List<Finding> findings)
+    {
+        var sb = new StringBuilder();
+        var totalLines = files.Sum(f => f.Lines.Length);
+        sb.Append($"# {package}\n\n");
+        sb.Append($"- Package: `{package}`\n");
+        sb.Append($"- Generated .cs files (bin/obj and the .Tests project excluded): {files.Count}, {totalLines} lines\n\n");
+
+        sb.Append("## File index\n\n");
+        if (files.Count == 0) sb.Append("_No generated .cs files._\n\n");
+        else
+        {
+            sb.Append("| File | Lines |\n|---|---|\n");
+            foreach (var f in files) sb.Append($"| `{f.RelPath}` | {f.Lines.Length} |\n");
+            sb.Append('\n');
+        }
+
+        sb.Append("## SSIS walkthrough\n\n");
+        var walkthrough = walkthroughDir is null ? null : FindWalkthrough(walkthroughDir, package);
+        if (walkthrough is null)
+            sb.Append("_No svk walkthrough found for this package._\n\n");
+        else
+        {
+            var text = File.ReadAllText(walkthrough).Replace("\r\n", "\n").TrimEnd();
+            sb.Append($"_From `{Path.GetFileName(walkthrough)}`_\n\n");
+            if (text.Length > MaxWalkthroughChars)
+                sb.Append(text[..MaxWalkthroughChars]).Append($"\n\n_(truncated at {MaxWalkthroughChars} of {text.Length} characters)_\n\n");
+            else
+                sb.Append(text).Append("\n\n");
+        }
+
+        sb.Append("## Gaps (from gaps.json)\n\n");
+        if (!gapsByPackage.TryGetValue(package, out var gaps) || gaps.Count == 0)
+            sb.Append("_No gaps recorded for this package._\n\n");
+        else
+        {
+            var counts = gaps.GroupBy(g => g.Tier, StringComparer.Ordinal)
+                .OrderBy(g => Array.IndexOf(TierOrder, g.Key) is var i && i >= 0 ? i : int.MaxValue)
+                .ThenBy(g => g.Key, StringComparer.Ordinal)
+                .Select(g => $"{g.Key} {g.Count()}");
+            sb.Append($"- Count by tier: {string.Join(", ", counts)}\n\n");
+            foreach (var gap in gaps.OrderBy(g => g.GapId, StringComparer.Ordinal))
+                sb.Append($"- `{gap.GapId}` -- {gap.Tier}\n");
+            sb.Append('\n');
+        }
+
+        sb.Append("## Anti-pattern findings\n\n");
+        if (findings.Count == 0) sb.Append("_No anti-pattern findings._\n");
+        else
+        {
+            foreach (var f in findings)
+                sb.Append($"- **{f.Rule}** ({f.Category}, {f.Severity}) `{f.File}:{f.Line}` -- `{f.Snippet.Replace('`', '\'')}`\n");
+        }
+        return sb.ToString();
+    }
+
+    private static string? FindWalkthrough(string dir, string package)
+    {
+        return Directory.EnumerateFiles(dir, "*.md")
+            .Where(p => Path.GetFileName(p).StartsWith(package + ".", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(p => Path.GetFileName(p), StringComparer.Ordinal)
+            .FirstOrDefault();
+    }
+
+    private static string BuildPortfolio(string outDir, string genRoot, List<string> packages,
+        Dictionary<string, List<SourceFile>> perPackage)
+    {
+        var sb = new StringBuilder();
+        var relGen = Path.GetRelativePath(outDir, genRoot).Replace('\\', '/');
+        var totalFiles = perPackage.Values.Sum(v => v.Count);
+        var totalLines = perPackage.Values.Sum(v => v.Sum(f => f.Lines.Length));
+
+        sb.Append("# Portfolio\n\n");
+        sb.Append($"- Generated packages: {packages.Count}\n");
+        sb.Append($"- Generated .cs files (bin/obj and .Tests excluded): {totalFiles}, {totalLines} lines\n\n");
+        sb.Append("## Packages\n\n| Package | Files | Lines |\n|---|---|---|\n");
+        foreach (var package in packages)
+        {
+            var files = perPackage[package];
+            sb.Append($"| `{package}` | {files.Count} | {files.Sum(f => f.Lines.Length)} |\n");
+        }
+        sb.Append('\n');
+
+        sb.Append("## Shared runtime\n\n");
+        var etlCore = Path.Combine(genRoot, "Etl.Core");
+        if (!Directory.Exists(etlCore))
+            sb.Append("Etl.Core is not present under the generate folder.\n");
+        else
+        {
+            sb.Append($"Etl.Core is the shared runtime under `{relGen}/Etl.Core/`, used by every package above. Top-level folders:\n\n");
+            foreach (var dir in Directory.EnumerateDirectories(etlCore)
+                         .Select(Path.GetFileName)
+                         .OrderBy(n => n, StringComparer.Ordinal))
+                sb.Append($"- `{dir}/`\n");
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// SHA256 over every scanned file, in (package, relative path) order. Each file contributes its
+    /// identity and its exact bytes, so the hash changes when and only when a scanned input changes.
+    /// </summary>
+    private static string HashInputs(List<SourceFile> files)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var f in files.OrderBy(f => f.Package, StringComparer.Ordinal).ThenBy(f => f.RelPath, StringComparer.Ordinal))
+        {
+            hash.AppendData(Encoding.UTF8.GetBytes($"{f.Package}/{f.RelPath}\n"));
+            hash.AppendData(f.Bytes);
+            hash.AppendData(new byte[] { 0 });
+        }
+        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+    }
+
+    private static bool TryNext(string[] args, ref int i, string flag, out string? value)
+    {
+        if (i + 1 < args.Length)
+        {
+            value = args[++i];
+            return true;
+        }
+        Console.Error.WriteLine($"error: {flag} needs a value.");
+        value = null;
+        return false;
+    }
+}

@@ -98,6 +98,7 @@ export const STEPS = [
   "apply-tests",
   "build",
   "coverage",
+  "advisory",
   "validate",
   "ai-context",
   "final-summary",
@@ -299,6 +300,7 @@ export type StepKey =
   | "applyFills"
   | "applyTests"
   | "coverage"
+  | "advisory"
   | "validate"
   | "aiContext"
   | "aiReview"
@@ -458,6 +460,90 @@ export function getApplyTestsInstructions(
   return fetch(artifactUrl(workspaceId, `/apply-tests-instructions${qs}`)).then((r) =>
     handle<ApplyTestsInstructions>(r),
   );
+}
+
+// ---- AI Advisory (ssisx advisory-pack, then an AI-proposed chunked plan) ----
+// Mirrors server/src/parsers/advisoryPlan.ts. The AI proposes chunks; a human
+// approves or skips them here. "applied" and "failed" are written only by the AI.
+
+export type AdvisoryChunkStatus = "pending" | "approved" | "applied" | "failed" | "skipped";
+export type AdvisoryChunkWritableStatus = "pending" | "approved" | "skipped";
+export type AdvisoryCategory = "perf" | "robustness" | "readability" | "test";
+export type AdvisorySeverity = "info" | "warning" | "high";
+export type AdvisoryRisk = "low" | "medium" | "high";
+export type AdvisoryHome = "emitter" | "appsettings" | "fill" | "etl-core";
+export type AdvisoryModel = "haiku" | "sonnet" | "opus";
+
+export type AdvisoryChunk = {
+  id: string;
+  title: string;
+  package: string;
+  category: AdvisoryCategory;
+  severity: AdvisorySeverity;
+  estimatedGain: string;
+  risk: AdvisoryRisk;
+  behaviourPreserving: boolean;
+  needsDecision: boolean;
+  home: AdvisoryHome;
+  model: AdvisoryModel;
+  files: string[];
+  instruction: string;
+  verification: string;
+  status: AdvisoryChunkStatus;
+};
+
+export type AdvisoryPlan = {
+  generatedAt: string;
+  inputHash: string;
+  chunks: AdvisoryChunk[];
+};
+
+export type AdvisoryPlanError = {
+  kind: "malformed";
+  message: string;
+  issues: { path: string; message: string }[];
+};
+
+/** Mirrors the server's readAdvisoryPlan result: absent, usable, or unusable. */
+export type AdvisoryPlanState =
+  | { available: false; plan: null; error: null }
+  | { available: true; plan: AdvisoryPlan; error: null }
+  | { available: true; plan: null; error: AdvisoryPlanError };
+
+export type AdvisoryInstructions = {
+  command: string;
+  allPackages: { name: string }[];
+  packages: { name: string }[];
+  /** The text to paste into the AI assistant. */
+  body: string;
+};
+
+export type AdvisoryResult = {
+  packAvailable: boolean;
+  findingsCount: number;
+  plan: AdvisoryPlanState;
+  instructions: AdvisoryInstructions;
+};
+
+export function getAdvisory(workspaceId: string): Promise<AdvisoryResult> {
+  return fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/advisory`).then((r) =>
+    handle<AdvisoryResult>(r),
+  );
+}
+
+export function setAdvisoryChunkStatus(
+  workspaceId: string,
+  chunkId: string,
+  status: AdvisoryChunkWritableStatus,
+): Promise<{ chunk: AdvisoryChunk }> {
+  return fetch(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/advisory/plan/chunks/${encodeURIComponent(chunkId)}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status }),
+    },
+  ).then((r) => handle<{ chunk: AdvisoryChunk }>(r));
 }
 
 export function getGenerateReport(workspaceId: string): Promise<MarkdownResult> {

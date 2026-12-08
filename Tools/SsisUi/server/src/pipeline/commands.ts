@@ -24,6 +24,7 @@ export const STEPS = [
   "apply-tests",
   "build",
   "coverage",
+  "advisory",
   "validate",
   "ai-context",
   "final-summary",
@@ -83,6 +84,8 @@ export function outputFolderForStep(ws: Workspace, step: Step): string {
     case "build":
     case "coverage":
       return path.join(genOut(ws), "generate");
+    case "advisory":
+      return path.join(genOut(ws), "advisory");
     case "validate":
     case "ai-context":
     case "final-summary":
@@ -149,7 +152,7 @@ function targetPackages(ws: Workspace, pkg: string | undefined): string[] {
 }
 
 /** Steps that run the ssisx exe (svk steps are unaffected: Publish-Survey.ps1 builds only ssisx). */
-const SSISX_STEPS: ReadonlySet<Step> = new Set<Step>(["extract", "generate", "apply-fills", "apply-tests"]);
+const SSISX_STEPS: ReadonlySet<Step> = new Set<Step>(["extract", "generate", "apply-fills", "apply-tests", "advisory"]);
 
 /** When no ssisx.exe exists, run Publish-Survey.ps1 first; the rebuilt step then uses the exe. */
 function publishBootstrap(ws: Workspace, step: Step, pkg?: string): ResolvedCommand | null {
@@ -262,7 +265,19 @@ export function buildCommands(
       ];
     default: {
       const publish = opts.allowPublish === false ? null : publishBootstrap(ws, step, pkg);
-      return publish ? [publish] : [buildPhase1Command(ws, step, pkg)];
+      if (publish) return [publish];
+      // The Extract card is one combined step: ssisx extract, then svk walkthrough and
+      // svk sampledata (both read Extract's output). Each keeps its own step so its exit
+      // code is interpreted by its own rules; the walkthrough and sampledata steps stay
+      // individually runnable through the API.
+      if (step === "extract") {
+        return [
+          buildPhase1Command(ws, "extract", pkg),
+          buildPhase1Command(ws, "walkthrough", pkg),
+          buildPhase1Command(ws, "sampledata", pkg),
+        ];
+      }
+      return [buildPhase1Command(ws, step, pkg)];
     }
   }
 }
@@ -399,6 +414,17 @@ function buildPhase1Command(ws: Workspace, step: Step, pkg?: string): ResolvedCo
         args.push("-Package", pkg);
       }
       return { step, command: "powershell.exe", args };
+    }
+    case "advisory": {
+      // Offline and deterministic: no AI, no network. --out is the gen folder (it
+      // holds generate/), so the CLI writes gen/advisory/, matching the paths in
+      // advisoryInstructions.ts and readAdvisoryPlan(genOut(ws)).
+      const { command, baseArgs } = resolveSsisx();
+      return {
+        step,
+        command,
+        args: [...baseArgs, "advisory-pack", "--out", genOut(ws), ...pkgArgs],
+      };
     }
     case "all": {
       const args = [

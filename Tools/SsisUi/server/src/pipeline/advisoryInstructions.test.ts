@@ -1,0 +1,92 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { Workspace } from "../routes/workspaces.js";
+import type { AdvisoryPlan } from "../parsers/advisoryPlan.js";
+import {
+  buildAdvisoryImplementInstructions,
+  buildAdvisoryPlanInstructions,
+} from "./advisoryInstructions.js";
+
+const ws = {
+  id: "ws1",
+  name: "RBC",
+  inputPath: "D:\\in",
+  outputPath: "D:\\out",
+  fillsPath: "D:\\fills",
+  framework: "net10.0",
+  createdAt: "",
+  updatedAt: "",
+} as unknown as Workspace;
+
+const GEN_OUT = "D:\\out";
+
+const PLAN: AdvisoryPlan = {
+  generatedAt: "2026-12-08T10:00:00Z",
+  inputHash: "abc",
+  chunks: [
+    {
+      id: "C1", title: "t", package: "Package_A", category: "perf", severity: "info",
+      estimatedGain: "x", risk: "low", behaviourPreserving: true, needsDecision: false,
+      home: "emitter", model: "haiku", files: [], instruction: "i", verification: "v",
+      status: "approved",
+    },
+    {
+      id: "C2", title: "t", package: "Package_B", category: "robustness", severity: "high",
+      estimatedGain: "x", risk: "high", behaviourPreserving: false, needsDecision: true,
+      home: "etl-core", model: "opus", files: [], instruction: "i", verification: "v",
+      status: "pending",
+    },
+  ],
+};
+
+test("plan instructions carry the key advisory rules", () => {
+  const body = buildAdvisoryPlanInstructions(ws, GEN_OUT, ["Package_A", "Package_B"], new Map([["Package_A", 3]]), PLAN).body;
+  assert.match(body, /ONLY .*advisory\\context/);
+  assert.match(body, /findings\.json/);
+  assert.match(body, /PLAN\.md/);
+  assert.match(body, /plan\.json/);
+  assert.match(body, /NEVER propose editing only/);
+  assert.match(body, /generate\\/);
+  assert.match(body, /emitter/);
+  assert.match(body, /appsettings/);
+  assert.match(body, /etl-core/);
+  assert.match(body, /haiku/);
+  assert.match(body, /sonnet/);
+  assert.match(body, /opus/);
+  assert.match(body, /verification method/);
+  assert.match(body, /STOP after writing/);
+  assert.match(body, /Do not implement/);
+});
+
+test("plan instructions summarise per-package counts", () => {
+  const body = buildAdvisoryPlanInstructions(ws, GEN_OUT, ["Package_A", "Package_B"], new Map([["Package_A", 3]]), PLAN).body;
+  assert.match(body, /- Package_A: 3 finding\(s\)$/m);
+  assert.match(body, /Package_B: 0 finding\(s\), 1 chunk\(s\) pending/);
+});
+
+test("plan instructions with no packages say so and tell the user to stop", () => {
+  const body = buildAdvisoryPlanInstructions(ws, GEN_OUT, [], new Map(), null).body;
+  assert.match(body, /No packages have advisory findings/);
+});
+
+test("plan command line uses advisory-pack with --out and no --fills", () => {
+  const { command } = buildAdvisoryPlanInstructions(ws, GEN_OUT, [], new Map(), null);
+  assert.match(command, /advisory-pack --out/);
+  assert.doesNotMatch(command, /--fills/);
+});
+
+test("implement instructions only touch approved chunks and stop on failure", () => {
+  const body = buildAdvisoryImplementInstructions(ws, GEN_OUT, ["Package_A", "Package_B"], PLAN).body;
+  assert.match(body, /ONLY chunks whose status is "approved"/);
+  assert.match(body, /One chunk at a time/);
+  assert.match(body, /build and run its verification|build, run its verification/);
+  assert.match(body, /STOP on the first failure/);
+  assert.match(body, /set its status to|status in plan\.json to "applied"/);
+  assert.match(body, /Do not commit anything/);
+  assert.match(body, /Package_A: 1 approved chunk\(s\)/);
+});
+
+test("implement instructions with nothing approved tell the user to approve first", () => {
+  const body = buildAdvisoryImplementInstructions(ws, GEN_OUT, ["Package_A"], { ...PLAN, chunks: [] }).body;
+  assert.match(body, /No chunks are approved/);
+});

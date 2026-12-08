@@ -7,11 +7,18 @@ import { db } from "../db.js";
 
 const router = Router();
 
+// Windows "Copy as path" wraps a path in double quotes. A quoted path is not a valid
+// path (mkdir and process spawns fail), so strip the quotes and surrounding
+// whitespace before validating.
+const cleanPath = (v: unknown) =>
+  typeof v === "string" ? v.trim().replace(/^"+|"+$/g, "").trim() : v;
+const pathField = (message: string) => z.preprocess(cleanPath, z.string().min(1, message));
+
 const workspaceSchema = z.object({
   name: z.string().min(1, "Name is required"),
-  inputPath: z.string().min(1, "Input path is required"),
-  outputPath: z.string().min(1, "Output path is required"),
-  fillsPath: z.string().min(1, "Fills path is required"),
+  inputPath: pathField("Input path is required"),
+  outputPath: pathField("Output path is required"),
+  fillsPath: pathField("Fills path is required"),
   framework: z.enum(["net8.0", "net10.0"], {
     errorMap: () => ({ message: "Framework must be 'net8.0' or 'net10.0'" }),
   }),

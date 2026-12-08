@@ -85,6 +85,10 @@ export function interpretExitCode(step: Step, code: number | null): RunStatus {
         default:
           return "failed";
       }
+    case "advisory":
+      // advisory-pack exits 0 whenever it ran; findings never change its exit code.
+      // 2 = usage or input error (e.g. no generate output yet). Anything else is a crash.
+      return "failed";
     case "validate":
       // The validator exits 1 when any gate finding is Mismatch/LeftOnly/
       // RightOnly/Unrecognized -- real findings, reported, not a broken run.
@@ -181,6 +185,10 @@ export function describeStatus(
         default:
           return `Coverage reported a hard failure (exit code ${code}) -- check the log for the error.`;
       }
+    case "advisory":
+      return code === 2
+        ? "AI Advisory pack could not run: no generated output was found under the output path. Run Generate first, then check the log."
+        : `AI Advisory pack failed (exit code ${code}) -- check the log for the error.`;
     case "validate":
       return code === 1
         ? "The validator reported at least one finding it could not confirm as a match (Mismatch, LeftOnly, RightOnly or Unrecognized) -- open the package's Validation page to see which."
