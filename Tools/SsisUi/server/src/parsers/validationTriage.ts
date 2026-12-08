@@ -340,6 +340,31 @@ export function buildValidationTriage(outputPath: string, genOutPath: string): V
   return { packages, counts, countsByPackage, decided, items, rulesSource: source };
 }
 
+/**
+ * Writes `<gen>/validation-triage.json`: the still-outstanding triage items (not by-design, not
+ * decided), so `ssisx advisory-pack` can put them in each package's AI Advisory context. Best
+ * effort: a workspace with no validation yet writes an empty list.
+ */
+export function writeValidationTriageSnapshot(outputPath: string, genOutPath: string): void {
+  try {
+    const t = buildValidationTriage(outputPath, genOutPath);
+    const items = t.items
+      .filter((i) => i.category !== "byDesign" && !isDecided(i))
+      .map((i) => ({
+        package: i.package,
+        component: i.objectName,
+        category: i.category,
+        reason: i.categoryReason,
+        tier1Verdict: i.tier1Verdict,
+        tier2Verdict: i.tier2Verdict,
+      }));
+    fs.mkdirSync(genOutPath, { recursive: true });
+    fs.writeFileSync(path.join(genOutPath, "validation-triage.json"), JSON.stringify({ items }, null, 2), "utf8");
+  } catch {
+    /* advisory context just omits the section */
+  }
+}
+
 export function isDecided(it: TriageItem): boolean {
   return !!it.status && !it.status.stale && it.status.status !== "open";
 }

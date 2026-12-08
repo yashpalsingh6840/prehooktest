@@ -176,7 +176,8 @@ internal static class AdvisoryPackCommand
             var text = BuildPackageContext(package, perPackage[package], walkthroughDir, gapsByPackage,
                 freshFindings.Where(f => f.Package == package).ToList(), freshCoverage[package],
                 File.Exists(Path.Combine(outDir, "coverage-gaps", package + ".md")),
-                ReadUnconsumedSection(outDir, package));
+                ReadUnconsumedSection(outDir, package),
+                ReadValidationSection(outDir, package));
             File.WriteAllText(Path.Combine(contextDir, package + ".md"), text, new UTF8Encoding(false));
             sizes.Add((package + ".md", text.Length));
         }
@@ -615,9 +616,33 @@ internal static class AdvisoryPackCommand
         return (next < 0 ? body : body[..next]).Trim();
     }
 
+    /// <summary>Bullet list of this package's open items in the UI-written validation-triage.json, or null.</summary>
+    private static string? ReadValidationSection(string outDir, string package)
+    {
+        var path = Path.Combine(outDir, "validation-triage.json");
+        if (!File.Exists(path)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            if (!doc.RootElement.TryGetProperty("items", out var items)) return null;
+            string S(JsonElement e, string n) =>
+                e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+            var lines = new List<string>();
+            foreach (var it in items.EnumerateArray())
+            {
+                if (S(it, "package") != package) continue;
+                var t2 = S(it, "tier2Verdict");
+                lines.Add($"- **{S(it, "component")}** [{S(it, "category")}] Tier 1: {S(it, "tier1Verdict")}; " +
+                          $"Tier 2: {(t2.Length == 0 ? "none" : t2)} -- {S(it, "reason").Replace('\n', ' ')}");
+            }
+            return lines.Count == 0 ? null : string.Join("\n", lines);
+        }
+        catch (JsonException) { return null; }
+    }
+
     private static string BuildPackageContext(string package, List<SourceFile> files, string? walkthroughDir,
         Dictionary<string, List<GapRow>> gapsByPackage, List<Finding> findings, CoverageRecord coverage,
-        bool hasCoveragePacket, string? unconsumedSection = null)
+        bool hasCoveragePacket, string? unconsumedSection = null, string? validationSection = null)
     {
         var sb = new StringBuilder();
         var totalLines = files.Sum(f => f.Lines.Length);
@@ -672,6 +697,14 @@ internal static class AdvisoryPackCommand
             sb.Append("Properties the package sets that the reader/generator never reads. Advisory; many are inert. " +
                       "Judge whether any should change the generated behaviour.\n\n")
               .Append(unconsumedSection.TrimEnd()).Append("\n\n");
+
+        sb.Append("## Validation findings still open (from validation-triage.json)\n\n");
+        if (string.IsNullOrWhiteSpace(validationSection))
+            sb.Append("_None recorded (or the Validation step has not run / no snapshot was written)._\n\n");
+        else
+            sb.Append("Independent validator findings not yet resolved. `new` = unexpected, `unreviewed` = no AI verdict yet, " +
+                      "`known` = the generator already reported it as a gap.\n\n")
+              .Append(validationSection.TrimEnd()).Append("\n\n");
 
         sb.Append("## Anti-pattern findings\n\n");
         if (findings.Count == 0) sb.Append("_No anti-pattern findings._\n");

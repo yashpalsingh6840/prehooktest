@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Workspace } from "../routes/workspaces.js";
 import { gateReportsRoot } from "../parsers/gateReports.js";
+import { writeValidationTriageSnapshot } from "../parsers/validationTriage.js";
 import {
   ETL_CORE_PATH,
   RUN_BENCH_SCRIPT,
@@ -427,6 +428,8 @@ function buildPhase1Command(ws: Workspace, step: Step, pkg?: string): ResolvedCo
       // Offline and deterministic: no AI, no network. --out is the gen folder (it
       // holds generate/), so the CLI writes gen/advisory/, matching the paths in
       // advisoryInstructions.ts and readAdvisoryPlan(genOut(ws)).
+      // Snapshot the outstanding Validation triage so advisory-pack can fold it into the context.
+      writeValidationTriageSnapshot(ws.outputPath, genOut(ws));
       const { command, baseArgs } = resolveSsisx();
       return {
         step,
