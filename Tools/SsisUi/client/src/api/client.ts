@@ -401,6 +401,62 @@ export function getPackageValidation(
   );
 }
 
+export type TriageCategory = "new" | "known" | "byDesign" | "unreviewed";
+
+export type TriageItem = {
+  key: string;
+  package: string;
+  objectName: string;
+  componentClassId: string | null;
+  gates: string[];
+  scopes: string[];
+  tier1Verdict: string | null;
+  tier2Verdict: string | null;
+  tier2Rationale: string | null;
+  category: TriageCategory;
+  categoryReason: string;
+  ruleId: string | null;
+  relatedGaps: { gapId: string; location: string; reason: string }[];
+  /** A reviewer's decision; `stale` when the finding changed since it was made. */
+  status?: TriageStatus | null;
+};
+
+export type ValidationTriage = {
+  packages: string[];
+  counts: Record<TriageCategory, number>;
+  countsByPackage: Record<string, Record<TriageCategory, number>>;
+  /** Findings with a current fixed/accepted decision (excluded from `counts`). */
+  decided: number;
+  items: TriageItem[];
+  rulesSource: "default" | "workspace";
+};
+
+export type TriageStatusValue = "open" | "fixed" | "accepted";
+export type TriageStatus = {
+  status: TriageStatusValue;
+  note: string;
+  signature: string;
+  updatedAt: string;
+  stale: boolean;
+};
+
+export function setValidationTriageStatus(
+  workspaceId: string,
+  body: { key: string; status: TriageStatusValue; note: string },
+): Promise<ValidationTriage> {
+  return fetch(artifactUrl(workspaceId, "/validation-triage/status"), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  }).then((r) => handle<ValidationTriage>(r));
+}
+
+export function getValidationTriage(workspaceId: string): Promise<ValidationTriage> {
+  return fetch(artifactUrl(workspaceId, "/validation-triage")).then((r) =>
+    handle<ValidationTriage>(r),
+  );
+}
+
 export type OutputFileName ="gaps" | "fills-applied" | "apply-fills-log";
 
 export type OutputFileResult = {

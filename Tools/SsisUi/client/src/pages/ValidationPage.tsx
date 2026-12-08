@@ -14,6 +14,7 @@ import {
 import { countProblems, isClean } from "../utils/validationStatus";
 import MarkdownView from "../components/MarkdownView";
 import ValidationDashboard from "../components/ValidationDashboard";
+import ValidationTriageTab from "../components/ValidationTriageTab";
 import ValidationStatusBadge from "../components/ValidationStatusBadge";
 import TabNav from "../components/TabNav";
 import EmptyState from "../components/EmptyState";
@@ -172,6 +173,9 @@ function Overview({ workspace }: { workspace: Workspace }) {
           </div>
         }
       />
+
+      <h3 className="mb-2 mt-6 text-sm font-semibold text-gray-800">Findings to triage</h3>
+      <ValidationTriageTab workspace={workspace} />
     </div>
   );
 }

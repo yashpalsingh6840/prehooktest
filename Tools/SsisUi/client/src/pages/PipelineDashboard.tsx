@@ -7,6 +7,7 @@ import {
   getAdvisory,
   getStepStatus,
   getValidation,
+  getValidationTriage,
   openStepFolder,
   startRun,
   type Run,
@@ -617,6 +618,7 @@ function StepCard({
       ) : (
         <div className="text-xs text-gray-400">never run</div>
       )}
+      {step === "validate" && <ValidateTriageLine workspaceId={workspaceId} />}
       <div className={secondary ? "flex gap-2" : "contents"}>
       {onCancel ? (
         <button
@@ -670,6 +672,25 @@ function StepCard({
         </button>
       )}
       </div>
+    </div>
+  );
+}
+
+/** Under the Validate card: how many findings still need a person. Silent on
+ * error or when there is nothing to review. */
+function ValidateTriageLine({ workspaceId }: { workspaceId: string }) {
+  const { data } = useQuery({
+    queryKey: ["validation-triage", workspaceId],
+    queryFn: () => getValidationTriage(workspaceId),
+    retry: false,
+  });
+  if (!data) return null;
+  const newCount = data.counts.new ?? 0;
+  const unreviewed = data.counts.unreviewed ?? 0;
+  if (newCount + unreviewed === 0) return null;
+  return (
+    <div className={`text-xs ${newCount > 0 ? "text-red-700" : "text-amber-700"}`}>
+      {newCount} new, {unreviewed} unreviewed findings
     </div>
   );
 }
