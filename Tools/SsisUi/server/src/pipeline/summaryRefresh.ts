@@ -29,7 +29,7 @@ type Attempt = { signature: string; runId: string | null; startError: string | n
 const attempts = new Map<string, Attempt>();
 
 function signatureOf(stale: SummaryFreshness[]): string {
-  return stale.map((s) => `${s.package}:${s.inputsAt}`).join("|");
+  return stale.map((s) => `${s.package}:${s.signature}`).join("|");
 }
 
 /** `inScope` limits which packages count (the Resolve popup can be scoped to one package). */
@@ -41,6 +41,18 @@ export function ensureFreshSummary(ws: Workspace, deps: RefreshDeps, inScope?: (
     return { state: "fresh", stale: [], message: null, runId: null };
   }
   if (stale.length === 0) return { state: "fresh", stale: [], message: null, runId: null };
+
+  // A review or gate report that is not complete JSON yet (an assistant is still writing it) is not merged:
+  // the merge would fail or use partial data. This clears by itself once the file is complete.
+  const incomplete = stale.find((s) => s.reason === "incomplete");
+  if (incomplete) {
+    return {
+      state: "failed",
+      stale,
+      message: `${incomplete.package}: ${incomplete.detail ?? "an input file"} is not complete JSON yet, so findings were not refreshed. Wait for the assistant to finish writing it; this clears by itself.`,
+      runId: null,
+    };
+  }
 
   // The attempt covers every stale package in the workspace, so one run brings them all up to date.
   const signature = signatureOf(all);

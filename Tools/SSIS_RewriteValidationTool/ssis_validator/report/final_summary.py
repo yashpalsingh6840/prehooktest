@@ -29,6 +29,7 @@ Human-Needs-Review:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -55,6 +56,29 @@ def load_ai_review_json(path: str | Path) -> list[dict] | None:
     if not p.exists():
         return None
     return json.loads(p.read_text(encoding="utf-8"))
+
+
+def read_input(path: str | Path) -> tuple[bytes | None, str | None]:
+    """Reads a file once and returns its bytes with their SHA-256. Hashing the same bytes that get parsed
+    is what lets the app tell later whether the summary was built from what is on disk now: a file
+    rewritten while the merge ran then reads as different, not as already included."""
+    p = Path(path)
+    try:
+        data = p.read_bytes()
+    except FileNotFoundError:
+        return None, None
+    return data, hashlib.sha256(data).hexdigest()
+
+
+def parse_json_bytes(data: bytes | None) -> object | None:
+    """None for a missing file; raises ValueError for text that is not complete JSON (for example a
+    file the assistant is still writing)."""
+    if data is None:
+        return None
+    try:
+        return json.loads(data.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise ValueError(str(e)) from e
 
 
 def _bucket_one(gate_label: str, finding: dict, ai_by_name: dict[str, dict]) -> tuple[str, dict]:

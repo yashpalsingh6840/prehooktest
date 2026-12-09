@@ -209,6 +209,7 @@ export function describeStatus(
     case "ai-context":
       return `Building the Tier-2 evidence packet failed (exit code ${code}) -- check the log.`;
     case "final-summary":
+      if (code === 3) return "An input (the AI review or a gate report) was not complete JSON, so nothing was merged and the old summary was kept. If an assistant is still writing it, wait and run Refresh findings again.";
       return `Building the final summary failed (exit code ${code}) -- was Validate run first for this package? Check the log.`;
     case "rebuild":
       return `Apply & Build could not start (exit code ${code}) -- check the log.`;

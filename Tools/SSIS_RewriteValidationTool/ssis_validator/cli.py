@@ -61,6 +61,8 @@ from ssis_validator.report.ai_context import (
 )
 from ssis_validator.report.final_summary import (
     build_final_summary,
+    parse_json_bytes,
+    read_input,
     load_ai_review_json,
     load_gate_json,
     render_final_summary_markdown,
@@ -414,9 +416,31 @@ def run_final_summary(package: str, reports_root: str = "gate_reports") -> int:
     final_review_dir = package_dir / "final_review"
     final_review_dir.mkdir(parents=True, exist_ok=True)
 
-    gate1 = load_gate_json(gates_dir / f"{package}.gate1.json")
-    gate2 = load_gate_json(gates_dir / f"{package}.gate2.json")
-    gate3 = load_gate_json(gates_dir / f"{package}.gate3.json")
+    # Each input is read once; the hash recorded below is of exactly these bytes.
+    inputs: dict[str, str | None] = {}
+    parsed: dict[str, object | None] = {}
+    sources = {
+        "gate1": gates_dir / f"{package}.gate1.json",
+        "gate2": gates_dir / f"{package}.gate2.json",
+        "gate3": gates_dir / f"{package}.gate3.json",
+        "aiReview": ai_context_dir / f"{package}.ai-review.json",
+    }
+    for name, path in sources.items():
+        data, digest = read_input(path)
+        inputs[name] = digest
+        try:
+            parsed[name] = parse_json_bytes(data)
+        except ValueError as e:
+            # A half-written file is not merged: nothing is written, so the old summary is never
+            # replaced by one built from partial data.
+            print(
+                f"Final summary — {package}: incomplete input, not merged: {path} is not valid JSON "
+                f"({e}). If an assistant is still writing it, wait for it to finish and run again."
+            )
+            return 3
+    _packet_data, inputs["packet"] = read_input(ai_context_dir / f"{package}.ai-context.md")
+
+    gate1, gate2, gate3 = parsed["gate1"], parsed["gate2"], parsed["gate3"]
     if gate1 is None or gate3 is None:
         print(
             f"Final summary — {package}: missing gate1/gate3 report(s) in {gates_dir} "
@@ -424,10 +448,17 @@ def run_final_summary(package: str, reports_root: str = "gate_reports") -> int:
         )
         return 1
 
-    ai_review_path = ai_context_dir / f"{package}.ai-review.json"
-    ai_review = load_ai_review_json(ai_review_path)
+    ai_review_path = sources["aiReview"]
+    ai_review = parsed["aiReview"]
+    if ai_review is not None and not isinstance(ai_review, list):
+        print(
+            f"Final summary — {package}: incomplete input, not merged: {ai_review_path} is not a "
+            "list of review entries."
+        )
+        return 3
 
     summary = build_final_summary(package, gate1, gate2, gate3, ai_review)
+    summary["inputs"] = inputs
     (final_review_dir / f"{package}.final-summary.json").write_text(
         json.dumps(summary, indent=2, default=str), encoding="utf-8",
     )

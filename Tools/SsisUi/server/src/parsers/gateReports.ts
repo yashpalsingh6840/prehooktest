@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -197,11 +198,16 @@ export function validationStatus(outputPath: string): {
 
 export type SummaryFreshness = {
   package: string;
-  /** "missing": gates exist but no final summary yet. "older": a gate report, the evidence packet or
-   * the AI review was written after the final summary, so the summary does not include it. */
-  reason: "missing" | "older";
-  /** Newest input file time (ms since epoch). Identifies this staleness for retry bookkeeping. */
+  /** "missing": gates exist but no final summary yet. "older": an input the summary read has changed since
+   * (by content hash, or by file time for a summary written before hashes were recorded). "incomplete": the
+   * AI review or a gate report is not complete JSON yet, so merging now would only fail or use partial data. */
+  reason: "missing" | "older" | "incomplete";
+  /** Newest input file time (ms since epoch). */
   inputsAt: number;
+  /** Identifies this exact staleness (input hashes) for retry bookkeeping. */
+  signature: string;
+  /** For "incomplete": which input file. */
+  detail?: string;
 };
 
 function mtimeMs(file: string): number | null {
@@ -212,23 +218,83 @@ function mtimeMs(file: string): number | null {
   }
 }
 
+type InputKey = "gate1" | "gate2" | "gate3" | "aiReview" | "packet";
+
+/** The inputs a final summary is built from, hashed the same way the validator hashes them (SHA-256 of the bytes). */
+function currentInputs(files: ReturnType<typeof packageFiles>): { hashes: Record<InputKey, string | null>; incomplete: string | null } {
+  const sources: Record<InputKey, string> = {
+    gate1: files.gate(1),
+    gate2: files.gate(2),
+    gate3: files.gate(3),
+    aiReview: files.aiReview,
+    packet: files.packet,
+  };
+  const hashes = {} as Record<InputKey, string | null>;
+  let incomplete: string | null = null;
+  for (const [k, file] of Object.entries(sources) as [InputKey, string][]) {
+    let data: Buffer;
+    try {
+      data = fs.readFileSync(file);
+    } catch {
+      hashes[k] = null;
+      continue;
+    }
+    hashes[k] = crypto.createHash("sha256").update(data).digest("hex");
+    if (k !== "packet" && incomplete === null) {
+      try {
+        JSON.parse(data.toString("utf8").replace(/^﻿/, ""));
+      } catch {
+        incomplete = file;
+      }
+    }
+  }
+  return { hashes, incomplete };
+}
+
 /**
  * Packages whose final summary does not reflect their latest gate reports, evidence packet or AI review.
  * The Resolve findings are read from the final summary, so a summary older than the AI review makes the
  * findings claim "no AI verdict yet" even though one exists. Packages with no gates are never stale.
+ *
+ * Staleness is a content comparison: the summary records the SHA-256 of each input it read, and it is stale
+ * when an input on disk now hashes differently. File times cannot see a review rewritten while a merge was
+ * running (the summary would look newer than a review it never saw). A summary written before hashes were
+ * recorded falls back to file times.
  */
 export function staleSummaries(outputPath: string): SummaryFreshness[] {
   const out: SummaryFreshness[] = [];
   for (const pkg of listValidatedPackages(outputPath)) {
     const files = packageFiles(outputPath, pkg);
-    const inputs = [files.gate(1), files.gate(2), files.gate(3), files.packet, files.aiReview]
+    const times = [files.gate(1), files.gate(2), files.gate(3), files.packet, files.aiReview]
       .map(mtimeMs)
       .filter((t): t is number => t !== null);
-    if (inputs.length === 0) continue;
-    const inputsAt = Math.max(...inputs);
+    if (times.length === 0) continue;
+    const inputsAt = Math.max(...times);
+    const { hashes, incomplete } = currentInputs(files);
+    const signature = Object.values(hashes).map((h) => h ?? "-").join(":");
+    if (incomplete) {
+      out.push({ package: pkg, reason: "incomplete", inputsAt, signature, detail: incomplete });
+      continue;
+    }
     const summaryAt = mtimeMs(files.finalSummary);
-    if (summaryAt === null) out.push({ package: pkg, reason: "missing", inputsAt });
-    else if (summaryAt < inputsAt) out.push({ package: pkg, reason: "older", inputsAt });
+    if (summaryAt === null) {
+      out.push({ package: pkg, reason: "missing", inputsAt, signature });
+      continue;
+    }
+    const recorded = readRecordedInputs(files.finalSummary);
+    const changed = recorded
+      ? (Object.keys(hashes) as InputKey[]).some((k) => (recorded[k] ?? null) !== hashes[k])
+      : summaryAt < inputsAt;
+    if (changed) out.push({ package: pkg, reason: "older", inputsAt, signature });
   }
   return out;
+}
+
+function readRecordedInputs(summaryFile: string): Partial<Record<InputKey, string | null>> | null {
+  try {
+    const v = JSON.parse(fs.readFileSync(summaryFile, "utf8").replace(/^﻿/, "")) as { inputs?: unknown };
+    return v.inputs && typeof v.inputs === "object" && !Array.isArray(v.inputs) ? (v.inputs as Partial<Record<InputKey, string | null>>) : null;
+  } catch {
+    return null;
+  }
 }

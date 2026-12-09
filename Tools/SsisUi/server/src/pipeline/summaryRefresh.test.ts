@@ -101,7 +101,7 @@ test("a different staleness (a newer review) is attempted again", () => {
   const calls: string[] = [];
   const d = deps({ calls });
   ensureFreshSummary(ws, d);
-  write(path.join(gr, "ai_context", "P.ai-review.json"), "[]", T + 8000);
+  write(path.join(gr, "ai_context", "P.ai-review.json"), '[{"component":"X"}]', T + 8000);
   ensureFreshSummary(ws, { ...d, getRun: () => ({ status: "success" }) });
   assert.deepEqual(calls, ["final-summary", "final-summary"]);
 });
@@ -112,4 +112,20 @@ test("scoping to another package ignores this package's staleness", () => {
   const r = ensureFreshSummary(ws, deps({ calls }), (p) => p === "Other");
   assert.equal(r.state, "fresh");
   assert.deepEqual(calls, []);
+});
+
+test("a review that is not complete JSON is not merged and no run is started; it clears once complete", () => {
+  const { ws, gr } = staleWs("w8");
+  const review = path.join(gr, "ai_context", "P.ai-review.json");
+  write(review, '[{"component":"X","verd', T + 9000);
+  const calls: string[] = [];
+  const r = ensureFreshSummary(ws, deps({ calls }));
+  assert.equal(r.state, "failed");
+  assert.match(r.message ?? "", /not complete JSON/);
+  assert.deepEqual(calls, []);
+
+  write(review, '[{"component":"X","verdict":"Match"}]', T + 9500);
+  const r2 = ensureFreshSummary(ws, deps({ calls }));
+  assert.equal(r2.state, "refreshing");
+  assert.deepEqual(calls, ["final-summary"]);
 });
