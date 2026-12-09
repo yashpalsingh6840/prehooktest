@@ -278,6 +278,18 @@ export default function PipelineDashboard({
     },
   });
 
+  // Refresh findings = Final Summary (a mechanical merge of the gate reports and the AI review,
+  // no AI) for every package, then reload the Resolve card. Same run as the old Final Summary card.
+  const refreshFindingsMutation = useMutation({
+    mutationFn: () => startRun(workspace.id, "final-summary"),
+    onSuccess: (run) => {
+      setActiveRunId(run.id);
+      queryClient.invalidateQueries({ queryKey: ["runs", workspace.id] });
+      queryClient.invalidateQueries({ queryKey: ["resolve", workspace.id] });
+      queryClient.invalidateQueries({ queryKey: ["step-status", workspace.id] });
+    },
+  });
+
   const cancelMutation = useMutation({
     mutationFn: (runId: string) => cancelRun(runId),
     onSuccess: () => {
@@ -433,11 +445,17 @@ export default function PipelineDashboard({
                         what: "Runs in Claude or Copilot, not in this app. The assistant writes a plan of fixes for the open validation findings; you approve chunks here; it then applies only those.",
                         output: `${workspace.outputPath}\\gen\\resolve\\`,
                         prereq: "Validation must have run first.",
-                        next: "Re-run Validation afterwards: a finding is fixed only when it stops being reported.",
+                        next: "Re-run Validation and the AI review afterwards, then press the refresh icon on this card: a finding is fixed only when it stops being reported.",
                       }}
                       blockedReason={resolveBlocked}
                       actionLabel="Open Resolve findings"
                       onOpen={() => setShowResolve(true)}
+                      refresh={{
+                        title:
+                          "Refresh findings: re-reads the latest Validation results and AI review and merges them into one summary (runs Final Summary). No AI runs and nothing is changed. Press it after you re-run Validation or the AI review so the open-findings count here is current.",
+                        pending: refreshFindingsMutation.isPending || anyRunning,
+                        onClick: () => refreshFindingsMutation.mutate(),
+                      }}
                     />
                   );
                 }
@@ -754,6 +772,7 @@ function ManualCard({
   detail,
   doneLabel = "Reviewed",
   aiText = "AI step: the review is done by an AI assistant (Claude or Copilot), not by this app.",
+  refresh,
 }: {
   title: string;
   statusText: string;
@@ -769,11 +788,25 @@ function ManualCard({
   blockedReason: string | null;
   onOpen: () => void;
   actionLabel: string;
+  /** Optional icon button next to the info icon (used by Resolve findings to run Final Summary). */
+  refresh?: { title: string; pending: boolean; onClick: () => void };
 }) {
   return (
     <div className="relative flex flex-col gap-2 rounded-lg border border-dashed border-gray-300 bg-violet-50 p-3 shadow-sm">
       <AiStepBadge text={aiText} />
       <div className="absolute right-2 top-2 flex items-center gap-1">
+        {refresh && (
+          <button
+            type="button"
+            aria-label="Refresh findings"
+            title={refresh.title}
+            disabled={refresh.pending || !!blockedReason}
+            onClick={refresh.onClick}
+            className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-full border border-gray-300 bg-white text-[11px] leading-none text-gray-500 hover:bg-gray-100 hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <span className={refresh.pending ? "inline-block animate-spin" : "inline-block"}>⟳</span>
+          </button>
+        )}
         <InfoPopover label={`About ${title}`}>
           <p className="mb-2">{info.what}</p>
           <p className="mb-1">
