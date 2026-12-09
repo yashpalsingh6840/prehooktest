@@ -39,7 +39,4 @@ out. **Then stop.**
 
 Select chunks with `status: approved` (and the given package). For each, in order, start ONE
 subagent with the Agent tool on the chunk's `model` (haiku or sonnet); give it the chunk's
-plan.json entry and the rules above. Wait, check its result, then run `ssisx apply-fills`, build
-and the package tests for `fill`/`decision` chunks, and set `applied` or `failed` with a one-line
-`result`. Never run two chunks in parallel. Stop on the first failure. When done, tell the user
-to re-run Validation.
+plan.json entry and the rules above. Wait, check its result, then YOURSELF run `ssisx apply-fills`\n(and `apply-tests` if a test was written), build and the package tests for `fill`/`decision`\nchunks, and set `applied` or `failed` with a one-line `result`. Never ask the user to run these.\nNever run two chunks in parallel. Stop on the first failure. When all are applied, YOURSELF re-run\nthe deterministic Validation stages (`validate`, `ai-context`) for the affected packages using the\ncommands in the generated prompt. Do NOT run the Validation AI review or final-summary: it must stay\nindependent. Finish by telling the user the one remaining step: run the Validation AI review.

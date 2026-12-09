@@ -4,6 +4,8 @@ import type { ResolvePlan } from "../parsers/resolvePlan.js";
 import type { ResolveFinding } from "./resolveContext.js";
 import { buildAiInstructions, type AiInstructions, type InstructionFrame } from "./aiInstructions.js";
 import { implementExecution, planExecution, type AdvisoryAssistant } from "./advisoryInstructions.js";
+import { buildCommands } from "./commands.js";
+import { ssisxCommandLine } from "./aiInstructions.js";
 
 /**
  * The prompt for the Resolve step: AI acts on validation findings. Two phases, like AI Advisory:
@@ -111,9 +113,27 @@ function planFrame(
   };
 }
 
+/** The deterministic validator stages (validate, ai-context) for the packages being resolved, as shell lines. */
+function revalidateLines(ws: Workspace, packages: string[]): string[] {
+  const lines: string[] = [];
+  const q = (s: string) => (/\s/.test(s) ? `"${s}"` : s);
+  for (const name of packages) {
+    try {
+      for (const c of buildCommands(ws, "validation", name, { allowPublish: false })) {
+        if (c.bootstrap) continue;
+        lines.push(`   - (in ${c.cwd ?? "the workspace"}) ${[c.command, ...c.args].map(q).join(" ")}`);
+      }
+    } catch (e) {
+      lines.push(`   - ${name}: could not build the command (${(e as Error).message}); tell the user to re-run Validation.`);
+    }
+  }
+  return lines;
+}
+
 function implementFrame(
   scope: string | undefined,
   assistant: AdvisoryAssistant,
+  approvedPackages: string[],
 ): InstructionFrame<ResolvePackageSummary> {
   const scoped = scope !== undefined;
   return {
@@ -135,11 +155,13 @@ function implementFrame(
         "3. " + routeRules(ws.fillsPath, dir)[0],
         ...routeRules(ws.fillsPath, dir).slice(1),
         "4. Chunks on routes accept, validator-rule and rerun-review are completed by a person (the Resolve popup or the Validation page). Leave them untouched and list them in your report.",
-        `5. After a fill or decision chunk: run \`${applyCommand}\`, then build ${gen}\\Generated.slnx, then run the package's tests: dotnet test on ${gen}\\<Package>.Tests --filter "Category!=Integration".`,
+        `5. You run the follow-up steps yourself with your shell tool. Do NOT ask the user to run them, and do not report "not built" or "not tested". After a fill or decision chunk: run \`${applyCommand}\`; if the chunk also wrote or changed a test (a file under the fills Tests or TestData folder), run \`${ssisxCommandLine(ws, genOut, "apply-tests")}\`; then build ${gen}\\Generated.slnx; then run the package's tests: dotnet test on ${gen}\\<Package>.Tests --filter "Category!=Integration". If a command cannot run in your environment, say exactly which one and why.`,
         "6. Set the chunk's status to \"applied\" ONLY if what it wrote exists and (for fill/decision) the build is clean and the tests pass. Otherwise set \"failed\". In both cases write one line into the chunk's \"result\".",
         "7. STOP on the first failure. Do not continue to later chunks and do not widen a failed chunk's scope.",
         `8. ${NEVER_WRITE(genOut, ws.outputPath)}`,
-        "9. Finish by telling the user to re-run Validation (validate, ai-context, the AI review, final-summary) and check the Validation page. A finding is fixed only when it stops being reported there.",
+        "9. When every chunk you are implementing is applied, re-run the deterministic Validation stages for each affected package, yourself, with these commands:",
+        ...revalidateLines(ws, approvedPackages),
+        "10. Do NOT run the Validation AI review or final-summary yourself: the AI review must stay independent of the AI that made the fix. End by telling the user the ONE remaining step: run the Validation AI review, then final-summary, and check the Validation page. A finding is fixed only when it stops being reported there.",
       ];
     },
     execution: () => implementExecution(assistant),
@@ -149,7 +171,7 @@ function implementFrame(
         : `1. Read ${path.join(genOut, "resolve", "plan.json")} and select the chunks with status "approved".`,
       "2. Process them as described under Execution: write only what the route allows, verify, then set applied or failed.",
       "3. Stop on the first failed chunk and report it.",
-      "4. Report: chunks applied, chunks failed (with the reason), chunks left for a person, and the re-run-Validation reminder.",
+      "4. Report: chunks applied, chunks failed (with the reason), chunks left for a person, the apply/build/test/validate results, and the one remaining step (the Validation AI review).",
     ],
   };
 }
@@ -162,7 +184,7 @@ export function buildResolveInstructions(
   scopePackage: string | undefined,
   assistant: AdvisoryAssistant,
 ): ResolveInstructions {
-  const frame = phase === "plan" ? planFrame(scopePackage, assistant) : implementFrame(scopePackage, assistant);
+  const frame = phase === "plan" ? planFrame(scopePackage, assistant) : implementFrame(scopePackage, assistant, packages.filter((p) => p.approved > 0).map((p) => p.name));
   const list = phase === "implement" ? packages.filter((p) => p.approved > 0) : packages;
   return buildAiInstructions(
     ws,

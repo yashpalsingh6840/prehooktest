@@ -37,6 +37,4 @@ out. **Then stop.**
 ## Phase `implement` -- approved chunks only, one per message
 
 This chat cannot spawn agents. Take ONE approved chunk per message, tell the user which model to
-select, do only what its route allows, run `ssisx apply-fills`, build and the package tests for
-`fill`/`decision` chunks, then set `applied` or `failed` with a one-line `result`. Stop on the
-first failure. When done, tell the user to re-run Validation.
+select, do only what its route allows, YOURSELF run `ssisx apply-fills` (and `apply-tests` if a\ntest was written), build and the package tests for `fill`/`decision` chunks, then set `applied`\nor `failed` with a one-line `result`. Never ask the user to run these. Stop on the first failure.\nWhen all are applied, YOURSELF re-run the deterministic Validation stages (`validate`, `ai-context`)\nusing the commands in the generated prompt. Do NOT run the Validation AI review or final-summary; it\nmust stay independent. Finish by telling the user to run the Validation AI review.
