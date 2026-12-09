@@ -6,8 +6,9 @@ import { readResolvePlan, updateResolveChunkStatus } from "../parsers/resolvePla
 import { parseAdvisoryAssistant } from "../pipeline/advisoryInstructions.js";
 import { listPackages } from "../pipeline/commands.js";
 import { resolveScope, scopeChunks } from "../pipeline/advisoryScope.js";
-import { writeResolveContext } from "../pipeline/resolveContext.js";
+import { buildResolveContext, writeResolveContext } from "../pipeline/resolveContext.js";
 import { ensureFreshSummary } from "../pipeline/summaryRefresh.js";
+import { resetApprovals, stalePlanPackages } from "../pipeline/planStale.js";
 import { getRun, listRuns, startRun } from "../pipeline/runner.js";
 import { blockedBody, computeResolveBlock, planAnywayNote } from "../pipeline/resolveGate.js";
 import {
@@ -63,7 +64,11 @@ router.get("/", (req, res) => {
     { outputPath: ws.outputPath, genOut: gen, fillsPath: ws.fillsPath },
     { summaryStale: refresh.stale.map((s) => s.package) },
   );
-  const planState = readResolvePlan(gen);
+  let planState = readResolvePlan(gen);
+  // Approvals were given against specific evidence. Where that evidence changed, put them back to pending now,
+  // so a copied implement prompt can never act on them.
+  const stalePkgs = stalePlanPackages(planState.plan, ctx);
+  if (resetApprovals(gen, stalePkgs).length > 0) planState = readResolvePlan(gen);
   const allChunks = planState.plan?.chunks ?? [];
 
   const names = [...new Set([...listPackages(ws), ...ctx.byPackage.keys(), ...allChunks.map((c) => c.package)])].sort(
@@ -90,12 +95,13 @@ router.get("/", (req, res) => {
     refresh,
     findings: scopedFindings,
     allowUnreviewed: req.query.allowUnreviewed === "1",
+    stalePackages: stalePkgs.filter((p) => scope === null || p === scope),
   });
   const built = buildResolveInstructions(ws, gen, phase, summary, scope ?? undefined, assistant);
   const anywayNote = !block && phase === "plan" && req.query.allowUnreviewed === "1" ? planAnywayNote(scopedFindings) : null;
   const instructions = block ? { ...built, body: blockedBody(block) } : anywayNote ? { ...built, body: built.body + anywayNote } : built;
 
-  const stale = planState.plan?.inputHash !== undefined && planState.plan.inputHash !== ctx.inputHash;
+  const stale = stalePkgs.length > 0;
   res.json({
     scope: { package: scope },
     phase,
@@ -108,8 +114,10 @@ router.get("/", (req, res) => {
     blocked: block,
     refresh: { state: refresh.state, message: refresh.message, runId: refresh.runId, packages: refresh.stale.map((x) => x.package) },
     stale,
+    stalePackages: stalePkgs,
+    packageHashes: ctx.packageHashes,
     staleReason: stale
-      ? "plan.json was built from earlier validation findings: they have changed since. Re-run the plan phase before approving more chunks."
+      ? `plan.json was built from earlier validation findings for ${stalePkgs.join(", ")}: they have changed since, and any approvals there were reset to pending. Re-run the plan phase for them before approving chunks.`
       : null,
     // The findings themselves, so the popup can show what a chunk answers and record an accept.
     findings: scopedFindings,
@@ -123,6 +131,21 @@ router.put("/plan/chunks/:chunkId", (req, res) => {
   if (!parsed.success) {
     res.status(400).json({ error: "body.status must be one of pending, approved, skipped" });
     return;
+  }
+  if (parsed.data.status === "approved") {
+    // An approval is only valid against the findings it was made from.
+    const state = readResolvePlan(genOut(ws.outputPath));
+    const chunk = state.plan?.chunks.find((c) => c.id === req.params.chunkId);
+    if (state.plan && chunk) {
+      const ctx = buildResolveContext({ outputPath: ws.outputPath, genOut: genOut(ws.outputPath), fillsPath: ws.fillsPath });
+      if (stalePlanPackages(state.plan, ctx).includes(chunk.package)) {
+        res.status(409).json({
+          error: `The findings for ${chunk.package} changed after this plan was made. Run the plan phase again, then approve the new chunks.`,
+          code: "stale-plan",
+        });
+        return;
+      }
+    }
   }
   const result = updateResolveChunkStatus(genOut(ws.outputPath), req.params.chunkId, parsed.data.status);
   if (result.ok) {

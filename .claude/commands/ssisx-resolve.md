@@ -33,13 +33,13 @@ below.
 Before anything else read `<gen>/resolve/findings.json`. If `summaryStale` is not empty the validation summary is older than the latest review: write **no plan**, tell the user the findings are refreshing (the app does this by itself; "Refresh findings" forces it) and try again. If `unreviewed` is not empty some findings have no AI review verdict yet: write **no plan**, list those packages and tell the user to run the Validation AI review for them first. Continue only when both are empty, or when the user told you in this chat to plan before the review.
 
 Read only `<gen>/resolve/context/<package>.md` and `<gen>/resolve/findings.json`. Write
-`<gen>/resolve/RESOLVE-PLAN.md` and `<gen>/resolve/plan.json`, every chunk `"pending"`, copying
-`inputHash` from `findings.json`. Report the chunk count by route and model and any finding left
+`<gen>/resolve/RESOLVE-PLAN.md` and `<gen>/resolve/plan.json`, every chunk `"pending"`, writing
+`packageHashes` (each planned package's hash copied from `findings.json` `packageHashes`; keep the entries and chunks of packages you are not re-planning). Report the chunk count by route and model and any finding left
 out. **Then stop.**
 
 ## Phase `implement` -- approved chunks only
 
-Before any chunk, compare `inputHash` in `findings.json` with `inputHash` in `plan.json`. If they differ the findings changed after this plan was made, so its approvals were given against different evidence: implement **nothing** and tell the user to run the plan phase again.
+Before any chunk, compare, per package, its entry in `packageHashes` in `findings.json` with its entry in `plan.json`. If they differ (or plan.json has none) the findings changed after this plan was made, so its approvals were given against different evidence: implement **nothing** for that package and tell the user to run the plan phase again. Never edit chunk statuses yourself.
 
 Select chunks with `status: approved` (and the given package). For each, in order, start ONE
 subagent with the Agent tool on the chunk's `model` (haiku or sonnet); give it the chunk's

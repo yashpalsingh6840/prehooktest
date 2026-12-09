@@ -5,7 +5,7 @@ import path from "node:path";
 import assert from "node:assert/strict";
 import type { Workspace } from "../routes/workspaces.js";
 import { buildCommands, STEPS } from "./commands.js";
-import { endsChain } from "./exitCodes.js";
+import { commandStatus, endsChain } from "./exitCodes.js";
 
 const ws = {
   id: "w",
@@ -41,6 +41,20 @@ test("a failed step in the chain ends it; a warning does not", () => {
   assert.equal(endsChain({ haltOnFail: true }, "success"), false);
   assert.equal(endsChain({}, "failed"), false);
   assert.equal(endsChain({ bootstrap: true }, "failed"), true);
+});
+
+test("a failing generated test ends Apply & Build as failed; no test projects stays a warning", () => {
+  const cmds = buildCommands(ws, "rebuild", undefined, { allowPublish: false });
+  const coverage = cmds.find((c) => c.step === "coverage")!;
+  assert.equal(commandStatus(coverage, 1), "failed");
+  assert.equal(endsChain(coverage, commandStatus(coverage, 1)), true);
+  assert.equal(commandStatus(coverage, 2), "warning");
+  assert.equal(commandStatus(coverage, 0), "success");
+  // Outside Apply & Build the same exit code keeps its own meaning.
+  assert.equal(commandStatus({ step: "coverage" }, 1), "warning");
+  // Fill/test warnings still let the chain reach the build, which is the real gate.
+  assert.equal(commandStatus(cmds[0], 3), "warning");
+  assert.equal(commandStatus(cmds[0], 1), "warning");
 });
 
 test("the validation chain now ends each package with final-summary", () => {

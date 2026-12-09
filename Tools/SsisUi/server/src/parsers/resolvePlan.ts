@@ -46,6 +46,8 @@ const ChunkSchema = z.object({
 const PlanSchema = z.object({
   generatedAt: z.string().optional(),
   inputHash: z.string().optional(),
+  /** package -> hash from findings.json at plan time; staleness is judged per package against this. */
+  packageHashes: z.record(z.string()).optional(),
   chunks: z.array(ChunkSchema),
 });
 

@@ -40,7 +40,10 @@ export type ResolveFinding = {
 };
 
 export type ResolveContext = {
+  /** Hash of every package's hash: changes when any package's findings change. */
   inputHash: string;
+  /** One hash per package that has open findings; a plan is checked against its own package's entry. */
+  packageHashes: Record<string, string>;
   findings: ResolveFinding[];
   byPackage: Map<string, ResolveFinding[]>;
 };
@@ -74,6 +77,41 @@ function toFinding(it: TriageItem, p: ResolvePaths, packets: Map<string, string 
   };
 }
 
+function sha16(text: string | Buffer): string {
+  return crypto.createHash("sha256").update(text).digest("hex").slice(0, 16);
+}
+
+/**
+ * Covers everything an approval is given against: the findings with both verdicts, the Tier 1 detail, the
+ * AI's reasoning, the related generator gaps, and the bytes of the evidence packet itself. A change to any
+ * of them makes this package's plan stale; a change to another package's findings does not.
+ */
+function hashPackage(list: ResolveFinding[]): string {
+  const packetPath = list[0]?.paths.validatorPacket;
+  let packet = "";
+  if (packetPath) {
+    try {
+      packet = sha16(fs.readFileSync(packetPath));
+    } catch {
+      packet = "missing";
+    }
+  }
+  return sha16(
+    JSON.stringify([
+      list.map((f) => [
+        f.key,
+        f.category,
+        f.tier1Verdict,
+        f.tier1Detail,
+        f.tier2Verdict,
+        f.tier2Rationale,
+        f.relatedGaps.map((g) => [g.gapId, g.reason]),
+      ]),
+      packet,
+    ]),
+  );
+}
+
 export function buildResolveContext(p: ResolvePaths): ResolveContext {
   const triage = buildValidationTriage(p.outputPath, p.genOut);
   const packets = new Map<string, string | null>(
@@ -82,18 +120,16 @@ export function buildResolveContext(p: ResolvePaths): ResolveContext {
   const findings = triage.items
     .filter((i) => ACTIONABLE.includes(i.category) && !isDecided(i))
     .map((i) => toFinding(i, p, packets));
-  const inputHash = crypto
-    .createHash("sha256")
-    .update(JSON.stringify(findings.map((f) => [f.key, f.category, f.tier1Verdict, f.tier2Verdict])))
-    .digest("hex")
-    .slice(0, 16);
   const byPackage = new Map<string, ResolveFinding[]>();
   for (const f of findings) {
     const list = byPackage.get(f.package) ?? [];
     list.push(f);
     byPackage.set(f.package, list);
   }
-  return { inputHash, findings, byPackage };
+  const packageHashes: Record<string, string> = {};
+  for (const [pkg, list] of byPackage) packageHashes[pkg] = hashPackage(list);
+  const inputHash = sha16(JSON.stringify(Object.entries(packageHashes).sort(([a], [b]) => a.localeCompare(b))));
+  return { inputHash, packageHashes, findings, byPackage };
 }
 
 function oneLine(s: string | null | undefined, max = 400): string {
@@ -146,6 +182,7 @@ export function writeResolveContext(p: ResolvePaths, extra: { summaryStale?: str
     JSON.stringify(
       {
         inputHash: ctx.inputHash,
+        packageHashes: ctx.packageHashes,
         summaryStale: extra.summaryStale ?? [],
         unreviewed: ctx.findings.filter((f) => f.category === "unreviewed").map((f) => f.key),
         findings: ctx.findings,

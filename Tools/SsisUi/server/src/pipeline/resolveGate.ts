@@ -7,7 +7,7 @@ import type { ResolvePhase } from "./resolveInstructions.js";
 // review lands. This decides whether the Plan prompt may be offered.
 
 export type ResolveBlock = {
-  code: "refreshing" | "refresh-failed" | "needs-ai-review";
+  code: "refreshing" | "refresh-failed" | "needs-ai-review" | "stale-plan";
   message: string;
   /** For needs-ai-review: the packages and how many findings lack an AI verdict. */
   packages: { name: string; count: number }[];
@@ -20,9 +20,20 @@ export function computeResolveBlock(input: {
   findings: ResolveFinding[];
   /** The person chose to plan before the AI review has run. */
   allowUnreviewed: boolean;
+  /** Packages in scope whose plan was made against findings that have since changed. */
+  stalePackages?: string[];
 }): ResolveBlock | null {
-  // Implementing approved chunks is never blocked here; the plan was made against known findings.
-  if (input.phase !== "plan") return null;
+  if (input.phase === "implement") {
+    const stale = input.stalePackages ?? [];
+    if (stale.length === 0) return null;
+    return {
+      code: "stale-plan",
+      message:
+        `The findings changed after the plan was made for: ${stale.join(", ")}. Approvals given against the old evidence were reset to pending. ` +
+        "Run the plan phase again for these packages, then approve the new chunks.",
+      packages: stale.map((name) => ({ name, count: 0 })),
+    };
+  }
 
   if (input.refresh.state === "refreshing" || input.refresh.state === "waiting") {
     return {
@@ -59,7 +70,20 @@ export function computeResolveBlock(input: {
 
 /** The text offered in place of the Plan prompt while it is blocked, so a copy cannot produce a bad plan. */
 export function blockedBody(block: ResolveBlock): string {
-  return `# Resolve validation findings: plan is not ready\n\n${block.message}\n\nDo not write RESOLVE-PLAN.md or plan.json yet.\n`;
+  if (block.code === "stale-plan") {
+    return `# Resolve validation findings: plan is out of date
+
+${block.message}
+
+Do not implement any chunk and do not edit plan.json.
+`;
+  }
+  return `# Resolve validation findings: plan is not ready
+
+${block.message}
+
+Do not write RESOLVE-PLAN.md or plan.json yet.
+`;
 }
 
 /**

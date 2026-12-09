@@ -107,7 +107,7 @@ test("plan prompt checks findings.json first: no plan while the summary is stale
 test("implement prompt refuses a plan whose findings hash no longer matches", () => {
   const sum = summarizeResolve(["A"], findings, plan([{ status: "approved" }]));
   const body = buildResolveInstructions(ws, GEN, "implement", sum, undefined, "claude").body;
-  assert.match(body, /compare "inputHash" in D:\\out\\gen\\resolve\\findings\.json with "inputHash" in D:\\out\\gen\\resolve\\plan\.json/);
+  assert.match(body, /"packageHashes" in D:\\out\\gen\\resolve\\findings\.json with its entry in "packageHashes" in D:\\out\\gen\\resolve\\plan\.json/);
   assert.match(body, /implement NOTHING/);
   assert.doesNotMatch(body, /then final-summary/);
 });

@@ -56,6 +56,8 @@ export type ResolvedCommand = {
   bootstrap?: boolean;
   /** In a chain (Apply & Build): a failed status here ends the run, so later steps never run on a broken build. */
   haltOnFail?: boolean;
+  /** Exit codes that this command must report as `failed` even though the step's own rules call them a warning (e.g. coverage exit 1 = a test failed). */
+  failOnCodes?: number[];
   /** Set on a publish bootstrap: builds the commands to run once it succeeds (the
    * published exe now exists, so the real step resolves to it instead of dotnet run). */
   rebuild?: () => ResolvedCommand[];
@@ -285,9 +287,14 @@ export function buildCommands(
       // chain: coverage on a broken build would report numbers that mean nothing.
       const publish = opts.allowPublish === false ? null : publishBootstrap(ws, "apply-fills", pkg);
       if (publish) return [{ ...publish, step: "rebuild", rebuild: () => buildCommands(ws, step, pkg, { allowPublish: false }) }];
+      // Apply Fills / Apply Tests warnings (orphaned, stale, rejected) stay warnings: a seam left
+      // unfilled fails the build next, and the rest do not make the build wrong. A red test is
+      // different: coverage exit 1 means a generated test failed, and the chain must not read as
+      // yellow when the code under test is wrong.
       return (["apply-fills", "apply-tests", "build", "coverage"] as Step[]).map((s) => ({
         ...buildPhase1Command(ws, s, pkg),
         haltOnFail: true,
+        ...(s === "coverage" ? { failOnCodes: [1] } : {}),
       }));
     }
     default: {

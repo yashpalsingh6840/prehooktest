@@ -457,7 +457,9 @@ function BlockedNotice({ block, onPlanAnyway }: { block: ResolveBlock; onPlanAny
       ? "Updating findings..."
       : block.code === "refresh-failed"
         ? "Findings could not be refreshed"
-        : "Run the Validation AI review first";
+        : block.code === "stale-plan"
+          ? "Plan is out of date"
+          : "Run the Validation AI review first";
   return (
     <div role="status" className={`mb-3 rounded border p-3 text-xs ${tone}`}>
       <p className="text-sm font-semibold">{title}</p>

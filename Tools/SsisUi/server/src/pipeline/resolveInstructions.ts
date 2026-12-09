@@ -99,7 +99,7 @@ function planFrame(
         "9. STOP after writing RESOLVE-PLAN.md and plan.json. Do not implement any chunk in this phase. Wait for a human to approve chunks.",
         "",
         "plan.json shape:",
-        '{ "generatedAt": "<ISO time>", "inputHash": "<copied from findings.json>", "chunks": [ { "id", "title", "package", "findingKeys": [], "route": "fill|decision|accept|config|tool-gap|validator-rule|rerun-review", "model": "haiku|sonnet", "files": [], "instruction", "verification", "proposedNote", "proposedRule", "status": "pending" } ] }. Leave out proposedNote / proposedRule unless the route uses them; never write null.',
+        '{ "generatedAt": "<ISO time>", "packageHashes": { "<package>": "<hash copied from findings.json packageHashes>" }, "chunks": [ { "id", "title", "package", "findingKeys": [], "route": "fill|decision|accept|config|tool-gap|validator-rule|rerun-review", "model": "haiku|sonnet", "files": [], "instruction", "verification", "proposedNote", "proposedRule", "status": "pending" } ] }. Leave out proposedNote / proposedRule unless the route uses them; never write null. packageHashes: copy the hash of every package you plan; when plan.json already exists keep the entries and chunks of packages you are not re-planning.',
       ];
     },
     execution: () => planExecution(assistant),
@@ -152,7 +152,7 @@ function implementFrame(
         scoped
           ? `1. Implement ONLY chunks whose status is "approved" and whose package is ${scope} in ${path.join(dir, "plan.json")}. Ignore every other chunk.`
           : `1. Implement ONLY chunks whose status is "approved" in ${path.join(dir, "plan.json")}. Ignore every other chunk, even if it looks obvious.`,
-        `1b. FIRST compare "inputHash" in ${path.join(dir, "findings.json")} with "inputHash" in ${path.join(dir, "plan.json")}. If they differ, the findings changed after this plan was made, so its approvals were given against different evidence: implement NOTHING, and tell the user to run the plan phase again.`,
+        `1b. FIRST, for each package you would implement, compare its entry in "packageHashes" in ${path.join(dir, "findings.json")} with its entry in "packageHashes" in ${path.join(dir, "plan.json")}. If they differ, or plan.json has no entry for it, the findings changed after this plan was made, so its approvals were given against different evidence: implement NOTHING for that package, and tell the user to run the plan phase again. (The app also resets those approvals; never edit plan.json statuses yourself.)`,
         "2. One chunk at a time, in the order listed. Finish and verify a chunk before starting the next.",
         "3. " + routeRules(ws.fillsPath, dir)[0],
         ...routeRules(ws.fillsPath, dir).slice(1),

@@ -609,6 +609,8 @@ export type AdvisoryResult = {
   files: AdvisoryFileEntry[];
   /** True when plan.json was written from a scan that has since changed. */
   stale: boolean;
+  /** Packages whose plan was made against findings that have changed since. */
+  stalePackages: string[];
   staleReason: string | null;
   /** Null until a bench run has written bench-latest.json. */
   bench: BenchSummary | null;
@@ -832,7 +834,7 @@ export type ResolveResult = {
   inputHash: string;
   plan: {
     available: boolean;
-    plan: { generatedAt?: string; inputHash?: string; chunks: ResolveChunk[] } | null;
+    plan: { generatedAt?: string; inputHash?: string; packageHashes?: Record<string, string>; chunks: ResolveChunk[] } | null;
     error: { message: string; issues: string[] } | null;
   };
   planTotal: number;
@@ -853,7 +855,7 @@ export type ResolveResult = {
 };
 
 export type ResolveBlock = {
-  code: "refreshing" | "refresh-failed" | "needs-ai-review";
+  code: "refreshing" | "refresh-failed" | "needs-ai-review" | "stale-plan";
   message: string;
   packages: { name: string; count: number }[];
 };

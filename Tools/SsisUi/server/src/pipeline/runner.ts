@@ -7,7 +7,7 @@ import { db } from "../db.js";
 import type { Workspace } from "../routes/workspaces.js";
 import { buildCommands, STEPS, type ResolvedCommand, type Step } from "./commands.js";
 import { buildDbEnv } from "./dbConnection.js";
-import { endsChain, interpretExitCode, type RunStatus } from "./exitCodes.js";
+import { commandStatus, endsChain, type RunStatus } from "./exitCodes.js";
 import { TOOLS_ROOT } from "./toolResolver.js";
 
 export type RunRow = {
@@ -177,8 +177,7 @@ function runCommandAt(
       return;
     }
 
-    const status: RunStatus =
-      cmd.bootstrap && code !== 0 ? "failed" : interpretExitCode(cmd.step, code);
+    const status: RunStatus = commandStatus(cmd, code);
     const next: RunOutcome =
       SEVERITY[status] > SEVERITY[worst.status] ? { status, exitCode: code } : worst;
 

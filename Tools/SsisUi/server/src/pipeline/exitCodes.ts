@@ -221,6 +221,16 @@ export function describeStatus(
   }
 }
 
+/** The status of one finished command: a failed bootstrap and any code the command lists in failOnCodes are `failed`; otherwise the step's own rules apply. */
+export function commandStatus(
+  cmd: { step: Step; bootstrap?: boolean; failOnCodes?: number[] },
+  code: number | null,
+): RunStatus {
+  if (cmd.bootstrap && code !== 0) return "failed";
+  if (code !== null && cmd.failOnCodes?.includes(code)) return "failed";
+  return interpretExitCode(cmd.step, code);
+}
+
 /** Whether a finished command ends its chain: a failed bootstrap, or a failed step in an Apply & Build chain. */
 export function endsChain(cmd: { bootstrap?: boolean; haltOnFail?: boolean }, status: RunStatus): boolean {
   return (cmd.bootstrap === true || cmd.haltOnFail === true) && status === "failed";
