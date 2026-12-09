@@ -88,7 +88,8 @@ const PHASES: { id: "phase1" | "phase2"; title: string; blurb: string; cards: Ca
     id: "phase2",
     title: "Phase 2 - Validation",
     blurb: "Checks each generated package against its .dtsx and summarises what still needs a human.",
-    cards: ["validate", "ai-context", "ai-review", "resolve", "final-summary"],
+    // Final Summary has no card: the Resolve card's "Refresh findings" button runs it.
+    cards: ["validate", "ai-context", "ai-review", "resolve"],
   },
 ];
 
@@ -188,7 +189,7 @@ const STEP_INFO: Record<
       "Packages the findings the gates could not settle on their own into a Tier-2 evidence packet (<Package>.ai-context.md) for AI review. Pure extraction -- no AI runs here.",
     output: "gate_reports\\<Package>\\ai_context\\",
     prereq: "Validate must have run first.",
-    next: "Hand each packet to an AI review (see the AI Review card), then run Final Summary.",
+    next: "Hand each packet to an AI review (see the AI Review card), then open Resolve and press Refresh findings.",
   },
   "final-summary": {
     what:
@@ -199,10 +200,10 @@ const STEP_INFO: Record<
   },
   validation: {
     what:
-      "Runs Validate and Evidence Packets for every package in order. Final Summary is left out on purpose: it should run after the AI review. The AI review itself needs an AI session.",
+      "Runs Validate and Evidence Packets for every package in order. Final Summary is left out on purpose: it runs after the AI review, from Refresh findings in the Resolve box. The AI review itself needs an AI session.",
     output: "gate_reports\\ (gates and packets, per package)",
     prereq: "Generate must have run first.",
-    next: "Then do the AI review for each package that has a packet, and run Final Summary again.",
+    next: "Then do the AI review for each package that has a packet, and press Refresh findings in the Resolve box again.",
   },
   all: {
     what:
@@ -359,7 +360,8 @@ export default function PipelineDashboard({
               <strong>Validate</strong> compares the generated output against the validation
               reference, <strong>Evidence Packets</strong> builds the per-package packets an AI
               reviewer reads, <strong>AI Review</strong> records that review, and{" "}
-              <strong>Final Summary</strong> runs last, after the AI review.
+              <strong>Resolve</strong> turns the findings into fixes. Its <strong>Refresh findings</strong> button
+              runs Final Summary after the AI review.
             </p>
           </>
         }
@@ -382,7 +384,7 @@ export default function PipelineDashboard({
                   onClick={() => runMutation.mutate({ step: "validation" })}
                   disabled={anyRunning || !!blockedReason}
                   aria-label={STEP_LABELS.validation}
-                  title={`${STEP_LABELS.validation}: runs Validate and Evidence Packets for every package. Run Final Summary after the AI review.`}
+                  title={`${STEP_LABELS.validation}: runs Validate and Evidence Packets for every package. Press Refresh findings in the Resolve box after the AI review.`}
                   className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-teal-500 bg-white text-teal-700 shadow-sm hover:bg-teal-50 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <svg viewBox="0 0 20 20" fill="currentColor" className="h-2.5 w-2.5" aria-hidden="true">
@@ -406,7 +408,7 @@ export default function PipelineDashboard({
                         what: "Runs in Claude or Copilot, not in this app. Open the instructions, paste them into your assistant, then press Done here. The assistant judges each package's evidence packet and writes an advisory review beside it.",
                         output: `${workspace.outputPath}\\gate_reports\\<Package>\\ai_context\\<Package>.ai-review.json`,
                         prereq: "Evidence Packets must have run first.",
-                        next: "Run Final Summary afterwards, so the review is folded into the rollup.",
+                        next: "Open Resolve and press Refresh findings afterwards, so the review is folded into the rollup.",
                       }}
                       blockedReason={blockedReason}
                       actionLabel={allReviewed ? "Review again" : "Open AI review"}
