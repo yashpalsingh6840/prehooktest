@@ -73,3 +73,11 @@ test("writeResolveContext writes a file per package and removes a resolved packa
   writeResolveContext({ outputPath: w.out, genOut: w.gen, fillsPath: w.fills });
   assert.equal(fs.existsSync(path.join(w.gen, "resolve", "context", "P.md")), false);
 });
+
+test("findings.json records stale summaries and unreviewed findings for assistants run outside the UI", () => {
+  const w = makeWs();
+  writeResolveContext({ outputPath: w.out, genOut: w.gen, fillsPath: w.fills }, { summaryStale: ["P"] });
+  const json = JSON.parse(fs.readFileSync(path.join(w.gen, "resolve", "findings.json"), "utf8"));
+  assert.deepEqual(json.summaryStale, ["P"]);
+  assert.deepEqual(json.unreviewed, ["P|DER_Q"]);
+});

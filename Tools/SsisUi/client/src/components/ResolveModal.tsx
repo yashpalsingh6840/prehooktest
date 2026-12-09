@@ -8,6 +8,7 @@ import {
   setValidationTriageStatus,
   type ResolveChunk,
   type ResolveChunkStatus,
+  type ResolveBlock,
   type ResolveFinding,
   type ResolveResult,
   type ResolveRoute,
@@ -140,6 +141,7 @@ export default function ResolveModal({
   const [assistant, setAssistant] = useState<Assistant>(() => readAdvisoryAssistant());
   const [phaseOverride, setPhaseOverride] = useState<Phase | null>(null);
   const [tab, setTab] = useState<MainTab | null>(null);
+  const [planAnyway, setPlanAnyway] = useState(false);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -149,8 +151,8 @@ export default function ResolveModal({
   }
 
   const query = useQuery({
-    queryKey: ["resolve", workspace.id, scope ?? "all", assistant, phaseOverride ?? "auto"],
-    queryFn: () => getResolve(workspace.id, scope, assistant, phaseOverride ?? undefined),
+    queryKey: ["resolve", workspace.id, scope ?? "all", assistant, phaseOverride ?? "auto", planAnyway],
+    queryFn: () => getResolve(workspace.id, scope, assistant, phaseOverride ?? undefined, planAnyway),
     refetchInterval: 5000,
   });
   const data = query.data;
@@ -235,12 +237,12 @@ export default function ResolveModal({
           <div className="flex items-center gap-1">
             <button
               type="button"
-              title="Refresh findings: runs Final Summary, which merges the latest Validation gate reports and AI review into one result (Tool-Verified / Exception / AI-Verified / Human-Needs-Review). It is mechanical - no AI runs and nothing is changed. Then it reloads this plan. Use it after you re-run Validation or the AI review."
+              title="Refresh findings: runs Final Summary, which merges the latest Validation gate reports and AI review into one result (Tool-Verified / Exception / AI-Verified / Human-Needs-Review). It is mechanical - no AI runs and nothing is changed. This already happens by itself when a validation or a review changes; press it to force it now."
               className="cursor-pointer rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
               onClick={() => summaryMutation.mutate()}
-              disabled={summaryMutation.isPending}
+              disabled={summaryMutation.isPending || data?.refresh.state === "refreshing"}
             >
-              {summaryMutation.isPending ? "Refreshing..." : "Refresh findings"}
+              {summaryMutation.isPending || data?.refresh.state === "refreshing" ? "Refreshing..." : "Refresh findings"}
             </button>
             <button
               type="button"
@@ -313,6 +315,7 @@ export default function ResolveModal({
 
               {activeTab === "plan" && (
                 <>
+                  {data.blocked && <BlockedNotice block={data.blocked} onPlanAnyway={() => setPlanAnyway(true)} />}
                   <p className="mb-2 text-xs text-gray-600">
                     Review each chunk (click a row or <strong>Details</strong> for what it does and its
                     impact), then <strong>Approve</strong> or <strong>Skip</strong>. Approved so far:{" "}
@@ -388,7 +391,9 @@ export default function ResolveModal({
                   </div>
                   <p className="mb-2 text-xs text-gray-600">{invocation.line}</p>
 
-                  {data.findingsCount === 0 && chunks.length === 0 ? (
+                  {data.blocked ? (
+                    <BlockedNotice block={data.blocked} onPlanAnyway={() => setPlanAnyway(true)} />
+                  ) : data.findingsCount === 0 && chunks.length === 0 ? (
                     <p className="mb-3 rounded border border-gray-200 bg-gray-50 p-3 text-gray-600">
                       No open validation findings. Run Validation (and its AI review) first.
                     </p>
@@ -435,6 +440,42 @@ export default function ResolveModal({
           onSetStatus={(status) => chunkMutation.mutate({ chunkId: detailChunk.id, status })}
           onClose={() => setDetailId(null)}
         />
+      )}
+    </div>
+  );
+}
+
+function BlockedNotice({ block, onPlanAnyway }: { block: ResolveBlock; onPlanAnyway: () => void }) {
+  const tone =
+    block.code === "refresh-failed"
+      ? "border-red-300 bg-red-50 text-red-900"
+      : block.code === "refreshing"
+        ? "border-blue-200 bg-blue-50 text-blue-900"
+        : "border-amber-300 bg-amber-50 text-amber-900";
+  const title =
+    block.code === "refreshing"
+      ? "Updating findings..."
+      : block.code === "refresh-failed"
+        ? "Findings could not be refreshed"
+        : "Run the Validation AI review first";
+  return (
+    <div role="status" className={`mb-3 rounded border p-3 text-xs ${tone}`}>
+      <p className="text-sm font-semibold">{title}</p>
+      <p className="mt-1">{block.message}</p>
+      {block.code === "needs-ai-review" && (
+        <>
+          <p className="mt-2">
+            Planning now would only produce placeholders for these findings, and the plan would go
+            out of date as soon as the review is written.
+          </p>
+          <button
+            type="button"
+            className="mt-2 cursor-pointer rounded border border-amber-600 bg-white px-2 py-0.5 font-medium text-amber-800 hover:bg-amber-100"
+            onClick={onPlanAnyway}
+          >
+            Plan anyway
+          </button>
+        </>
       )}
     </div>
   );

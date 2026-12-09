@@ -82,10 +82,11 @@ function planFrame(
     rules: ({ ws, genOut }) => {
       const dir = path.join(genOut, "resolve");
       return [
+        `0. FIRST read ${path.join(dir, "findings.json")} and check two fields. If "summaryStale" is not empty, the validation summary is older than the latest review: write NO plan and tell the user the findings are refreshing (the app does this by itself; "Refresh findings" forces it), then try again. If "unreviewed" is not empty, some findings have no AI review verdict yet: write NO plan, list those packages, and tell the user to run the Validation AI review for them first. Only continue when both are empty, or when the user told you in this chat to plan before the review.`,
         scoped
           ? `1. Read ONLY ${path.join(dir, "context", `${scope}.md`)} and the findings in ${path.join(dir, "findings.json")} whose "package" is ${scope}. Open an evidence file (validator packet, work packet, fill, generated code) only when a finding points at it and you need it.`
           : `1. Read ONLY ${path.join(dir, "context")}\\*.md and ${path.join(dir, "findings.json")}. Open an evidence file (validator packet, work packet, fill, generated code) only when a finding points at it and you need it.`,
-        "2. You decide how to RESOLVE a finding, not whether the generated code matches SSIS. If a finding has no AI verdict (tier 2 \"none yet\"), its chunk is route rerun-review. Do not judge it yourself.",
+        "2. You decide how to RESOLVE a finding, not whether the generated code matches SSIS. If a finding has no AI verdict (tier 2 \"none yet\") and the user told you to plan anyway, its chunk is route rerun-review. Do not judge it yourself.",
         scoped
           ? `3. Write RESOLVE-PLAN.md (for the human, one section per chunk) and plan.json in ${dir}. plan.json is shared by every package: APPEND the chunks for ${scope} and replace only existing chunks whose package is ${scope}. Never delete, edit or reorder another package's chunks. Every chunk starts "pending".`
           : `3. Write RESOLVE-PLAN.md (for the human, one section per chunk) and plan.json in ${dir}. Every chunk starts "pending".`,
@@ -151,6 +152,7 @@ function implementFrame(
         scoped
           ? `1. Implement ONLY chunks whose status is "approved" and whose package is ${scope} in ${path.join(dir, "plan.json")}. Ignore every other chunk.`
           : `1. Implement ONLY chunks whose status is "approved" in ${path.join(dir, "plan.json")}. Ignore every other chunk, even if it looks obvious.`,
+        `1b. FIRST compare "inputHash" in ${path.join(dir, "findings.json")} with "inputHash" in ${path.join(dir, "plan.json")}. If they differ, the findings changed after this plan was made, so its approvals were given against different evidence: implement NOTHING, and tell the user to run the plan phase again.`,
         "2. One chunk at a time, in the order listed. Finish and verify a chunk before starting the next.",
         "3. " + routeRules(ws.fillsPath, dir)[0],
         ...routeRules(ws.fillsPath, dir).slice(1),
@@ -164,7 +166,7 @@ function implementFrame(
         "9b. Coverage commands (run after the build and tests pass, and again at the end):",
         ...stepLines(ws, "coverage", approvedPackages),
         "9c. If you are blocked or unsure (an ambiguous fix, a missing value only the user knows, a command that cannot run), ASK the user in this chat and wait for the answer, then continue. Do not guess and do not stop silently.",
-        "10. Do NOT run the Validation AI review or final-summary yourself: the AI review must stay independent of the AI that made the fix. End by telling the user the ONE remaining step: run the Validation AI review, then final-summary, and check the Validation page. A finding is fixed only when it stops being reported there.",
+        "10. Do NOT run the Validation AI review yourself: it must stay independent of the AI that made the fix. The app refreshes the findings by itself once the review is written. End by telling the user the ONE remaining step: run the Validation AI review, then check the Validation page. A finding is fixed only when it stops being reported there.",
       ];
     },
     execution: () => implementExecution(assistant),

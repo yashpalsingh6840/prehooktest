@@ -33,6 +33,7 @@ export const STEPS = [
   "ai-context",
   "final-summary",
   "validation",
+  "rebuild",
   "all",
 ] as const;
 
@@ -53,6 +54,8 @@ export type ResolvedCommand = {
   /** Extra environment variables for this process only (e.g. the benchmark database login). */
   env?: Record<string, string>;
   bootstrap?: boolean;
+  /** In a chain (Apply & Build): a failed status here ends the run, so later steps never run on a broken build. */
+  haltOnFail?: boolean;
   /** Set on a publish bootstrap: builds the commands to run once it succeeds (the
    * published exe now exists, so the real step resolves to it instead of dotnet run). */
   rebuild?: () => ResolvedCommand[];
@@ -89,6 +92,7 @@ export function outputFolderForStep(ws: Workspace, step: Step): string {
     case "apply-tests":
     case "build":
     case "coverage":
+    case "rebuild":
       return path.join(genOut(ws), "generate");
     case "advisory":
       return path.join(genOut(ws), "advisory");
@@ -266,12 +270,26 @@ export function buildCommands(
     case "validation":
       return [
         ...validatorBootstrap(),
-        // Final Summary is deliberately not here: it runs after the AI review.
+        // Final Summary closes each package's chain so the findings are current as soon as the
+        // gates finish. It is a mechanical merge of what is on disk; once the AI review is
+        // written later, the app runs it again by itself (see summaryRefresh.ts).
         ...targetPackages(ws, pkg).flatMap((p) => [
           validatorCommand(ws, "validate", p),
           validatorCommand(ws, "ai-context", p),
+          validatorCommand(ws, "final-summary", p),
         ]),
       ];
+    case "rebuild": {
+      // Apply & Build: put the fills and tests in place, build, then run the tests with coverage.
+      // Each keeps its own step so its exit code is read by its own rules. A failed step ends the
+      // chain: coverage on a broken build would report numbers that mean nothing.
+      const publish = opts.allowPublish === false ? null : publishBootstrap(ws, "apply-fills", pkg);
+      if (publish) return [{ ...publish, step: "rebuild", rebuild: () => buildCommands(ws, step, pkg, { allowPublish: false }) }];
+      return (["apply-fills", "apply-tests", "build", "coverage"] as Step[]).map((s) => ({
+        ...buildPhase1Command(ws, s, pkg),
+        haltOnFail: true,
+      }));
+    }
     default: {
       const publish = opts.allowPublish === false ? null : publishBootstrap(ws, step, pkg);
       if (publish) return [publish];

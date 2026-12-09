@@ -105,6 +105,7 @@ export const STEPS = [
   "ai-context",
   "final-summary",
   "validation",
+  "rebuild",
   "all",
 ] as const;
 
@@ -844,7 +845,17 @@ export type ResolveResult = {
   };
   stale: boolean;
   staleReason: string | null;
+  /** Why the Plan prompt is not offered yet (findings refreshing, or no AI review verdict), or null. */
+  blocked: ResolveBlock | null;
+  /** Whether the validation summary the findings are read from is current. */
+  refresh: { state: "fresh" | "refreshing" | "waiting" | "failed"; message: string | null; runId: string | null; packages: string[] };
   findings: ResolveFinding[];
+};
+
+export type ResolveBlock = {
+  code: "refreshing" | "refresh-failed" | "needs-ai-review";
+  message: string;
+  packages: { name: string; count: number }[];
 };
 
 export function getResolve(
@@ -852,10 +863,12 @@ export function getResolve(
   pkg?: string | null,
   assistant: "claude" | "copilot" = "claude",
   phase?: "plan" | "implement",
+  allowUnreviewed = false,
 ): Promise<ResolveResult> {
   const params = new URLSearchParams({ assistant });
   if (pkg) params.set("package", pkg);
   if (phase) params.set("phase", phase);
+  if (allowUnreviewed) params.set("allowUnreviewed", "1");
   return fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/resolve?${params}`).then((r) =>
     handle<ResolveResult>(r),
   );

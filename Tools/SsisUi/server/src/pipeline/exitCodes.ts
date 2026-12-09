@@ -102,6 +102,9 @@ export function interpretExitCode(step: Step, code: number | null): RunStatus {
     case "ai-context":
     case "final-summary":
       return "failed";
+    case "rebuild":
+      // Each command in the chain is read by its own step; this only covers a failed publish bootstrap.
+      return "failed";
     case "validation":
     case "all":
       // Run-Pipeline.ps1 already makes its own step-by-step judgment calls
@@ -207,6 +210,8 @@ export function describeStatus(
       return `Building the Tier-2 evidence packet failed (exit code ${code}) -- check the log.`;
     case "final-summary":
       return `Building the final summary failed (exit code ${code}) -- was Validate run first for this package? Check the log.`;
+    case "rebuild":
+      return `Apply & Build could not start (exit code ${code}) -- check the log.`;
     case "validation":
       return "At least one validation step reported findings or failed -- open each package's Validation page, or the log, for detail.";
     case "all":
@@ -214,4 +219,9 @@ export function describeStatus(
     default:
       return `Exit code ${code}.`;
   }
+}
+
+/** Whether a finished command ends its chain: a failed bootstrap, or a failed step in an Apply & Build chain. */
+export function endsChain(cmd: { bootstrap?: boolean; haltOnFail?: boolean }, status: RunStatus): boolean {
+  return (cmd.bootstrap === true || cmd.haltOnFail === true) && status === "failed";
 }

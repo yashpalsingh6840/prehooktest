@@ -194,3 +194,41 @@ export function validationStatus(outputPath: string): {
     finalSummary: at(summaryFiles),
   };
 }
+
+export type SummaryFreshness = {
+  package: string;
+  /** "missing": gates exist but no final summary yet. "older": a gate report, the evidence packet or
+   * the AI review was written after the final summary, so the summary does not include it. */
+  reason: "missing" | "older";
+  /** Newest input file time (ms since epoch). Identifies this staleness for retry bookkeeping. */
+  inputsAt: number;
+};
+
+function mtimeMs(file: string): number | null {
+  try {
+    return fs.statSync(file).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Packages whose final summary does not reflect their latest gate reports, evidence packet or AI review.
+ * The Resolve findings are read from the final summary, so a summary older than the AI review makes the
+ * findings claim "no AI verdict yet" even though one exists. Packages with no gates are never stale.
+ */
+export function staleSummaries(outputPath: string): SummaryFreshness[] {
+  const out: SummaryFreshness[] = [];
+  for (const pkg of listValidatedPackages(outputPath)) {
+    const files = packageFiles(outputPath, pkg);
+    const inputs = [files.gate(1), files.gate(2), files.gate(3), files.packet, files.aiReview]
+      .map(mtimeMs)
+      .filter((t): t is number => t !== null);
+    if (inputs.length === 0) continue;
+    const inputsAt = Math.max(...inputs);
+    const summaryAt = mtimeMs(files.finalSummary);
+    if (summaryAt === null) out.push({ package: pkg, reason: "missing", inputsAt });
+    else if (summaryAt < inputsAt) out.push({ package: pkg, reason: "older", inputsAt });
+  }
+  return out;
+}

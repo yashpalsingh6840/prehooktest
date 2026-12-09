@@ -123,8 +123,13 @@ export function renderPackageContext(pkg: string, findings: ResolveFinding[]): s
   return lines.join("\n");
 }
 
-/** Writes `<gen>/resolve/context/<Package>.md` and `<gen>/resolve/findings.json`; returns the context. */
-export function writeResolveContext(p: ResolvePaths): ResolveContext {
+/**
+ * Writes `<gen>/resolve/context/<Package>.md` and `<gen>/resolve/findings.json`; returns the context.
+ * `summaryStale` names packages whose final summary is older than their latest AI review; `unreviewed`
+ * lists findings with no AI verdict. An assistant run straight from a slash command (not through the
+ * UI) reads both and must not plan while either is non-empty.
+ */
+export function writeResolveContext(p: ResolvePaths, extra: { summaryStale?: string[] } = {}): ResolveContext {
   const ctx = buildResolveContext(p);
   const dir = path.join(p.genOut, "resolve");
   const ctxDir = path.join(dir, "context");
@@ -138,7 +143,16 @@ export function writeResolveContext(p: ResolvePaths): ResolveContext {
   }
   fs.writeFileSync(
     path.join(dir, "findings.json"),
-    JSON.stringify({ inputHash: ctx.inputHash, findings: ctx.findings }, null, 2),
+    JSON.stringify(
+      {
+        inputHash: ctx.inputHash,
+        summaryStale: extra.summaryStale ?? [],
+        unreviewed: ctx.findings.filter((f) => f.category === "unreviewed").map((f) => f.key),
+        findings: ctx.findings,
+      },
+      null,
+      2,
+    ),
     "utf8",
   );
   return ctx;

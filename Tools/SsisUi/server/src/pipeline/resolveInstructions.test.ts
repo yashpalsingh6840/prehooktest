@@ -94,3 +94,20 @@ test("implement prompt with nothing approved says so", () => {
   const body = buildResolveInstructions(ws, GEN, "implement", sum, undefined, "claude").body;
   assert.match(body, /No chunks are approved/);
 });
+
+test("plan prompt checks findings.json first: no plan while the summary is stale or findings are unreviewed", () => {
+  const sum = summarizeResolve(["A", "B"], findings, null);
+  const body = buildResolveInstructions(ws, GEN, "plan", sum, undefined, "claude").body;
+  assert.match(body, /0\. FIRST read D:\\out\\gen\\resolve\\findings\.json/);
+  assert.match(body, /"summaryStale" is not empty/);
+  assert.match(body, /"unreviewed" is not empty/);
+  assert.match(body, /write NO plan/);
+});
+
+test("implement prompt refuses a plan whose findings hash no longer matches", () => {
+  const sum = summarizeResolve(["A"], findings, plan([{ status: "approved" }]));
+  const body = buildResolveInstructions(ws, GEN, "implement", sum, undefined, "claude").body;
+  assert.match(body, /compare "inputHash" in D:\\out\\gen\\resolve\\findings\.json with "inputHash" in D:\\out\\gen\\resolve\\plan\.json/);
+  assert.match(body, /implement NOTHING/);
+  assert.doesNotMatch(body, /then final-summary/);
+});

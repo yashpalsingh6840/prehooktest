@@ -7,6 +7,9 @@ import { parseAdvisoryAssistant } from "../pipeline/advisoryInstructions.js";
 import { listPackages } from "../pipeline/commands.js";
 import { resolveScope, scopeChunks } from "../pipeline/advisoryScope.js";
 import { writeResolveContext } from "../pipeline/resolveContext.js";
+import { ensureFreshSummary } from "../pipeline/summaryRefresh.js";
+import { getRun, listRuns, startRun } from "../pipeline/runner.js";
+import { blockedBody, computeResolveBlock, planAnywayNote } from "../pipeline/resolveGate.js";
 import {
   buildResolveInstructions,
   summarizeResolve,
@@ -35,6 +38,7 @@ const ChunkStatusBody = z.object({ status: z.enum(["pending", "approved", "skipp
 // Optional `?package=Name` scopes the prompt, counts and plan to one package; absent = every package.
 // Optional `?assistant=claude|copilot` (default claude) picks the Execution guidance.
 // Optional `?phase=plan|implement` overrides the automatic choice (implement once a chunk in scope is approved).
+// Optional `?allowUnreviewed=1` lets the Plan prompt through while findings still lack an AI review verdict.
 router.get("/", (req, res) => {
   const ws = requireWorkspace(req, res);
   if (!ws) return;
@@ -50,8 +54,15 @@ router.get("/", (req, res) => {
   }
 
   const gen = genOut(ws.outputPath);
+  // The findings come from the final summary, which goes stale when an AI review or a re-validation
+  // lands after it. Bring it up to date here (once per change) rather than rely on a button press.
+  const scopeQuery = typeof req.query.package === "string" && req.query.package ? req.query.package : null;
+  const refresh = ensureFreshSummary(ws, { startRun, getRun, listRuns }, scopeQuery ? (p) => p === scopeQuery : undefined);
   // Rebuilt on every request so the findings (and inputHash) are never older than the Validation page.
-  const ctx = writeResolveContext({ outputPath: ws.outputPath, genOut: gen, fillsPath: ws.fillsPath });
+  const ctx = writeResolveContext(
+    { outputPath: ws.outputPath, genOut: gen, fillsPath: ws.fillsPath },
+    { summaryStale: refresh.stale.map((s) => s.package) },
+  );
   const planState = readResolvePlan(gen);
   const allChunks = planState.plan?.chunks ?? [];
 
@@ -73,7 +84,16 @@ router.get("/", (req, res) => {
   const summary = summarizeResolve(names, ctx.findings, planState.plan).filter(
     (p) => p.open.new + p.open.unreviewed + p.open.known > 0 || p.pending + p.approved > 0,
   );
-  const instructions = buildResolveInstructions(ws, gen, phase, summary, scope ?? undefined, assistant);
+  const scopedFindings = scope === null ? ctx.findings : (ctx.byPackage.get(scope) ?? []);
+  const block = computeResolveBlock({
+    phase,
+    refresh,
+    findings: scopedFindings,
+    allowUnreviewed: req.query.allowUnreviewed === "1",
+  });
+  const built = buildResolveInstructions(ws, gen, phase, summary, scope ?? undefined, assistant);
+  const anywayNote = !block && phase === "plan" && req.query.allowUnreviewed === "1" ? planAnywayNote(scopedFindings) : null;
+  const instructions = block ? { ...built, body: blockedBody(block) } : anywayNote ? { ...built, body: built.body + anywayNote } : built;
 
   const stale = planState.plan?.inputHash !== undefined && planState.plan.inputHash !== ctx.inputHash;
   res.json({
@@ -85,12 +105,14 @@ router.get("/", (req, res) => {
     planTotal: allChunks.length,
     packages: summary,
     instructions,
+    blocked: block,
+    refresh: { state: refresh.state, message: refresh.message, runId: refresh.runId, packages: refresh.stale.map((x) => x.package) },
     stale,
     staleReason: stale
       ? "plan.json was built from earlier validation findings: they have changed since. Re-run the plan phase before approving more chunks."
       : null,
     // The findings themselves, so the popup can show what a chunk answers and record an accept.
-    findings: scope === null ? ctx.findings : (ctx.byPackage.get(scope) ?? []),
+    findings: scopedFindings,
   });
 });
 

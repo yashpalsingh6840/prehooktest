@@ -30,12 +30,16 @@ below.
 
 ## Phase `plan` -- write the plan, then STOP
 
+Before anything else read `<gen>/resolve/findings.json`. If `summaryStale` is not empty the validation summary is older than the latest review: write **no plan**, tell the user the findings are refreshing (the app does this by itself; "Refresh findings" forces it) and try again. If `unreviewed` is not empty some findings have no AI review verdict yet: write **no plan**, list those packages and tell the user to run the Validation AI review for them first. Continue only when both are empty, or when the user told you in this chat to plan before the review.
+
 Read only `<gen>/resolve/context/<package>.md` and `<gen>/resolve/findings.json`. Write
 `<gen>/resolve/RESOLVE-PLAN.md` and `<gen>/resolve/plan.json`, every chunk `"pending"`, copying
 `inputHash` from `findings.json`. Report the chunk count by route and model and any finding left
 out. **Then stop.**
 
 ## Phase `implement` -- approved chunks only
+
+Before any chunk, compare `inputHash` in `findings.json` with `inputHash` in `plan.json`. If they differ the findings changed after this plan was made, so its approvals were given against different evidence: implement **nothing** and tell the user to run the plan phase again.
 
 Select chunks with `status: approved` (and the given package). For each, in order, start ONE
 subagent with the Agent tool on the chunk's `model` (haiku or sonnet); give it the chunk's

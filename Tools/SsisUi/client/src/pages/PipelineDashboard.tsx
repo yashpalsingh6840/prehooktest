@@ -44,7 +44,8 @@ const STEP_LABELS: Record<Step, string> = {
   validate: "Validate",
   "ai-context": "Evidence Packets",
   "final-summary": "Final Summary",
-  validation: "Run Validate + Packets",
+  validation: "Run Validation",
+  rebuild: "Apply & Build",
   all: "Run Phase 1",
 };
 
@@ -88,7 +89,7 @@ const PHASES: { id: "phase1" | "phase2"; title: string; blurb: string; cards: Ca
     id: "phase2",
     title: "Phase 2 - Validation",
     blurb: "Checks each generated package against its .dtsx and summarises what still needs a human.",
-    // Final Summary has no card: the Resolve card's "Refresh findings" button runs it.
+    // Final Summary has no card: it runs with Validation and again by itself when a review lands.
     cards: ["validate", "ai-context", "ai-review", "resolve"],
   },
 ];
@@ -189,7 +190,7 @@ const STEP_INFO: Record<
       "Packages the findings the gates could not settle on their own into a Tier-2 evidence packet (<Package>.ai-context.md) for AI review. Pure extraction -- no AI runs here.",
     output: "gate_reports\\<Package>\\ai_context\\",
     prereq: "Validate must have run first.",
-    next: "Hand each packet to an AI review (see the AI Review card), then open Resolve and press Refresh findings.",
+    next: "Hand each packet to an AI review (see the AI Review card). The findings update by themselves when the review is written.",
   },
   "final-summary": {
     what:
@@ -200,10 +201,17 @@ const STEP_INFO: Record<
   },
   validation: {
     what:
-      "Runs Validate and Evidence Packets for every package in order. Final Summary is left out on purpose: it runs after the AI review, from Refresh findings in the Resolve box. The AI review itself needs an AI session.",
+      "Runs Validate, Evidence Packets and Final Summary for every package in order. The AI review itself needs an AI session; once its result is written, Final Summary runs again by itself so the findings are current.",
     output: "gate_reports\\ (gates and packets, per package)",
     prereq: "Generate must have run first.",
-    next: "Then do the AI review for each package that has a packet, and press Refresh findings in the Resolve box again.",
+    next: "Then do the AI review for each package that has a packet. The findings update by themselves when the review is written.",
+  },
+  rebuild: {
+    what:
+      "One click after a fill or test file has been written: Apply Fills, Apply Tests, Build, then Coverage (which runs each package's tests). A failed step stops the chain, so Coverage never runs on a broken build.",
+    output: "gen\\generate\\ (the same places each step writes on its own)",
+    prereq: "Generate must have run first.",
+    next: "Check Coverage. If a step stopped, open its log. Then re-run Validation if the change should affect it.",
   },
   all: {
     what:
@@ -373,8 +381,8 @@ export default function PipelineDashboard({
               <strong>Validate</strong> compares the generated output against the validation
               reference, <strong>Evidence Packets</strong> builds the per-package packets an AI
               reviewer reads, <strong>AI Review</strong> records that review, and{" "}
-              <strong>Resolve</strong> turns the findings into fixes. Its <strong>Refresh findings</strong> button
-              runs Final Summary after the AI review.
+              <strong>Resolve</strong> turns the findings into fixes. The findings refresh by
+              themselves whenever a validation or a review changes.
             </p>
           </>
         }
@@ -391,13 +399,24 @@ export default function PipelineDashboard({
             {/* Title and its group Run button sit together; the blurb goes on its own line. */}
             <div className="mb-1 flex items-center gap-3">
               <h3 className="text-sm font-semibold">{phase.title}</h3>
+              {phase.id === "phase1" && (
+                <button
+                  type="button"
+                  onClick={() => runMutation.mutate({ step: "rebuild" })}
+                  disabled={anyRunning || (!!stepStatus && !stepStatus.done.generate)}
+                  title={STEP_INFO.rebuild.what}
+                  className="shrink-0 cursor-pointer rounded border border-teal-500 bg-white px-2 py-0.5 text-xs font-medium text-teal-700 shadow-sm hover:bg-teal-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {STEP_LABELS.rebuild}
+                </button>
+              )}
               {phase.id === "phase2" && (
                 <button
                   type="button"
                   onClick={() => runMutation.mutate({ step: "validation" })}
                   disabled={anyRunning || !!blockedReason}
                   aria-label={STEP_LABELS.validation}
-                  title={`${STEP_LABELS.validation}: runs Validate and Evidence Packets for every package. Press Refresh findings in the Resolve box after the AI review.`}
+                  title={`${STEP_LABELS.validation}: runs Validate, Evidence Packets and Final Summary for every package. After the AI review is written the findings refresh by themselves.`}
                   className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-teal-500 bg-white text-teal-700 shadow-sm hover:bg-teal-50 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <svg viewBox="0 0 20 20" fill="currentColor" className="h-2.5 w-2.5" aria-hidden="true">
@@ -421,7 +440,7 @@ export default function PipelineDashboard({
                         what: "Runs in Claude or Copilot, not in this app. Open the instructions, paste them into your assistant, then press Done here. The assistant judges each package's evidence packet and writes an advisory review beside it.",
                         output: `${workspace.outputPath}\\gate_reports\\<Package>\\ai_context\\<Package>.ai-review.json`,
                         prereq: "Evidence Packets must have run first.",
-                        next: "Open Resolve and press Refresh findings afterwards, so the review is folded into the rollup.",
+                        next: "The findings refresh by themselves once the review is written. Then open Resolve to plan the fixes.",
                       }}
                       blockedReason={blockedReason}
                       actionLabel={allReviewed ? "Review again" : "Open AI review"}
@@ -453,7 +472,7 @@ export default function PipelineDashboard({
                       onOpen={() => setShowResolve(true)}
                       refresh={{
                         title:
-                          "Refresh findings: re-reads the latest Validation results and AI review and merges them into one summary (runs Final Summary). No AI runs and nothing is changed. Press it after you re-run Validation or the AI review so the open-findings count here is current.",
+                          "Refresh findings: re-reads the latest Validation results and AI review and merges them into one summary (runs Final Summary). No AI runs and nothing is changed. This already happens by itself when a review or validation changes; press it to force it now.",
                         pending: refreshFindingsMutation.isPending || anyRunning,
                         onClick: () => refreshFindingsMutation.mutate(),
                       }}
