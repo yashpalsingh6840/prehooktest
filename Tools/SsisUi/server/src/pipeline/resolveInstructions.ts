@@ -114,12 +114,12 @@ function planFrame(
 }
 
 /** The deterministic validator stages (validate, ai-context) for the packages being resolved, as shell lines. */
-function revalidateLines(ws: Workspace, packages: string[]): string[] {
+function stepLines(ws: Workspace, step: "validation" | "coverage", packages: string[]): string[] {
   const lines: string[] = [];
   const q = (s: string) => (/\s/.test(s) ? `"${s}"` : s);
   for (const name of packages) {
     try {
-      for (const c of buildCommands(ws, "validation", name, { allowPublish: false })) {
+      for (const c of buildCommands(ws, step, name, { allowPublish: false })) {
         if (c.bootstrap) continue;
         lines.push(`   - (in ${c.cwd ?? "the workspace"}) ${[c.command, ...c.args].map(q).join(" ")}`);
       }
@@ -155,12 +155,15 @@ function implementFrame(
         "3. " + routeRules(ws.fillsPath, dir)[0],
         ...routeRules(ws.fillsPath, dir).slice(1),
         "4. Chunks on routes accept, validator-rule and rerun-review are completed by a person (the Resolve popup or the Validation page). Leave them untouched and list them in your report.",
-        `5. You run the follow-up steps yourself with your shell tool. Do NOT ask the user to run them, and do not report "not built" or "not tested". After a fill or decision chunk: run \`${applyCommand}\`; if the chunk also wrote or changed a test (a file under the fills Tests or TestData folder), run \`${ssisxCommandLine(ws, genOut, "apply-tests")}\`; then build ${gen}\\Generated.slnx; then run the package's tests: dotnet test on ${gen}\\<Package>.Tests --filter "Category!=Integration". If a command cannot run in your environment, say exactly which one and why.`,
+        `5. You run the follow-up steps yourself with your shell tool. Do NOT ask the user to run them, and do not report "not built" or "not tested". After a fill or decision chunk: run \`${applyCommand}\`; if the chunk also wrote or changed a test (a file under the fills Tests or TestData folder), run \`${ssisxCommandLine(ws, genOut, "apply-tests")}\`; then build ${gen}\\Generated.slnx; then run the package's tests: dotnet test on ${gen}\\<Package>.Tests --filter "Category!=Integration"; then run coverage for the package (commands under rule 9b) and compare its own-code coverage with before. If a command cannot run in your environment, say exactly which one and why.`,
         "6. Set the chunk's status to \"applied\" ONLY if what it wrote exists and (for fill/decision) the build is clean and the tests pass. Otherwise set \"failed\". In both cases write one line into the chunk's \"result\".",
         "7. STOP on the first failure. Do not continue to later chunks and do not widen a failed chunk's scope.",
         `8. ${NEVER_WRITE(genOut, ws.outputPath)}`,
         "9. When every chunk you are implementing is applied, re-run the deterministic Validation stages for each affected package, yourself, with these commands:",
-        ...revalidateLines(ws, approvedPackages),
+        ...stepLines(ws, "validation", approvedPackages),
+        "9b. Coverage commands (run after the build and tests pass, and again at the end):",
+        ...stepLines(ws, "coverage", approvedPackages),
+        "9c. If you are blocked or unsure (an ambiguous fix, a missing value only the user knows, a command that cannot run), ASK the user in this chat and wait for the answer, then continue. Do not guess and do not stop silently.",
         "10. Do NOT run the Validation AI review or final-summary yourself: the AI review must stay independent of the AI that made the fix. End by telling the user the ONE remaining step: run the Validation AI review, then final-summary, and check the Validation page. A finding is fixed only when it stops being reported there.",
       ];
     },
