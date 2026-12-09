@@ -195,6 +195,7 @@ export default function ResolveModal({
     onSuccess: () => {
       setActionError(null);
       refresh();
+      queryClient.invalidateQueries({ queryKey: ["artifacts", workspace.id] });
     },
     onError: (e: unknown) => setActionError(e instanceof Error ? e.message : String(e)),
   });

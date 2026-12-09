@@ -486,7 +486,7 @@ function PackageBanner({ data }: { data: PackageValidation }) {
   if (!data.finalSummary) {
     return (
       <div className="mb-3 rounded border border-gray-200 bg-gray-50 p-3 text-sm text-gray-600">
-        Final summary not run yet -- run Final Summary on the Pipeline page to see what needs review.
+        Final summary not run yet -- press Refresh findings on the Resolve findings card (Pipeline page) to see what needs review.
       </div>
     );
   }
@@ -558,7 +558,7 @@ type PackageValidationBuckets = {
 function RollupTab({ data }: { data: PackageValidation }) {
   if (!data.finalSummary) {
     return (
-      <EmptyState message="No final summary yet -- run Final Summary on the Pipeline page after Validate." />
+      <EmptyState message="No final summary yet -- press Refresh findings on the Resolve findings card (Pipeline page) after Validate." />
     );
   }
   return (

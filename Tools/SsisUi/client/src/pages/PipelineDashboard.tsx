@@ -287,6 +287,7 @@ export default function PipelineDashboard({
       queryClient.invalidateQueries({ queryKey: ["runs", workspace.id] });
       queryClient.invalidateQueries({ queryKey: ["resolve", workspace.id] });
       queryClient.invalidateQueries({ queryKey: ["step-status", workspace.id] });
+      queryClient.invalidateQueries({ queryKey: ["artifacts", workspace.id] });
     },
   });
 
