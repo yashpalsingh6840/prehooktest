@@ -19,6 +19,9 @@ export const RESOLVE_ROUTES = [
 ] as const;
 export type ResolveRoute = (typeof RESOLVE_ROUTES)[number];
 
+// The AI often writes `null` for a field that does not apply; treat null like absent.
+const opt = <T extends z.ZodTypeAny>(s: T) => s.nullish().transform((v) => v ?? undefined);
+
 const ChunkSchema = z.object({
   id: z.string().min(1),
   title: z.string(),
@@ -32,12 +35,12 @@ const ChunkSchema = z.object({
   instruction: z.string().default(""),
   verification: z.string().default(""),
   /** For route "accept": the written reason a human is asked to approve. */
-  proposedNote: z.string().optional(),
+  proposedNote: opt(z.string()),
   /** For route "validator-rule": a TriageRule-shaped object the human copies into the rules file. */
-  proposedRule: z.record(z.unknown()).optional(),
+  proposedRule: opt(z.record(z.unknown())),
   status: z.enum(["pending", "approved", "skipped", "applied", "failed"]),
   /** Written by the AI when it applies or fails the chunk. */
-  result: z.string().optional(),
+  result: opt(z.string()),
 });
 
 const PlanSchema = z.object({

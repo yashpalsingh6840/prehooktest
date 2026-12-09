@@ -65,3 +65,14 @@ test("updateResolveChunkStatus refuses an applied chunk and an unknown one", () 
   const none = updateResolveChunkStatus(fs.mkdtempSync(path.join(os.tmpdir(), "rplan-")), "c1", "approved");
   assert.equal(none.ok === false && none.reason, "no-plan");
 });
+
+test("parseResolvePlan treats null optional fields as absent", () => {
+  const r = parseResolvePlan(
+    JSON.stringify({ chunks: [{ ...chunk(), proposedNote: null, proposedRule: null, result: null }] }),
+  );
+  assert.equal(r.ok, true);
+  if (r.ok) {
+    assert.equal(r.plan.chunks[0].proposedNote, undefined);
+    assert.equal(r.plan.chunks[0].proposedRule, undefined);
+  }
+});

@@ -96,7 +96,7 @@ function planFrame(
         "9. STOP after writing RESOLVE-PLAN.md and plan.json. Do not implement any chunk in this phase. Wait for a human to approve chunks.",
         "",
         "plan.json shape:",
-        '{ "generatedAt": "<ISO time>", "inputHash": "<copied from findings.json>", "chunks": [ { "id", "title", "package", "findingKeys": [], "route": "fill|decision|accept|config|tool-gap|validator-rule|rerun-review", "model": "haiku|sonnet", "files": [], "instruction", "verification", "proposedNote", "proposedRule", "status": "pending" } ] }',
+        '{ "generatedAt": "<ISO time>", "inputHash": "<copied from findings.json>", "chunks": [ { "id", "title", "package", "findingKeys": [], "route": "fill|decision|accept|config|tool-gap|validator-rule|rerun-review", "model": "haiku|sonnet", "files": [], "instruction", "verification", "proposedNote", "proposedRule", "status": "pending" } ] }. Leave out proposedNote / proposedRule unless the route uses them; never write null.',
       ];
     },
     execution: () => planExecution(assistant),
