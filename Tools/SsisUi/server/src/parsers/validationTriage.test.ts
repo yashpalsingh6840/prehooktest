@@ -9,6 +9,7 @@ import {
   buildValidationTriage,
   classify,
   componentClassIds,
+  isDecided,
   isOmissionSubject,
   mergeItems,
   setTriageStatus,
@@ -181,6 +182,26 @@ test("a recorded decision is counted as decided, and goes stale when the finding
   assert.equal(t.items[0].status?.stale, true);
   assert.equal(t.decided, 0);
   assert.equal(t.counts.new, 1);
+});
+
+test("marking a finding fixed changes no count; the finding leaves the list only when it is no longer reported", () => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "triage-"));
+  const gr = path.join(out, "gate_reports", "P");
+  const gate1 = (findings: unknown[]) => write(path.join(gr, "gates", "P.gate1.json"), { package: "P", gate: 1, counts: {}, findings });
+  gate1([{ objectName: "SQL_X", verdict: "Mismatch" }]);
+  const gen = path.join(out, "gen");
+  const before = buildValidationTriage(out, gen);
+
+  assert.equal(setTriageStatus(out, gen, "P|SQL_X", "fixed", "changed the fill"), true);
+  const after = buildValidationTriage(out, gen);
+  assert.deepEqual(after.counts, before.counts);
+  assert.equal(after.decided, 0);
+  assert.equal(after.items[0].status?.status, "fixed");
+  assert.equal(isDecided(after.items[0]), false);
+
+  // The validator reports the same thing again: still counted. Once it stops reporting it, it is gone.
+  gate1([]);
+  assert.equal(buildValidationTriage(out, gen).counts.new, 0);
 });
 
 test("buildValidationTriage prefers final-summary humanNeedsReview when present", () => {

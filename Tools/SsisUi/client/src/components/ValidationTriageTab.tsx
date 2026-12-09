@@ -14,9 +14,9 @@ import ErrorState from "./ErrorState";
 
 type Filter = TriageCategory | "all" | "decided";
 
-/** A current (not stale) fixed/accepted decision takes a finding off the to-do list. */
+/** Only a current (not stale) accepted decision takes a finding off the to-do list; "fixed" is a note. */
 function isDecided(i: TriageItem): boolean {
-  return !!i.status && !i.status.stale && i.status.status !== "open";
+  return !!i.status && !i.status.stale && i.status.status === "accepted";
 }
 
 const CATEGORIES: { key: TriageCategory; label: string; pill: string; button: string }[] = [
@@ -244,18 +244,29 @@ function StatusPill({ item }: { item: TriageItem }) {
         {s.status === "fixed" ? "Fixed" : "Accepted"} (stale)
       </span>
     );
+  if (s.status === "fixed")
+    return (
+      <span
+        className="inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800"
+        title={(s.note ? `${s.note}
+
+` : "") + "Marked fixed, but the finding stays open until a re-validation stops reporting it."}
+      >
+        Marked fixed - re-validate
+      </span>
+    );
   return (
     <span
       className="inline-block rounded bg-green-100 px-1.5 py-0.5 text-[11px] font-medium text-green-800"
       title={s.note || undefined}
     >
-      {s.status === "fixed" ? "Fixed" : "Accepted"}
+      Accepted
     </span>
   );
 }
 
-/** Record a decision. "Fixed" = the emitter or fill was corrected (re-run Validation to confirm);
- * "Accepted" = a real, intended difference, which needs a written reason. */
+/** Record a decision. "Fixed" = a note that the emitter or fill was corrected; the finding stays open until
+ * Validation stops reporting it. "Accepted" = a real, intended difference, which needs a written reason. */
 function StatusEditor({ item, workspaceId }: { item: TriageItem; workspaceId: string }) {
   const queryClient = useQueryClient();
   const [note, setNote] = useState(item.status?.note ?? "");
@@ -285,9 +296,9 @@ function StatusEditor({ item, workspaceId }: { item: TriageItem; workspaceId: st
           disabled={mutation.isPending}
           onClick={() => mutation.mutate("fixed")}
           className="cursor-pointer rounded border border-gray-300 bg-white px-2 py-1 font-medium hover:bg-gray-50 disabled:opacity-50"
-          title="The generator or fill was corrected. Re-run Validation to confirm it now matches."
+          title="Leave a note that the generator or fill was corrected. The finding stays open until Validation no longer reports it."
         >
-          Mark fixed
+          Note as fixed
         </button>
         <button
           type="button"

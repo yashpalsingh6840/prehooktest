@@ -68,8 +68,8 @@ test("writeResolveContext writes a file per package and removes a resolved packa
   const json = JSON.parse(fs.readFileSync(path.join(w.gen, "resolve", "findings.json"), "utf8"));
   assert.equal(json.inputHash, ctx.inputHash);
 
-  setTriageStatus(w.out, w.gen, "P|SQL_X", "fixed", "n");
-  setTriageStatus(w.out, w.gen, "P|DER_Q", "fixed", "n");
+  setTriageStatus(w.out, w.gen, "P|SQL_X", "accepted", "n");
+  setTriageStatus(w.out, w.gen, "P|DER_Q", "accepted", "n");
   writeResolveContext({ outputPath: w.out, genOut: w.gen, fillsPath: w.fills });
   assert.equal(fs.existsSync(path.join(w.gen, "resolve", "context", "P.md")), false);
 });

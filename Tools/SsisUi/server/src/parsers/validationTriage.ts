@@ -111,7 +111,7 @@ export type ValidationTriage = {
   packages: string[];
   counts: Record<TriageCategory, number>;
   countsByPackage: Record<string, Record<TriageCategory, number>>;
-  /** Findings with a current fixed/accepted decision (not included in `counts`). */
+  /** Findings with a current accepted decision (not included in `counts`). A "fixed" mark does not count. */
   decided: number;
   items: TriageItem[];
   rulesSource: "default" | "workspace";
@@ -324,7 +324,7 @@ export function buildValidationTriage(outputPath: string, genOutPath: string): V
       a.package.localeCompare(b.package) ||
       a.objectName.localeCompare(b.objectName),
   );
-  // Counts are what is still outstanding: a current (not stale) fixed/accepted decision is
+  // Counts are what is still outstanding: a current (not stale) accepted decision is
   // counted under `decided` instead of its category.
   const counts = zero();
   const countsByPackage: Record<string, Record<TriageCategory, number>> = {};
@@ -365,8 +365,13 @@ export function writeValidationTriageSnapshot(outputPath: string, genOutPath: st
   }
 }
 
+/**
+ * Only a current "accepted" decision (which carries a written reason) takes a finding off the to-do
+ * list. "Fixed" is a note that someone believes the cause was corrected; the finding stays counted until
+ * a re-validation stops reporting it. Otherwise a fix that did nothing would hide a real difference.
+ */
 export function isDecided(it: TriageItem): boolean {
-  return !!it.status && !it.status.stale && it.status.status !== "open";
+  return !!it.status && !it.status.stale && it.status.status === "accepted";
 }
 
 const STATUS_FILE = "validation-triage-status.json";
