@@ -105,7 +105,7 @@ export function listValidatedPackages(outputPath: string): string[] {
   }
 }
 
-function packageFiles(outputPath: string, pkg: string) {
+export function packageFiles(outputPath: string, pkg: string) {
   const dir = path.join(gateReportsRoot(outputPath), pkg);
   return {
     gate: (g: GateNumber) => path.join(dir, "gates", `${pkg}.gate${g}.json`),

@@ -103,6 +103,8 @@ export type TriageStatusEntry = {
   note: string;
   signature: string;
   updatedAt: string;
+  /** Who recorded it (the name entered in the app). Absent on entries from before names were recorded. */
+  by?: string;
 };
 
 export type TriageStatus = TriageStatusEntry & { stale: boolean };
@@ -398,11 +400,12 @@ export function setTriageStatus(
   key: string,
   status: TriageStatusValue,
   note: string,
+  by?: string,
 ): boolean {
   const item = buildValidationTriage(outputPath, genOutPath).items.find((i) => i.key === key);
   if (!item) return false;
   const all = readTriageStatuses(outputPath);
-  all[key] = { status, note, signature: triageSignature(item), updatedAt: new Date().toISOString() };
+  all[key] = { status, note, signature: triageSignature(item), updatedAt: new Date().toISOString(), ...(by ? { by } : {}) };
   fs.writeFileSync(path.join(outputPath, STATUS_FILE), JSON.stringify(all, null, 2));
   return true;
 }

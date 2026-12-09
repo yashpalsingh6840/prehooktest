@@ -43,11 +43,22 @@ const ChunkSchema = z.object({
   result: opt(z.string()),
 });
 
+/** Recorded when the plan was made while some findings had no AI review verdict yet ("Plan anyway"). */
+const PlannedWithUnreviewedSchema = z.object({
+  keys: z.array(z.string()),
+  by: z.string(),
+  at: z.string(),
+  reason: z.string(),
+  scope: z.string().nullish().transform((v) => v ?? null),
+});
+export type PlannedWithUnreviewed = z.infer<typeof PlannedWithUnreviewedSchema>;
+
 const PlanSchema = z.object({
   generatedAt: z.string().optional(),
   inputHash: z.string().optional(),
   /** package -> hash from findings.json at plan time; staleness is judged per package against this. */
   packageHashes: z.record(z.string()).optional(),
+  plannedWithUnreviewed: PlannedWithUnreviewedSchema.optional(),
   chunks: z.array(ChunkSchema),
 });
 

@@ -18,6 +18,8 @@ import {
   validationStatus,
 } from "../parsers/gateReports.js";
 import { buildValidationTriage, setTriageStatus } from "../parsers/validationTriage.js";
+import { actorFrom, appendAudit, evidenceHashes, NAME_REQUIRED, recordRulesVersion } from "../pipeline/audit.js";
+import { buildResolveContext } from "../pipeline/resolveContext.js";
 import { buildApplyFillsInstructions } from "../pipeline/applyFillsInstructions.js";
 import { buildApplyTestsInstructions } from "../pipeline/applyTestsInstructions.js";
 
@@ -132,6 +134,7 @@ router.get("/validation", (req, res) => {
 router.get("/validation-triage", (req, res) => {
   const ws = requireWorkspace(req, res);
   if (!ws) return;
+  recordRulesVersion(ws.outputPath);
   res.json(buildValidationTriage(ws.outputPath, genOut(ws.outputPath)));
 });
 
@@ -151,14 +154,43 @@ router.put("/validation-triage/status", (req, res) => {
     return;
   }
   const { key, status, note } = parsed.data;
+  const actor = actorFrom(req);
+  if (!actor) {
+    res.status(400).json({ error: NAME_REQUIRED });
+    return;
+  }
   if (status === "accepted" && note.trim() === "") {
     res.status(400).json({ error: "An accepted difference needs a note saying why." });
     return;
   }
-  if (!setTriageStatus(ws.outputPath, genOut(ws.outputPath), key, status, note)) {
+  const gen = genOut(ws.outputPath);
+  const item = buildValidationTriage(ws.outputPath, gen).items.find((i) => i.key === key);
+  const previous = item?.status ?? null;
+  // The evidence as it stood when the decision was made, before the decision itself changes the open findings.
+  const ctx = buildResolveContext({ outputPath: ws.outputPath, genOut: gen, fillsPath: ws.fillsPath });
+  if (!setTriageStatus(ws.outputPath, gen, key, status, note, actor.name)) {
     res.status(404).json({ error: "No current validation finding with that key" });
     return;
   }
+  // Each decision is a new line, so the history is kept even though the status file keeps only the latest.
+  appendAudit(ws.outputPath, {
+    who: actor.name,
+    osUser: actor.osUser,
+    host: actor.host,
+    action: `finding-${status}`,
+    package: item!.package,
+    target: key,
+    result: "ok",
+    note,
+    hashes: evidenceHashes(ws, item!.package, ctx.packageHashes[item!.package] ?? null),
+    details: {
+      component: item!.objectName,
+      category: item!.category,
+      tier1Verdict: item!.tier1Verdict,
+      tier2Verdict: item!.tier2Verdict,
+      from: previous ? { status: previous.status, by: previous.by ?? null, stale: previous.stale } : null,
+    },
+  });
   res.json(buildValidationTriage(ws.outputPath, genOut(ws.outputPath)));
 });
 router.get("/validation/:pkg", (req, res) => {

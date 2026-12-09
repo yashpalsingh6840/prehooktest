@@ -4,6 +4,7 @@ import {
   getResolve,
   getRun,
   startRun,
+  postPlanAnyway,
   setResolveChunkStatus,
   setValidationTriageStatus,
   type ResolveChunk,
@@ -202,6 +203,16 @@ export default function ResolveModal({
     onError: (e: unknown) => setActionError(e instanceof Error ? e.message : String(e)),
   });
 
+  const planAnywayMutation = useMutation({
+    mutationFn: (reason: string) => postPlanAnyway(workspace.id, scope, reason),
+    onSuccess: () => {
+      setActionError(null);
+      setPlanAnyway(true);
+      queryClient.invalidateQueries({ queryKey: ["resolve", workspace.id] });
+    },
+    onError: (e: unknown) => setActionError(e instanceof Error ? e.message : String(e)),
+  });
+
   const chunkMutation = useMutation({
     mutationFn: ({ chunkId, status }: { chunkId: string; status: "pending" | "approved" | "skipped" }) =>
       setResolveChunkStatus(workspace.id, chunkId, status),
@@ -315,7 +326,7 @@ export default function ResolveModal({
 
               {activeTab === "plan" && (
                 <>
-                  {data.blocked && <BlockedNotice block={data.blocked} onPlanAnyway={() => setPlanAnyway(true)} />}
+                  {data.blocked && <BlockedNotice block={data.blocked} onPlanAnyway={(reason) => planAnywayMutation.mutate(reason)} busy={planAnywayMutation.isPending} />}
                   <p className="mb-2 text-xs text-gray-600">
                     Review each chunk (click a row or <strong>Details</strong> for what it does and its
                     impact), then <strong>Approve</strong> or <strong>Skip</strong>. Approved so far:{" "}
@@ -392,7 +403,7 @@ export default function ResolveModal({
                   <p className="mb-2 text-xs text-gray-600">{invocation.line}</p>
 
                   {data.blocked ? (
-                    <BlockedNotice block={data.blocked} onPlanAnyway={() => setPlanAnyway(true)} />
+                    <BlockedNotice block={data.blocked} onPlanAnyway={(reason) => planAnywayMutation.mutate(reason)} busy={planAnywayMutation.isPending} />
                   ) : data.findingsCount === 0 && chunks.length === 0 ? (
                     <p className="mb-3 rounded border border-gray-200 bg-gray-50 p-3 text-gray-600">
                       No open validation findings. Run Validation (and its AI review) first.
@@ -445,7 +456,8 @@ export default function ResolveModal({
   );
 }
 
-function BlockedNotice({ block, onPlanAnyway }: { block: ResolveBlock; onPlanAnyway: () => void }) {
+function BlockedNotice({ block, onPlanAnyway, busy }: { block: ResolveBlock; onPlanAnyway: (reason: string) => void; busy: boolean }) {
+  const [reason, setReason] = useState("");
   const tone =
     block.code === "refresh-failed"
       ? "border-red-300 bg-red-50 text-red-900"
@@ -470,10 +482,23 @@ function BlockedNotice({ block, onPlanAnyway }: { block: ResolveBlock; onPlanAny
             Planning now would only produce placeholders for these findings, and the plan would go
             out of date as soon as the review is written.
           </p>
+          <label className="mt-2 block font-medium" htmlFor="plan-anyway-reason">
+            Why plan now? This is recorded against your name.
+          </label>
+          <textarea
+            id="plan-anyway-reason"
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            rows={2}
+            placeholder="For example: the AI review is not available until tomorrow and these findings are out of scope for this change"
+            className="mt-1 w-full max-w-2xl rounded border border-amber-300 bg-white px-2 py-1 text-xs"
+          />
           <button
             type="button"
-            className="mt-2 cursor-pointer rounded border border-amber-600 bg-white px-2 py-0.5 font-medium text-amber-800 hover:bg-amber-100"
-            onClick={onPlanAnyway}
+            disabled={busy || reason.trim().length < 10}
+            className="mt-2 cursor-pointer rounded border border-amber-600 bg-white px-2 py-0.5 font-medium text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+            title={reason.trim().length < 10 ? "Write at least 10 characters saying why" : "Record the choice and show the Plan prompt"}
+            onClick={() => onPlanAnyway(reason.trim())}
           >
             Plan anyway
           </button>

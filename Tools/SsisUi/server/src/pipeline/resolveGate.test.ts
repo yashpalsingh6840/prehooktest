@@ -74,8 +74,12 @@ test("the blocked body tells the assistant not to write a plan", () => {
 });
 
 test("plan anyway adds a note only when findings lack a review, so rule 0 does not stop the assistant", () => {
-  assert.equal(planAnywayNote([f("A", "y", "new")]), null);
-  const note = planAnywayNote([f("A", "y", "unreviewed"), f("A", "z", "unreviewed")]);
+  const g = { by: "Asha", reason: "review is a day away" };
+  assert.equal(planAnywayNote([f("A", "y", "new")], g), null);
+  const note = planAnywayNote([f("A", "y", "unreviewed"), f("A", "z", "unreviewed")], g);
   assert.match(note ?? "", /2 finding\(s\)/);
-  assert.match(note ?? "", /rerun-review/);
+  assert.match(note ?? "", /Asha/);
+  assert.match(note ?? "", /review is a day away/);
+  // The unreviewed findings are left out of the plan, not given placeholder chunks.
+  assert.match(note ?? "", /NO chunk for them/);
 });

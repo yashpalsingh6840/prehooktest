@@ -87,17 +87,29 @@ Do not write RESOLVE-PLAN.md or plan.json yet.
 }
 
 /**
- * Appended to the Plan prompt when the person pressed "Plan anyway" and findings still lack an AI
- * verdict. Without it the prompt's own first rule would stop the assistant for the same reason the
- * app just let it through.
+ * Appended to the Plan prompt when the person chose "Plan anyway" (and the choice is recorded) while findings
+ * still lack an AI verdict. Without it the prompt's own first rule would stop the assistant for the same
+ * reason the app just let it through. The unreviewed findings are left out of the plan rather than given
+ * placeholder chunks: they have nothing to plan against until the review covers them.
  */
-export function planAnywayNote(findings: ResolveFinding[]): string | null {
+export function planAnywayNote(findings: ResolveFinding[], grant: { by: string; reason: string }): string | null {
   const n = findings.filter((f) => f.category === "unreviewed").length;
   if (n === 0) return null;
   return (
     `
-The user chose in the app to plan now, before the AI review has covered ${n} finding(s) (the ones listed under "unreviewed" in findings.json). ` +
-    `Continue past rule 0's "unreviewed" check for those, give each a rerun-review chunk, and do not judge them yourself. The "summaryStale" check still applies.
+${grant.by} chose in the app to plan now, before the AI review has covered ${n} finding(s) (the ones listed under "unreviewed" in findings.json), saying: "${grant.reason}". ` +
+    `Continue past rule 0's "unreviewed" check for those, but write NO chunk for them (no rerun-review chunk either) and name them in your final report as left out because they are not reviewed yet. ` +
+    `The app records the choice in plan.json itself; do not write it. The "summaryStale" check still applies.
+`
+  );
+}
+
+/** Shown at the top of the implement prompt when the plan was made before the AI review covered some findings. */
+export function plannedWithUnreviewedNote(p: { keys: string[]; by: string; at: string; reason: string }): string {
+  return (
+    `
+NOTE: this plan was made before the AI review covered ${p.keys.length} finding(s) (${p.keys.join(", ")}). ` +
+    `${p.by} chose that on ${p.at}: "${p.reason}". Those findings have no chunk here; do not act on them.
 `
   );
 }

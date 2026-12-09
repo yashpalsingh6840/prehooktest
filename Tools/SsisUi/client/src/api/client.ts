@@ -1,3 +1,5 @@
+import { operatorHeaders } from "./operator";
+
 export type Framework = "net8.0" | "net10.0";
 
 export type Workspace = {
@@ -439,6 +441,7 @@ export type TriageStatus = {
   note: string;
   signature: string;
   updatedAt: string;
+  by?: string;
   stale: boolean;
 };
 
@@ -448,7 +451,7 @@ export function setValidationTriageStatus(
 ): Promise<ValidationTriage> {
   return fetch(artifactUrl(workspaceId, "/validation-triage/status"), {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: operatorHeaders(),
     body: JSON.stringify(body),
   }).then((r) => handle<ValidationTriage>(r));
 }
@@ -834,7 +837,7 @@ export type ResolveResult = {
   inputHash: string;
   plan: {
     available: boolean;
-    plan: { generatedAt?: string; inputHash?: string; packageHashes?: Record<string, string>; chunks: ResolveChunk[] } | null;
+    plan: { generatedAt?: string; inputHash?: string; packageHashes?: Record<string, string>; plannedWithUnreviewed?: { keys: string[]; by: string; at: string; reason: string; scope: string | null }; chunks: ResolveChunk[] } | null;
     error: { message: string; issues: string[] } | null;
   };
   planTotal: number;
@@ -849,6 +852,8 @@ export type ResolveResult = {
   staleReason: string | null;
   /** Why the Plan prompt is not offered yet (findings refreshing, or no AI review verdict), or null. */
   blocked: ResolveBlock | null;
+  /** The recorded "Plan anyway" choice, and whether it covers every unreviewed finding in scope now. */
+  planAnyway: (PlanAnywayGrant & { covers: boolean }) | null;
   /** Whether the validation summary the findings are read from is current. */
   refresh: { state: "fresh" | "refreshing" | "waiting" | "failed"; message: string | null; runId: string | null; packages: string[] };
   findings: ResolveFinding[];
@@ -885,10 +890,41 @@ export function setResolveChunkStatus(
     `/api/workspaces/${encodeURIComponent(workspaceId)}/resolve/plan/chunks/${encodeURIComponent(chunkId)}`,
     {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: operatorHeaders(),
       body: JSON.stringify({ status }),
     },
   ).then((r) => handle<{ chunk: ResolveChunk }>(r));
+}
+
+export type PlanAnywayGrant = { keys: string[]; by: string; at: string; reason: string; scope: string | null };
+
+/** Records, against the person's name, the choice to plan before the AI review covers every finding. */
+export function postPlanAnyway(workspaceId: string, pkg: string | null, reason: string): Promise<{ grant: PlanAnywayGrant }> {
+  return fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/resolve/plan-anyway`, {
+    method: "POST",
+    headers: operatorHeaders(),
+    body: JSON.stringify({ package: pkg, reason }),
+  }).then((r) => handle<{ grant: PlanAnywayGrant }>(r));
+}
+
+export type AuditEntry = {
+  ts: string;
+  who: string;
+  osUser: string | null;
+  host: string | null;
+  action: string;
+  package?: string | null;
+  target?: string | null;
+  result: string;
+  note?: string;
+  hashes?: Record<string, string | null>;
+  details?: Record<string, unknown>;
+};
+
+export function getAudit(workspaceId: string, limit = 200): Promise<{ entries: AuditEntry[] }> {
+  return fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/resolve/audit?limit=${limit}`).then((r) =>
+    handle<{ entries: AuditEntry[] }>(r),
+  );
 }
 
 /** Records a run for the prompt about to be copied; the returned body is the text to copy. */

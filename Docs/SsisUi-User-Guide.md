@@ -64,9 +64,10 @@ Changed a fill? Press **Apply & Build** again. Nothing else is needed.
 | You see | Meaning | Do this |
 |---|---|---|
 | "Updating findings..." in Resolve | The app is re-merging the latest review. Takes seconds. | Wait |
-| "Run the Validation AI review first" | Some findings have no AI verdict | Run the AI Review for the listed packages. "Plan anyway" exists but only produces placeholders |
+| "Run the Validation AI review first" | Some findings have no AI verdict | Run the AI Review for the listed packages. "Plan anyway" asks for a reason, records it against your name, and leaves those findings out of the plan |
 | "Findings could not be refreshed" | Final Summary failed | Open the run log from the Pipeline page, fix the cause, press Refresh findings |
-| "Plan may be out of date" | Findings changed after the plan was made | Run the Plan phase again. Approvals reset; applied fixes stay |
+| "Plan may be out of date" or "Plan is out of date" | Findings for a package changed after its plan was made | Run the Plan phase again. Approvals for that package are reset and approving is refused until then; applied fixes stay |
+| "Marked fixed - re-validate" | Someone noted a fix, but the finding is still reported | It stays open until Validation stops reporting it. Only "Accept difference" (with a reason) closes it |
 | Build fails with CS8795 | A script fill is missing | Fill it, then Apply & Build |
 | Apply & Build stopped at a step | That step failed | Open its log; later steps were deliberately skipped |
 
@@ -76,4 +77,5 @@ Changed a fill? Press **Apply & Build** again. Nothing else is needed.
 2. Nothing in Fills, TestData or generated output is ever deleted unless you say so.
 3. The AI that fixes must not be the AI that reviews.
 4. If the assistant is unsure it asks you in the chat. Answer, and it continues.
-5. Do not run a build in a second window while an assistant is mid-run: the two can lock each other's files.
+5. Decisions are recorded. The app asks for your name once (kept in the browser) and writes every approve, accept and "Plan anyway" to `audit.jsonl` in the output folder, with the evidence hashes it was made against. Nothing is removed from that file.
+6. Do not run a build in a second window while an assistant is mid-run: the two can lock each other's files.
