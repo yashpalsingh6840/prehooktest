@@ -115,6 +115,11 @@ test("classify: Unverifiable with no AI verdict is unreviewed; a Tier 1 Mismatch
   assert.equal(classify(merged("SQL_X", null, "Mismatch"), [], DEFAULT_TRIAGE_RULES).category, "new");
 });
 
+test("classify: once the AI review has run, a component it gave no verdict is new, not unreviewed", () => {
+  const t = classify(merged("DCONV", "Microsoft.DataConvert", "Unverifiable"), [], DEFAULT_TRIAGE_RULES, true);
+  assert.equal(t.category, "new");
+});
+
 test("classify: TestOracle / LocalFileSourceData gaps are never evidence", () => {
   const g = gap({ Kind: "TestOracle", Location: "RC_X", Reason: "'RC_X' not generated" });
   assert.equal(classify(merged("RC_X", "Microsoft.RowCount", "LeftOnly"), [g], DEFAULT_TRIAGE_RULES).category, "new");
@@ -149,8 +154,9 @@ test("buildValidationTriage uses gate reports + ai-review when no final summary 
   write(path.join(out, "extract", "packages", "P.spec.json"), { Components: [{ Name: "SORT_A", ComponentClassId: "Microsoft.Sort" }] });
 
   const t = buildValidationTriage(out, path.join(out, "gen"));
-  assert.deepEqual(t.counts, { new: 1, known: 0, byDesign: 1, unreviewed: 1 });
-  assert.deepEqual(t.items.map((i) => i.objectName), ["SQL_X", "DER_Q", "SORT_A"]);
+  // The AI review ran for P (ai-review.json is non-empty), so DER_Q is no longer "unreviewed".
+  assert.deepEqual(t.counts, { new: 2, known: 0, byDesign: 1, unreviewed: 0 });
+  assert.deepEqual(t.items.map((i) => i.objectName), ["DER_Q", "SQL_X", "SORT_A"]);
   assert.equal(t.rulesSource, "default");
 
   // A workspace rules file replaces the defaults.

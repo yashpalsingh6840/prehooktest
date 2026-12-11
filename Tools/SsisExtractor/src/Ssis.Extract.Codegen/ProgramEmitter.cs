@@ -579,6 +579,10 @@ public sealed record ProgramRequest(
     /// <summary>P3.4: the batch naming service for <c>--naming domain</c> (null in ssis mode). Only the
     /// package-class member names read it, through the Appendix F static helpers.</summary>
     public NamingService? Naming { get; init; }
+
+    /// <summary>Chunk D: true when generate-settings.json's logging provider is "serilog". Program.cs then
+    /// adds the Serilog host wiring; nothing else in the generated code changes (it all still logs via ILogger).</summary>
+    public bool UseSerilog { get; init; }
 }
 
 /// <summary>
@@ -604,6 +608,7 @@ public static class ProgramEmitter
         w.Line($"using {request.RootNamespace};");
         w.Line($"using {request.RootNamespace}.Model;");
         w.Line("using Microsoft.Extensions.DependencyInjection;");
+        if (request.UseSerilog) w.Line("using Serilog;");
         w.Blank();
         w.Line($"const string PackageName = {CSharpStringLiteral(request.PackageName)};");
         w.Blank();
@@ -611,6 +616,10 @@ public static class ProgramEmitter
         w.Line($"builder.Services.AddEtlDbContext<{request.DbContextTypeName}>();");
         if (request.UseS3Storage) w.Line("builder.Services.AddS3FileStore(builder.Configuration);");
         if (request.IncludeNotifications) w.Line("builder.Services.AddEmailNotifications(builder.Configuration);");
+        // Chunk D: Serilog replaces the default console logger; reads its own "Serilog" section from appsettings.json.
+        // LogContext enrichment keeps the BeginScope(Package/RunId) scope visible on every line via {Properties:j}.
+        if (request.UseSerilog)
+            w.Line("builder.Services.AddSerilog((services, cfg) => cfg.ReadFrom.Configuration(builder.Configuration).ReadFrom.Services(services).Enrich.FromLogContext());");
         w.Blank();
         w.Line("using var host = builder.Build();");
         w.Line("using var shutdown = new CancellationTokenSource();");
@@ -657,6 +666,34 @@ public static class ProgramEmitter
         if (segments.Count == 0) segments.Add("");
 
         return string.Join("\n" + continuationIndent + "+ ", segments.Select(CSharpStringLiteral));
+    }
+
+    /// <summary>
+    /// A C# literal for SQL text taken from a package. Short single-line SQL stays an ordinary
+    /// <c>"..."</c>. Anything multi-line or longer than <paramref name="shortWidth"/> becomes a C# raw string
+    /// literal (<c>"""</c>), so the generated code shows the statement as the author wrote it, line for
+    /// line, with no <c>\n</c> escapes and no <c>+</c> concatenation. The text is never parsed or reformatted:
+    /// the compiler strips <paramref name="contentIndent"/> from every line, so the string value is exactly
+    /// the original. A value containing a carriage return cannot be written that way and falls back to the
+    /// wrapped form. Needs C# 11 (net7.0 or later), which both supported targets are.
+    /// Content lines and the closing delimiter use <paramref name="contentIndent"/>; the opening
+    /// delimiter continues the caller's current line, and the closing one may be followed by <c>;</c>,
+    /// <c>,</c> or <c>)</c>.
+    /// </summary>
+    internal static string CSharpSqlLiteral(string sql, string contentIndent, int shortWidth = 90)
+    {
+        if (sql.Contains('\r')) return CSharpStringLiteralWrapped(sql, contentIndent, shortWidth);
+        if (!sql.Contains('\n') && sql.Length <= shortWidth) return CSharpStringLiteral(sql);
+
+        var longestQuoteRun = 0;
+        for (int i = 0, run = 0; i < sql.Length; i++)
+        {
+            run = sql[i] == '"' ? run + 1 : 0;
+            longestQuoteRun = Math.Max(longestQuoteRun, run);
+        }
+        var delimiter = new string('"', Math.Max(3, longestQuoteRun + 1));
+        var lines = sql.Split('\n').Select(l => l.Length == 0 ? "" : contentIndent + l);
+        return delimiter + "\n" + string.Join("\n", lines) + "\n" + contentIndent + delimiter;
     }
 
     internal static string CSharpStringLiteral(string value)

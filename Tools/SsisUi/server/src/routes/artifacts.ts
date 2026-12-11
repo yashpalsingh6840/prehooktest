@@ -18,7 +18,7 @@ import {
   validationStatus,
 } from "../parsers/gateReports.js";
 import { buildValidationTriage, setTriageStatus } from "../parsers/validationTriage.js";
-import { actorFrom, appendAudit, evidenceHashes, NAME_REQUIRED, recordRulesVersion } from "../pipeline/audit.js";
+import { actorFrom, appendAudit, evidenceHashes, recordRulesVersion } from "../pipeline/audit.js";
 import { buildResolveContext } from "../pipeline/resolveContext.js";
 import { buildApplyFillsInstructions } from "../pipeline/applyFillsInstructions.js";
 import { buildApplyTestsInstructions } from "../pipeline/applyTestsInstructions.js";
@@ -155,10 +155,6 @@ router.put("/validation-triage/status", (req, res) => {
   }
   const { key, status, note } = parsed.data;
   const actor = actorFrom(req);
-  if (!actor) {
-    res.status(400).json({ error: NAME_REQUIRED });
-    return;
-  }
   if (status === "accepted" && note.trim() === "") {
     res.status(400).json({ error: "An accepted difference needs a note saying why." });
     return;

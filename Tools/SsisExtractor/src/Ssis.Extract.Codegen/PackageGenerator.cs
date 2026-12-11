@@ -170,7 +170,7 @@ public static partial class PackageGenerator
         }
         return names;
     }
-    public static PackageGenerateResult Generate(PackageSpec package, string? namespacePrefix, GapDecisions? decisions = null, bool emitSeams = false, bool skipTests = false, bool includeNotifications = false, StorageMode storage = StorageMode.Local, NamingService? naming = null, string framework = "net10.0")
+    public static PackageGenerateResult Generate(PackageSpec package, string? namespacePrefix, GapDecisions? decisions = null, bool emitSeams = false, bool skipTests = false, bool includeNotifications = false, StorageMode storage = StorageMode.Local, NamingService? naming = null, string framework = "net10.0", GenerateSettingsScope? settings = null)
     {
         decisions ??= GapDecisions.None;
         var ns = namespacePrefix is null ? package.ObjectName : $"{namespacePrefix}.{package.ObjectName}";
@@ -611,6 +611,7 @@ public static partial class PackageGenerator
                 IncludeNotifications = includeNotifications,
                 UseS3Storage = storage == StorageMode.S3,
                 Naming = naming,
+                UseSerilog = settings?.Logging?.Provider == "serilog",
             };
             Merge(files, gaps, ProgramEmitter.Emit(programRequest));
             Merge(files, gaps, PackageClassEmitter.Emit(programRequest, out methodInventory, out var supportsFakeHappyPath, out var usesLookupPreload, out var firstWaveIsConcurrent));
@@ -884,7 +885,10 @@ public static partial class PackageGenerator
                 .ToList();
             foreach (var sourceEntry in methodInventory.Where(m => m.Kind == "Source"))
             {
-                var (rowTypeName, source) = allWiredSources.FirstOrDefault(s => s.RowTypeName == sourceEntry.RowTypeName);
+                // C05: flows may now share one row type, so prefer the exact component name.
+                // Exact name only: a source nested in a Lookup/Aggregate/Merge side is not in this
+                // list, and must not be matched to a sibling that merely shares the row type.
+                var (rowTypeName, source) = allWiredSources.FirstOrDefault(s => s.RowTypeName == sourceEntry.RowTypeName && s.Source.ComponentName == sourceEntry.SsisName);
                 if (rowTypeName is null) continue;
 
                 if (source is CsvFlowSource or FixedWidthFlowSource)
@@ -1207,15 +1211,24 @@ public static partial class PackageGenerator
             // generated (the translators emit ctx.LoadedAtLocal / _load.StartedAtLocal), not threaded.
             var usesGetDate = files.Any(f => f.Content.Contains("ctx.LoadedAtLocal", StringComparison.Ordinal)
                 || f.Content.Contains("_load.StartedAtLocal", StringComparison.Ordinal));
-            if (usesGetDate)
+            if (usesGetDate && string.IsNullOrWhiteSpace(settings?.TimeZone))
                 gaps.Add(new GenerationGap($"{package.ObjectName}.GetDate",
                     "GETDATE() is server-local time in SSIS; set Package:TimeZoneId (e.g. America/Toronto) or the container's TZ, or results shift by the UTC offset.", IsBlocking: false));
+            // Chunk C (generate-settings.json, notifications block): OnSuccess/OnFailure have no Etl.Core binding,
+            // so "false" simply writes that recipient list empty. With no settings file both lists stay empty, as before.
+            var notificationSettings = settings?.Notifications;
+            var successRecipients = (notificationSettings?.OnSuccess ?? true)
+                ? (notificationSettings?.OnSuccessRecipients ?? Array.Empty<string>()).ToList()
+                : new List<string>();
+            var failureRecipients = (notificationSettings?.OnFailure ?? true)
+                ? (notificationSettings?.OnFailureRecipients ?? Array.Empty<string>()).ToList()
+                : new List<string>();
             Merge(files, gaps, ProjectEmitter.Emit(new ProjectRequest(
                 PackageName: package.ObjectName,
                 FileSourceEntries: fileSourceEntries,
                 DatabaseAuth: new DatabaseAuthRequest(ctx.AuthMode, ctx.UserId),
-                OnSuccessRecipients: [],
-                OnFailureRecipients: [],
+                OnSuccessRecipients: successRecipients,
+                OnFailureRecipients: failureRecipients,
                 SecondaryConnections: secondaryConnections.Values.ToList(),
                 Destinations: destinations.ToList(),
                 LookupNames: ctx.WiredFlows.Values.Where(f => f.Lookup is not null).Select(f => f.Lookup!.LookupName)
@@ -1225,6 +1238,11 @@ public static partial class PackageGenerator
                 UseS3Storage = storage == StorageMode.S3,
                 TransactionMode = plan.TransactionMode.ToString(),
                 UsesGetDate = usesGetDate,
+                TimeZoneId = settings?.TimeZone,
+                SqlOverride = settings?.Sql,
+                SendEmail = notificationSettings?.SendEmail ?? false,
+                StorageOverride = settings?.Storage,
+                LoggingOverride = settings?.Logging,
             }));
 
             // Reported either way, wording tied to what was actually generated -- with
@@ -1234,7 +1252,9 @@ public static partial class PackageGenerator
             // that's an opt-in, not an oversight.
             gaps.Add(new GenerationGap($"{package.ObjectName}.Notification",
                 includeNotifications
-                    ? "a .dtsx carries no notification-recipient information -- OnSuccessRecipients/OnFailureRecipients were generated empty; fill in appsettings.json manually"
+                    ? (successRecipients.Count + failureRecipients.Count > 0
+                        ? "recipients were set from generate-settings.json -- verify them in appsettings.json; a .dtsx carries no notification-recipient information of its own"
+                        : "a .dtsx carries no notification-recipient information -- OnSuccessRecipients/OnFailureRecipients were generated empty; fill in appsettings.json manually")
                     : "no notification wiring was generated (IPackageResultNotifier/AddEmailNotifications) -- a .dtsx carries no notification-recipient information at all, so this is opt-in; re-run with --notifications once real recipients/SMTP settings exist",
                 IsBlocking: false));
         }
@@ -2194,6 +2214,15 @@ public static partial class PackageGenerator
             var fileSourceKey = ConfigKey(naming, flatFileSource, rowTypeBaseName);
             var format = csvConnectionManager.FlatFileFormat;
 
+            if (!FlatFileRuntimeShape.IsFixedWidthWithoutHeader(format))
+            {
+                // Delimited: emit row type + map ONCE per identical shape (C05).
+                rowTypeName = EmitDedupedCsvRowAndMap(files, gaps, ns, rowTypeName, csvConnectionManager, flatFileSource);
+                fileSourceEntries.Add(BuildFileSourceEntry(fileSourceKey, csvConnectionManager, gaps));
+                csvSampleCandidates?.Add(new CsvSampleCandidate(fileSourceKey, csvConnectionManager, rowTypeName, $"{ns}.Csv", flatFileSource.Name, flatFileSource));
+                return (rowTypeName, new CsvFlowSource(flatFileSource.Name, fileSourceKey, format?.HeaderRowsToSkip ?? 0));
+            }
+
             Merge(files, gaps, CsvRowEmitter.Emit($"{ns}.Csv", rowTypeName, csvConnectionManager, flatFileSource));
             fileSourceEntries.Add(BuildFileSourceEntry(fileSourceKey, csvConnectionManager, gaps));
 
@@ -2256,6 +2285,36 @@ public static partial class PackageGenerator
         return null;
     }
 
+    /// <summary>C05: emits a delimited Flat File row type + CsvHelper map, unless a previously
+    /// emitted pair in <paramref name="files"/> is byte-identical apart from the class name -- then
+    /// the existing name is returned and nothing is emitted. Different columns/types/overrides give
+    /// different content, so they stay separate types.</summary>
+    private static string EmitDedupedCsvRowAndMap(List<GeneratedFile> files, List<GenerationGap> gaps, string ns,
+        string rowTypeName, ConnectionManagerSpec cm, PipelineComponentSpec source)
+    {
+        var rowResult = CsvRowEmitter.Emit($"{ns}.Csv", rowTypeName, cm, source);
+        var mapResult = ClassMapEmitter.Emit($"{ns}.Csv", rowTypeName, cm);
+        if (rowResult.Files.Count == 1 && mapResult.Files.Count == 1)
+        {
+            const string ph = "\u0001ROW\u0001";
+            var newRow = rowResult.Files[0].Content.Replace(rowTypeName, ph);
+            var newMap = mapResult.Files[0].Content.Replace(rowTypeName, ph);
+            foreach (var f in files)
+            {
+                if (!f.RelativePath.StartsWith("Csv/", StringComparison.Ordinal) || f.RelativePath.EndsWith("Map.cs", StringComparison.Ordinal)) continue;
+                var existing = Path.GetFileNameWithoutExtension(f.RelativePath);
+                if (existing == rowTypeName) break; // same name already emitted: keep legacy behaviour
+                if (f.Content.Replace(existing, ph) != newRow) continue;
+                var mapFile = files.FirstOrDefault(m => m.RelativePath == $"Csv/{existing}Map.cs");
+                if (mapFile is not null && mapFile.Content.Replace(existing, ph) == newMap)
+                    return existing;
+            }
+        }
+        Merge(files, gaps, rowResult);
+        Merge(files, gaps, mapResult);
+        return rowTypeName;
+    }
+
     /// <summary>Same per-side resolution as <see cref="ResolveFlowSource"/>'s own two branches,
     /// just keyed off a raw source <see cref="PipelineComponentSpec"/> directly (a Merge Join's
     /// own two sides are never stored on a <see cref="DataFlowPlan"/> itself, since a
@@ -2271,6 +2330,14 @@ public static partial class PackageGenerator
             var rowTypeName = DomainRowType(naming, sourceComponent) ?? rowTypeBaseName + "CsvRow";
             var fileSourceKey = ConfigKey(naming, sourceComponent, rowTypeBaseName);
             var format = csvConnectionManager.FlatFileFormat;
+
+            if (!FlatFileRuntimeShape.IsFixedWidthWithoutHeader(format))
+            {
+                rowTypeName = EmitDedupedCsvRowAndMap(files, gaps, ns, rowTypeName, csvConnectionManager, sourceComponent);
+                fileSourceEntries.Add(BuildFileSourceEntry(fileSourceKey, csvConnectionManager, gaps));
+                csvSampleCandidates?.Add(new CsvSampleCandidate(fileSourceKey, csvConnectionManager, rowTypeName, $"{ns}.Csv", sourceComponent.Name, sourceComponent));
+                return (rowTypeName, new CsvFlowSource(sourceComponent.Name, fileSourceKey, format?.HeaderRowsToSkip ?? 0));
+            }
 
             Merge(files, gaps, CsvRowEmitter.Emit($"{ns}.Csv", rowTypeName, csvConnectionManager, sourceComponent));
             fileSourceEntries.Add(BuildFileSourceEntry(fileSourceKey, csvConnectionManager, gaps));
@@ -4779,15 +4846,17 @@ public static partial class PackageGenerator
     private static void RegisterFileSystemActionPaths(
         PackageSpec package, FileSystemActionPlan action, List<FileSourceEntryRequest> fileSourceEntries, List<GenerationGap> gaps)
     {
-        void RegisterOne(string? connectionName)
+        // writes: true for the destination side. A CM shared by both sides keeps whichever side registers first
+        // (the source), so it takes the input folder -- a limit of the one-entry-per-connection-manager model.
+        void RegisterOne(string? connectionName, bool writes)
         {
             if (connectionName is null) return;
             if (fileSourceEntries.Any(e => e.Key == connectionName)) return;
             if (FindConnectionManager(package, connectionName) is not { } cm) return; // PackagePlanner already resolved this CM by name; should not happen
-            fileSourceEntries.Add(BuildFileSourceEntry(connectionName, cm, gaps));
+            fileSourceEntries.Add(BuildFileSourceEntry(connectionName, cm, gaps) with { Writes = writes });
         }
-        RegisterOne(action.SourceConnectionName);
-        RegisterOne(action.DestinationConnectionName);
+        RegisterOne(action.SourceConnectionName, writes: false);
+        RegisterOne(action.DestinationConnectionName, writes: true);
     }
 
     /// <summary>
@@ -5088,7 +5157,7 @@ public static partial class PackageGenerator
             headerLine = header.ToString();
         }
 
-        fileSourceEntries.Add(BuildFileSourceEntry(fileSourceKey, connectionManager, gaps));
+        fileSourceEntries.Add(BuildFileSourceEntry(fileSourceKey, connectionManager, gaps) with { Writes = true });
         if (storage == StorageMode.S3 && payload.Overwrite != true)
             gaps.Add(new GenerationGap(taskName,
                 $"Flat File Destination '{destination.Name}' appends to its file (Overwrite=false), but an S3 object cannot be appended to -- with --storage s3 the object is REPLACED on every run, dropping what a previous run wrote", IsBlocking: false));
@@ -5232,19 +5301,27 @@ public static partial class PackageGenerator
         Func<string, string> reserveStatementIdentifier)
     {
         const string currentFileParamName = "currentFile";
-        var translated = ForEachLoopEmitter.TranslateSqlTemplate(loop.SqlTemplate, loop.VariableName, currentFileParamName);
-        if (translated is NotTranslatable notTranslatable)
+        var translated = ForEachLoopEmitter.TranslateSqlStatement(loop.SqlTemplate, loop.VariableName, currentFileParamName);
+        if (translated is NotTranslatableForEachSql notTranslatable)
         {
             gaps.Add(new GenerationGap(loop.TaskName, $"{loop.InnerTaskName}: {notTranslatable.Reason}"));
             return null;
         }
 
-        // Phase 2.7 (S2): reported, never silently "fixed" -- see
-        // ForEachLoopEmitter.IsSplicedInsideAQuotedSqlLiteral's own doc comment.
-        if (ForEachLoopEmitter.IsSplicedInsideAQuotedSqlLiteral(loop.SqlTemplate, loop.VariableName))
+        // The loop's own variable is never bare-spliced inside a quoted literal any more (see
+        // ForEachLoopEmitter.TranslateSqlStatement): either it is passed as a SQL parameter, or every
+        // quote in the value is doubled before it is spliced. Both are reported (non-blocking) so a
+        // reviewer knows which one the generated statement uses.
+        if (translated is ParameterizedForEachSql)
         {
             gaps.Add(new GenerationGap(loop.TaskName,
-                $"{loop.InnerTaskName}: string-built SQL splices the loop's own variable inside a quoted literal -- a value containing ' breaks or injects the resulting SQL, same as the original SSIS package",
+                $"{loop.InnerTaskName}: the loop's own variable sits inside a quoted SQL literal and is passed to the database as a SQL parameter -- its value is never part of the statement text",
+                IsBlocking: false));
+        }
+        else if (ForEachLoopEmitter.IsSplicedInsideAQuotedSqlLiteral(loop.SqlTemplate, loop.VariableName))
+        {
+            gaps.Add(new GenerationGap(loop.TaskName,
+                $"{loop.InnerTaskName}: the loop's own variable sits inside a quoted SQL literal in a shape that cannot be parameterised; its value is escaped (every single quote doubled) and spliced into the statement text -- review the statement",
                 IsBlocking: false));
         }
 
@@ -5257,7 +5334,7 @@ public static partial class PackageGenerator
         var identifierBase = reserveStatementIdentifier(loop.InnerTaskName);
         var statementClassName = identifierBase + "Statement";
         Merge(files, gaps, SqlStatementBuilderEmitter.EmitParameterized(
-            mappingNamespace, loop.InnerTaskName, identifierBase, currentFileParamName, ((TranslatedOk)translated).CSharpExpression));
+            mappingNamespace, loop.InnerTaskName, identifierBase, currentFileParamName, translated));
 
         // Emitter rewrite phase 6: the enumerator's own Folder is never backed by a connection
         // manager (unlike a Flat File Source's own path), so it's registered as a folder-only

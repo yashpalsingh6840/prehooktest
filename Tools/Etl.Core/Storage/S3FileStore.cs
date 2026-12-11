@@ -22,11 +22,31 @@ namespace Etl.Core.Storage;
 /// <item>Listing is case-insensitive on the pattern (matching SSIS on Windows) but keys stay case-sensitive.</item>
 /// </list>
 /// </summary>
-public sealed class S3FileStore(IAmazonS3 client, string bucket) : IFileStore
+public sealed class S3FileStore(IAmazonS3 client, string bucket, string? prefix = null) : IFileStore
 {
-    /// <summary>Builds a store with a client from the default AWS credential chain. A null region uses the SDK's own resolution.</summary>
-    public static S3FileStore Create(string bucket, string? region = null) =>
-        new(string.IsNullOrWhiteSpace(region) ? new AmazonS3Client() : new AmazonS3Client(RegionEndpoint.GetBySystemName(region)), bucket);
+    /// <summary>The normalised key prefix every object key is placed under (" = bucket root).</summary>
+    private readonly string _prefix = Normalize(prefix ?? "");
+
+    /// <summary>
+    /// Builds a store with a client from the default AWS credential chain. A null region uses the SDK's own
+    /// resolution; a non-empty <paramref name="serviceUrl"/> replaces the region endpoint (S3-compatible
+    /// services), and <paramref name="forcePathStyle"/> addresses the bucket in the URL path. No credentials
+    /// are ever taken here -- the default chain supplies them.
+    /// </summary>
+    public static S3FileStore Create(string bucket, string? region = null, string? serviceUrl = null, bool forcePathStyle = false, string? prefix = null)
+    {
+        var config = new AmazonS3Config { ForcePathStyle = forcePathStyle };
+        if (!string.IsNullOrWhiteSpace(serviceUrl))
+        {
+            config.ServiceURL = serviceUrl;
+            if (!string.IsNullOrWhiteSpace(region)) config.AuthenticationRegion = region;
+        }
+        else if (!string.IsNullOrWhiteSpace(region))
+        {
+            config.RegionEndpoint = RegionEndpoint.GetBySystemName(region);
+        }
+        return new(new AmazonS3Client(config), bucket, prefix);
+    }
 
     public string Combine(string folder, string name)
     {
@@ -39,7 +59,7 @@ public sealed class S3FileStore(IAmazonS3 client, string bucket) : IFileStore
     {
         try
         {
-            await client.GetObjectMetadataAsync(new GetObjectMetadataRequest { BucketName = bucket, Key = Normalize(path) }, ct);
+            await client.GetObjectMetadataAsync(new GetObjectMetadataRequest { BucketName = bucket, Key = KeyFor(path) }, ct);
             return true;
         }
         catch (AmazonS3Exception ex) when (IsNotFound(ex))
@@ -53,23 +73,24 @@ public sealed class S3FileStore(IAmazonS3 client, string bucket) : IFileStore
     {
         try
         {
-            var response = await client.GetObjectAsync(new GetObjectRequest { BucketName = bucket, Key = Normalize(path) }, ct);
+            var response = await client.GetObjectAsync(new GetObjectRequest { BucketName = bucket, Key = KeyFor(path) }, ct);
             return new ResponseOwningStream(response);
         }
         catch (AmazonS3Exception ex) when (IsNotFound(ex))
         {
             await ThrowIfBucketMissingAsync(ct);
-            throw new FileNotFoundException($"s3://{bucket}/{Normalize(path)} not found.", path, ex);
+            throw new FileNotFoundException($"s3://{bucket}/{KeyFor(path)} not found.", path, ex);
         }
     }
 
     public Task<Stream> OpenWriteAsync(string path, bool append, CancellationToken ct) =>
-        Task.FromResult<Stream>(new UploadOnDisposeStream(client, bucket, Normalize(path), ct));
+        Task.FromResult<Stream>(new UploadOnDisposeStream(client, bucket, KeyFor(path), ct));
 
     public async Task<IReadOnlyList<string>> ListAsync(string folder, string pattern, bool recurse, CancellationToken ct)
     {
-        var prefix = Normalize(folder);
-        if (prefix.Length > 0) prefix += "/";
+        var folderKey = KeyFor(folder);
+        var prefix = folderKey.Length > 0 ? folderKey + "/" : "";
+        var relativeFolder = Normalize(folder);
         var matcher = GlobToRegex(pattern);
 
         var keys = new List<string>();
@@ -85,19 +106,20 @@ public sealed class S3FileStore(IAmazonS3 client, string bucket) : IFileStore
                 var rest = key[prefix.Length..];
                 if (!recurse && rest.Contains('/')) continue;
                 var name = rest[(rest.LastIndexOf('/') + 1)..];
-                if (matcher.IsMatch(name)) keys.Add(key);
+                if (matcher.IsMatch(name)) keys.Add(relativeFolder.Length == 0 ? rest : relativeFolder + "/" + rest);
             }
             token = response.IsTruncated == true ? response.NextContinuationToken : null;
         } while (token is not null);
 
+        // Returned paths are store-relative (the prefix is stripped), so each one can be passed straight back to Open*/Copy/Delete.
         return keys.OrderBy(k => k, StringComparer.Ordinal).ToList();
     }
 
     public async Task CopyAsync(string source, string destination, bool overwrite, CancellationToken ct)
     {
-        var src = Normalize(source);
-        var dst = Normalize(destination);
-        if (!overwrite && await ExistsAsync(dst, ct))
+        var src = KeyFor(source);
+        var dst = KeyFor(destination);
+        if (!overwrite && await ExistsAsync(destination, ct))
             throw new IOException($"s3://{bucket}/{dst} already exists.");
         try
         {
@@ -120,7 +142,7 @@ public sealed class S3FileStore(IAmazonS3 client, string bucket) : IFileStore
     }
 
     public async Task DeleteAsync(string path, CancellationToken ct) =>
-        await client.DeleteObjectAsync(new DeleteObjectRequest { BucketName = bucket, Key = Normalize(path) }, ct);
+        await client.DeleteObjectAsync(new DeleteObjectRequest { BucketName = bucket, Key = KeyFor(path) }, ct);
 
     public Task EnsureFolderAsync(string path, CancellationToken ct) => Task.CompletedTask;
 
@@ -148,6 +170,14 @@ public sealed class S3FileStore(IAmazonS3 client, string bucket) : IFileStore
     }
 
     private static string Normalize(string path) => path.Replace('\\', '/').Trim('/');
+
+    /// <summary>The full object key for a store-relative path: the configured prefix, then the path, joined with a single '/'.</summary>
+    private string KeyFor(string path)
+    {
+        var p = Normalize(path);
+        if (_prefix.Length == 0) return p;
+        return p.Length == 0 ? _prefix : _prefix + "/" + p;
+    }
 
     private static bool IsNotFound(AmazonS3Exception ex) =>
         ex.StatusCode == HttpStatusCode.NotFound || ex.ErrorCode is "NoSuchKey" or "NotFound";

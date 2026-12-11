@@ -42,8 +42,11 @@ Do this yourself in this session. Do not spawn subagents for planning.
    - `model`: `haiku` for mechanical single-file edits; `sonnet` for emitter changes or anything
      spanning several files; semantic changes (transactions, concurrency, data loss) also use `sonnet`.
      Such a chunk also gets `needsDecision: true`.
+   <!-- Benchmark requirement parked for now; restore when benchmarks join the advisory flow:
    - Perf findings need a verification method (a benchmark re-run with before/after numbers, or a
-     no-output-diff check against golden files). A perf claim with no verification is rejected.
+     no-output-diff check against golden files). A perf claim with no verification is rejected. -->
+   - Perf findings need a verification method (a no-output-diff check against golden files, or the
+     package's existing tests passing). Do not require a benchmark run; gains are estimates only.
    - Set `behaviourPreserving: false` only for an intentional behaviour change, and then
      `needsDecision` must be `true`.
 3. Write `<gen>/advisory/PLAN.md` (for the human: each chunk and why) and

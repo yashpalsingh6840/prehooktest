@@ -3,6 +3,7 @@ import path from "node:path";
 import type { Workspace } from "../routes/workspaces.js";
 import { gateReportsRoot } from "../parsers/gateReports.js";
 import { writeValidationTriageSnapshot } from "../parsers/validationTriage.js";
+import { settingsArgs } from "./generateSettings.js";
 import {
   ETL_CORE_PATH,
   RUN_BENCH_SCRIPT,
@@ -34,6 +35,7 @@ export const STEPS = [
   "final-summary",
   "validation",
   "rebuild",
+  "build-coverage",
   "all",
 ] as const;
 
@@ -95,6 +97,7 @@ export function outputFolderForStep(ws: Workspace, step: Step): string {
     case "build":
     case "coverage":
     case "rebuild":
+    case "build-coverage":
       return path.join(genOut(ws), "generate");
     case "advisory":
       return path.join(genOut(ws), "advisory");
@@ -259,7 +262,7 @@ export function buildCommands(
   ws: Workspace,
   step: Step,
   pkg?: string,
-  opts: { allowPublish?: boolean } = {},
+  opts: { allowPublish?: boolean; settingsPath?: string | null } = {},
 ): ResolvedCommand[] {
   switch (step) {
     case "validate":
@@ -297,6 +300,14 @@ export function buildCommands(
         ...(s === "coverage" ? { failOnCodes: [1] } : {}),
       }));
     }
+    case "build-coverage":
+      // The Build card: build, then run the tests with coverage. A failed build ends the chain
+      // (coverage on a broken build means nothing); a red test (coverage exit 1) reads as failed.
+      return (["build", "coverage"] as Step[]).map((s) => ({
+        ...buildPhase1Command(ws, s, pkg),
+        haltOnFail: true,
+        ...(s === "coverage" ? { failOnCodes: [1] } : {}),
+      }));
     default: {
       const publish = opts.allowPublish === false ? null : publishBootstrap(ws, step, pkg);
       if (publish) return [publish];
@@ -311,12 +322,17 @@ export function buildCommands(
           buildPhase1Command(ws, "sampledata", pkg),
         ];
       }
-      return [buildPhase1Command(ws, step, pkg)];
+      return [buildPhase1Command(ws, step, pkg, opts.settingsPath ?? null)];
     }
   }
 }
 
-function buildPhase1Command(ws: Workspace, step: Step, pkg?: string): ResolvedCommand {
+function buildPhase1Command(
+  ws: Workspace,
+  step: Step,
+  pkg?: string,
+  settingsPath: string | null = null,
+): ResolvedCommand {
   const pkgArgs = pkg ? ["--package", pkg] : [];
 
   switch (step) {
@@ -389,6 +405,8 @@ function buildPhase1Command(ws: Workspace, step: Step, pkg?: string): ResolvedCo
           "--fills",
           ws.fillsPath,
           ...pkgArgs,
+          // Only when the runner has written a settings file for this run (see runner.startRun).
+          ...settingsArgs(settingsPath),
         ],
       };
     }

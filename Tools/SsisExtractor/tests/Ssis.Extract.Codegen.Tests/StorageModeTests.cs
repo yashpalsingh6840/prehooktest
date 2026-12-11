@@ -67,11 +67,16 @@ public class StorageModeTests
     }
 
     [Fact]
-    public void S3_NoLongerPointsADevelopmentRunAtALocalTestDataFolder()
+    public void S3_DevelopmentRunStillReadsTestData_BecauseUseS3IsOffByDefault()
     {
+        // Storage:UseS3 is a runtime switch that stays false unless an environment turns it on, so the Development
+        // file keeps pointing every file source at the package-relative TestData folder, S3-capable or not.
         var result = PackageGenerator.Generate(LoadSyntheticFixture("SyntheticExcelSource.dtsx"), namespacePrefix: null, storage: StorageMode.S3);
 
-        Assert.Empty(Json(result, "appsettings.Development.json")["FileSource"]!["Files"]!.AsObject());
+        var files = Json(result, "appsettings.Development.json")["FileSource"]!["Files"]!.AsObject();
+        Assert.NotEmpty(files);
+        Assert.All(files, f => Assert.Equal("TestData", f.Value!["SourceFolder"]!.GetValue<string>()));
+        Assert.Null(Json(result, "appsettings.Development.json")["Storage"]);
     }
 
     [Fact]

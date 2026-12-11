@@ -102,6 +102,7 @@ export function interpretExitCode(step: Step, code: number | null): RunStatus {
     case "ai-context":
     case "final-summary":
       return "failed";
+    case "build-coverage":
     case "rebuild":
       // Each command in the chain is read by its own step; this only covers a failed publish bootstrap.
       return "failed";
@@ -211,6 +212,8 @@ export function describeStatus(
     case "final-summary":
       if (code === 3) return "An input (the AI review or a gate report) was not complete JSON, so nothing was merged and the old summary was kept. If an assistant is still writing it, wait and run Refresh findings again.";
       return `Building the final summary failed (exit code ${code}) -- was Validate run first for this package? Check the log.`;
+    case "build-coverage":
+      return `Build could not start (exit code ${code}) -- check the log.`;
     case "rebuild":
       return `Apply & Build could not start (exit code ${code}) -- check the log.`;
     case "validation":

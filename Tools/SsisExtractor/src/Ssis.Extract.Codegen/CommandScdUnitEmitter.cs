@@ -43,7 +43,7 @@ internal static class CommandScdUnitEmitter
             "// The SQL text the command runs once per row, and the parameter values in parameter order.",
             $"internal static class {unitClassName}",
             "{",
-            $"    internal const string Sql = {ProgramEmitter.CSharpStringLiteral(sqlTemplate)};",
+            $"    internal const string Sql = {ProgramEmitter.CSharpSqlLiteral(sqlTemplate, "        ")};",
             "",
             $"    internal static object?[] Parameters({rowTypeName} row) => new object?[] {{ {string.Join(", ", values)} }};",
             "}",
@@ -61,7 +61,7 @@ internal static class CommandScdUnitEmitter
             "    [Fact]",
             "    public void Sql_IsTheCommandText()",
             "    {",
-            $"        Assert.Equal({ProgramEmitter.CSharpStringLiteral(sqlTemplate)}, {unitClassName}.Sql);",
+            $"        Assert.Equal({ProgramEmitter.CSharpSqlLiteral(sqlTemplate, "            ")}, {unitClassName}.Sql);",
             "    }",
         };
 

@@ -211,7 +211,7 @@ internal static class Program
                               [--recursive] [--package <name>] [--namespace-prefix <prefix>]
                               [--unsafe-skip-seams] [--skip-tests] [--notifications]
                               [--fills <dir>] [--etl-core <path>] [--framework net8.0|net10.0]
-                              [--storage local|s3] [--naming domain|ssis]
+                              [--storage local|s3] [--naming domain|ssis] [--settings <file>]
 
             generate options: turns a package into a runnable C# ETL project -- entity,
             DbContext, CSV row + ClassMap, Derived Column transform, the oracle-verified
@@ -219,6 +219,13 @@ internal static class Program
             under <out>/generate/<Package>/, calling Etl.Core (shipped alongside this tool
             at Tools/Etl.Core) for plumbing: SqlBulkCopy, CSV reading, and (only with
             --notifications) email notification.
+            --settings <file> reads a generate-settings.json (defaults plus optional per-package
+            overrides for logging, storage, sql and notifications; storage also takes useS3, serviceUrl,
+            forcePathStyle and local.{inputFolder,outputFolder}; notifications takes sendEmail -- the old
+            "enabled" key is rejected by name). It is strict: an unknown key,
+            a bad value, or any password-like key is exit 2 with the JSON path named. Secrets are
+            never accepted there. An explicit --storage or --notifications wins over the file; the
+            file wins over the built-in defaults. The file is read-only input, never written.
             --etl-core <path> copies that folder into <out>/generate/Etl.Core/ as part of
             THIS command (e.g. --etl-core Tools/Etl.Core, or a relative ../Etl.Core if you're
             already inside Tools/SsisExtractor) -- do this every time unless you have a
@@ -259,7 +266,9 @@ internal static class Program
             silently WRONG code. appsettings.Development.json is unaffected either way -- it
             also serves a real, non-test `dotnet run --environment Development`.
             --notifications wires IPackageResultNotifier/AddEmailNotifications (Etl.Core's
-            email-on-success/-failure hook) into the generated RunAsync. OFF by default: a
+            email-on-success/-failure hook) into the generated RunAsync. The generated
+            Notification section writes "SendEmail": false unless settings set notifications.sendEmail
+            true, so wiring never mails by itself. OFF by default: a
             .dtsx carries no notification-recipient information at all, so emitting this call
             on every package would add a capability the original SSIS package never had any
             equivalent of, on the strength of nothing but "maybe someone configures it
@@ -282,13 +291,16 @@ internal static class Program
             mapping every SSIS component to its generated name. Per-component overrides come from
             <fills>/<Package>.naming.json (applied only when confirmedBy is set; see the
             <out>/naming/<Package>.naming-packet.md that generate writes).
-            --storage selects where the generated package reads and writes its files: local
-            (default, unchanged) or s3. One per package, never mixed. With s3, Program.cs registers
-            an S3 file store, appsettings.json gets a "Storage" section (Bucket/Region, empty --
-            fill them in; credentials come from the default AWS chain, never from config), and
-            every FileSource SourceFolder becomes an S3 key prefix derived from the original local
-            path. S3 cannot append, so a Flat File Destination with Overwrite=false replaces the
-            object (reported as a non-blocking gap).
+            --storage selects which file store the generated package is BUILT for: local
+            (default, unchanged) or s3. With s3, Program.cs calls AddS3FileStore and appsettings.json
+            gets a "Storage" section, but S3 is a RUNTIME switch: "Storage": { "UseS3": false, ... }
+            by default, so the same build runs against the local disk until Storage__UseS3=true
+            is set in an environment. Bucket/Region/Prefix/ServiceUrl/ForcePathStyle fill the rest
+            (credentials always from the default AWS chain, never config). Every FileSource
+            SourceFolder becomes an S3 key prefix derived from the original local path. S3 cannot
+            append, so a Flat File Destination with Overwrite=false replaces the object (reported as
+            a non-blocking gap). Settings storage.local.inputFolder/outputFolder replace the folders
+            of read entries and write entries respectively.
             --namespace-prefix roots every generated namespace under a prefix (e.g.
             "Contoso.Etl") instead of just the package name. Generated code under
             <out>/generate/ has no hand-editing expectation -- rerun freely.

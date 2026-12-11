@@ -10,6 +10,7 @@ import systemRouter from "./routes/system.js";
 import advisoryRouter from "./routes/advisory.js";
 import resolveRouter from "./routes/resolve.js";
 import dbConnectionRouter from "./routes/dbConnection.js";
+import generateSettingsRouter from "./routes/generateSettings.js";
 
 const app = express();
 const PORT = Number(process.env.SSISUI_PORT ?? 5174);
@@ -29,6 +30,7 @@ app.use("/api/workspaces/:id/system", systemRouter);
 app.use("/api/workspaces/:id/advisory", advisoryRouter);
 app.use("/api/workspaces/:id/resolve", resolveRouter);
 app.use("/api/workspaces/:id/db-connection", dbConnectionRouter);
+app.use("/api/workspaces/:id/generate-settings", generateSettingsRouter);
 app.use("/api/settings", settingsRouter);
 
 app.listen(PORT, () => {

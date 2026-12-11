@@ -1,6 +1,7 @@
 using Etl.Core.Abstractions;
 using Etl.Core.Pipeline;
 using Etl.Core.Tests.TestDoubles;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Etl.Core.Tests.Pipeline;
@@ -90,5 +91,67 @@ public class ForEachLoopStepTests : IDisposable
 
         Assert.Empty(uow.ExecutedSql);
         Assert.Equal(0, result.RowsWritten);
+    }
+
+    [Theory]
+    [InlineData("O'Brien.csv")]
+    [InlineData("x'; DROP TABLE t;--.csv")]
+    public async Task RunAsync_PassesAHostileFileNameAsAParameter_NeverInTheSqlText(string fileName)
+    {
+        File.WriteAllText(Path.Combine(_dir, fileName), "");
+
+        var action = new ForEachFileLoopAction(_dir, "*.csv", Recurse: false, ForEachFileNameMode.NameAndExtension);
+        var step = new ForEachLoopStep("FEL_Test", action,
+            file => ("INSERT INTO dbo.Log (FileName) VALUES ({0});", new object?[] { file }),
+            NullLogger<ForEachLoopStep>.Instance);
+
+        await using var context = new TestDbContext();
+        var uow = new FakeUnitOfWork(context);
+        await step.RunAsync(uow, new LoadContext(Guid.NewGuid(), DateTime.UtcNow, "TestPackage"), CancellationToken.None);
+
+        var call = Assert.Single(uow.ExecutedParameterizedSql);
+        Assert.Equal("INSERT INTO dbo.Log (FileName) VALUES ({0});", call.Sql);
+        Assert.DoesNotContain(fileName, call.Sql);
+        Assert.Equal<object?>(new object?[] { fileName }, call.Parameters);
+        Assert.Empty(uow.ExecutedSql);
+    }
+
+    [Fact]
+    public async Task RunAsync_KeepsTheFileValueOutOfTheLog_UnlessParameterValueLoggingIsOn()
+    {
+        File.WriteAllText(Path.Combine(_dir, "secret-name.csv"), "");
+        var action = new ForEachFileLoopAction(_dir, "*.csv", Recurse: false, ForEachFileNameMode.NameAndExtension);
+
+        var hidden = new CapturingLogger<ForEachLoopStep>();
+        var hiddenStep = new ForEachLoopStep("FEL_Test", action,
+            file => ("INSERT INTO dbo.Log (FileName) VALUES ({0});", new object?[] { file }), hidden);
+        await using (var context = new TestDbContext())
+        {
+            await hiddenStep.RunAsync(new FakeUnitOfWork(context), new LoadContext(Guid.NewGuid(), DateTime.UtcNow, "TestPackage"), CancellationToken.None);
+        }
+        Assert.Contains(hidden.Messages, m => m.Contains("with 1 parameter(s) [***]"));
+        Assert.DoesNotContain(hidden.Messages, m => m.Contains("secret-name.csv"));
+
+        var shown = new CapturingLogger<ForEachLoopStep>();
+        var shownStep = new ForEachLoopStep("FEL_Test", action,
+            file => ("INSERT INTO dbo.Log (FileName) VALUES ({0});", new object?[] { file }), shown,
+            logParameterValues: true);
+        await using (var context = new TestDbContext())
+        {
+            await shownStep.RunAsync(new FakeUnitOfWork(context), new LoadContext(Guid.NewGuid(), DateTime.UtcNow, "TestPackage"), CancellationToken.None);
+        }
+        Assert.Contains(shown.Messages, m => m.Contains("[secret-name.csv]"));
+    }
+
+    private sealed class CapturingLogger<T> : ILogger<T>
+    {
+        public List<string> Messages { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Messages.Add(formatter(state, exception));
     }
 }

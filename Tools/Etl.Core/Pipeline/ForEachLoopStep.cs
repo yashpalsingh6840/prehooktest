@@ -1,26 +1,47 @@
 using System.Diagnostics;
 using Etl.Core.Abstractions;
+using Etl.Core.Data;
 using Etl.Core.Storage;
 using Microsoft.Extensions.Logging;
 
 namespace Etl.Core.Pipeline;
 
 /// <summary>
-/// Runs <paramref name="buildSql"/> once per file matching <paramref name="action"/>'s own
-/// Folder/FileSpec/Recurse -- the ONE loop-body shape the SSIS-to-C# generator supports for a
-/// ForEach File Enumerator (see <see cref="ForEachFileLoopAction"/>'s own doc comment for why
-/// every other shape is a generation gap instead of being modeled here): a single Execute SQL
-/// Task whose text is rebuilt per iteration from the current file's own name/path.
+/// Runs one statement per file matching <paramref name="action"/>'s own Folder/FileSpec/Recurse --
+/// the ONE loop-body shape the SSIS-to-C# generator supports for a ForEach File Enumerator (see
+/// <see cref="ForEachFileLoopAction"/>'s own doc comment for why every other shape is a
+/// generation gap instead of being modeled here).
 ///
-/// Files are enumerated in ordinal-sorted order for determinism -- SSIS's own enumeration order
-/// is filesystem-dependent and not something this step can reproduce exactly, so a stable,
-/// repeatable order was chosen deliberately over an unreproducible one. Every iteration runs
-/// inside the SAME transaction as every other step (the package's own shared
-/// <see cref="IUnitOfWork"/>) -- one failing iteration rolls back every prior one, the same
-/// all-or-nothing semantics every other step in a package already has.
+/// <para><paramref name="buildStatement"/> returns the SQL text AND its parameter values for the
+/// current file. A file name must reach the database as a PARAMETER, never spliced into the SQL
+/// text: when <c>Params</c> is non-empty the statement runs through
+/// <see cref="IUnitOfWork.ExecuteSqlAsync(string, object?[], CancellationToken)"/>. The legacy
+/// string-only constructor is kept for callers that have no parameters to pass; it runs through
+/// the plain <see cref="IUnitOfWork.ExecuteSqlAsync(string, CancellationToken)"/> overload.</para>
+///
+/// <para>Files are enumerated in ordinal-sorted order for determinism. Every iteration runs inside
+/// the SAME transaction as every other step -- one failing iteration rolls back every prior one.</para>
 /// </summary>
-public sealed class ForEachLoopStep(string name, ForEachFileLoopAction action, Func<string, string> buildSql, ILogger<ForEachLoopStep> logger, IFileStore? fileStore = null) : ILoadTask
+public sealed class ForEachLoopStep(
+    string name,
+    ForEachFileLoopAction action,
+    Func<string, (string Sql, object?[] Params)> buildStatement,
+    ILogger<ForEachLoopStep> logger,
+    IFileStore? fileStore = null,
+    bool logParameterValues = false) : ILoadTask
 {
+    /// <summary>Legacy form: a statement with no parameters.</summary>
+    public ForEachLoopStep(
+        string name,
+        ForEachFileLoopAction action,
+        Func<string, string> buildSql,
+        ILogger<ForEachLoopStep> logger,
+        IFileStore? fileStore = null,
+        bool logParameterValues = false)
+        : this(name, action, file => (buildSql(file), Array.Empty<object?>()), logger, fileStore, logParameterValues)
+    {
+    }
+
     public string Name => name;
 
     public async Task<StepResult> RunAsync(IUnitOfWork uow, LoadContext load, CancellationToken ct)
@@ -38,9 +59,16 @@ public sealed class ForEachLoopStep(string name, ForEachFileLoopAction action, F
                 _ => path,
             };
 
-            var sql = buildSql(currentFile);
-            logger.LogInformation("{Step}: iteration for {File}: executing {Sql}", name, currentFile, sql);
-            await uow.ExecuteSqlAsync(sql, ct);
+            var (sql, parameters) = buildStatement(currentFile);
+            // The file name is run data like any parameter value: it is logged only when values are opted in.
+            logger.LogInformation("{Step}: iteration {Iteration}{File}", name, iterations + 1, logParameterValues ? $" for {currentFile}" : "");
+            SqlLog.Log(logger, name, sql, parameters, logParameterValues);
+
+            if (parameters.Length > 0)
+                await uow.ExecuteSqlAsync(sql, parameters, ct);
+            else
+                await uow.ExecuteSqlAsync(sql, ct);
+
             iterations++;
         }
 

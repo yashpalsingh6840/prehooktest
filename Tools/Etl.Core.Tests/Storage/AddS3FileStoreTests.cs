@@ -15,17 +15,19 @@ public sealed class AddS3FileStoreTests
     [Theory]
     [InlineData("")]
     [InlineData("   ")]
-    public void FailsFastAtStartup_WhenNoBucketIsConfigured(string bucket)
+    public void FailsFastAtStartup_WhenS3IsOnButNoBucketIsConfigured(string bucket)
     {
         var services = new ServiceCollection();
-        var ex = Assert.Throws<InvalidOperationException>(() => services.AddS3FileStore(Config(("Storage:Bucket", bucket))));
+        var ex = Assert.Throws<InvalidOperationException>(() => services.AddS3FileStore(Config(("Storage:UseS3", "true"), ("Storage:Bucket", bucket))));
         Assert.Contains("Storage:Bucket", ex.Message);
     }
 
     [Fact]
-    public void FailsFastAtStartup_WhenTheStorageSectionIsMissingEntirely()
+    public void IsANoOp_WhenTheStorageSectionIsMissingEntirely()
     {
-        Assert.Throws<InvalidOperationException>(() => new ServiceCollection().AddS3FileStore(Config()));
+        var services = new ServiceCollection();
+        services.AddS3FileStore(Config());
+        Assert.Empty(services);
     }
 
     [Fact]
@@ -34,7 +36,7 @@ public sealed class AddS3FileStoreTests
         var services = new ServiceCollection();
         services.TryAddSingleton<IFileStore>(LocalFileStore.Instance); // what EtlHost.Create registers by default
 
-        services.AddS3FileStore(Config(("Storage:Bucket", "my-bucket"), ("Storage:Region", "us-east-1")));
+        services.AddS3FileStore(Config(("Storage:UseS3", "true"), ("Storage:Bucket", "my-bucket"), ("Storage:Region", "us-east-1")));
 
         using var provider = services.BuildServiceProvider();
         Assert.IsType<S3FileStore>(provider.GetRequiredService<IFileStore>());
@@ -49,7 +51,7 @@ public sealed class AddS3FileStoreTests
         try
         {
             var services = new ServiceCollection();
-            services.AddS3FileStore(Config(("Storage:Bucket", "my-bucket")));
+            services.AddS3FileStore(Config(("Storage:UseS3", "true"), ("Storage:Bucket", "my-bucket")));
             using var provider = services.BuildServiceProvider();
             Assert.IsType<S3FileStore>(provider.GetRequiredService<IFileStore>());
         }

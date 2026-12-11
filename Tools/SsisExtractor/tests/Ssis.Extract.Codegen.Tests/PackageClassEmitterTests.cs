@@ -48,7 +48,34 @@ public class PackageClassEmitterTests
         // commit) has a transaction to run in.
         Assert.Equal(1, CountOccurrences(file.Content, "await uow.BeginAsync(IsolationLevel.ReadCommitted, ct);"));
         // No commit happens BEFORE the wave either -- there was never anything open to commit.
-        Assert.DoesNotContain("await uow.CommitAsync(ct);\n            uowActive = false;", file.Content);
+        Assert.DoesNotContain("await uow.CommitAsync(ct);\n            _uowActive = false;", file.Content);
+        CodeAssertions.AssertNoSyntaxErrors(file.Content);
+    }
+
+    [Fact]
+    public void Emit_KeepsRunAsyncAThinOrchestrator_AtMostEightyLines()
+    {
+        // C02: setup, lookup preload, the step/wave sequence, failure handling and the success
+        // summary each live in their own private method; RunAsync only wires them together.
+        var request = new ProgramRequest(
+            PackageName: "P", RootNamespace: "P", DbContextTypeName: "PDbContext",
+            PreLoadStatements: [], PreLoadFileActions: [],
+            Steps:
+            [
+                new ProgramSqlStep("SQL_A", "SQL_AStatement") { Wave = 0, FlowGroup = 0 },
+                TrivialFlow("DFT_B", wave: 1, flowGroup: 1),
+                new ProgramSqlStep("SQL_C", "SQL_CStatement") { Wave = 1, FlowGroup = 2 },
+            ]);
+
+        var file = Assert.Single(PackageClassEmitter.Emit(request, out _, out _, out _, out _).Files);
+        var lines = file.Content.Split('\n');
+        var start = Array.FindIndex(lines, l => l.Contains("public async Task<int> RunAsync(CancellationToken ct)"));
+        Assert.True(start >= 0);
+        var end = Array.FindIndex(lines, start + 1, l => l.TrimEnd('\r') == "    }");
+        Assert.True(end > start);
+        Assert.InRange(end - start + 1, 1, 80);
+        foreach (var m in new[] { "private async Task RunStepsAsync(", "private async Task<int> FailRunAsync(", "private void CompleteRun(" })
+            Assert.Contains(m, file.Content);
         CodeAssertions.AssertNoSyntaxErrors(file.Content);
     }
 
@@ -121,6 +148,43 @@ public class PackageClassEmitterTests
         CodeAssertions.AssertNoSyntaxErrors(file.Content);
     }
 
+    [Fact]
+    public void Emit_TracesTheRunAndEachStep_WithRunIdScopeAndACancelledOutcome()
+    {
+        // Run-level tracing: every log line carries Package/RunId through a logger scope, the
+        // run announces its UTC start, each step is timed, a concurrent wave announces and times
+        // itself, and the run ends with one of three outcome lines -- succeeded, failed, or
+        // cancelled (cancellation is caught separately, ahead of the generic Exception catch).
+        var request = new ProgramRequest(
+            PackageName: "P", RootNamespace: "P", DbContextTypeName: "PDbContext",
+            PreLoadStatements: [], PreLoadFileActions: [],
+            Steps:
+            [
+                new ProgramSqlStep("SQL_A", "SQL_AStatement") { Wave = 0, FlowGroup = 0 },
+                TrivialFlow("DFT_B", wave: 1, flowGroup: 1),
+                new ProgramSqlStep("SQL_C", "SQL_CStatement") { Wave = 1, FlowGroup = 2 },
+            ]);
+
+        var result = PackageClassEmitter.Emit(request, out _, out _, out _, out _);
+        var file = Assert.Single(result.Files);
+        var c = file.Content;
+
+        Assert.Contains("using var runScope = Logger.BeginScope(\"Package={Package} RunId={RunId}\", PackageName, _load.RunId);", c);
+        Assert.Contains("\"Run started: {Package} RunId={RunId} at {StartedAtUtc:o}\"", c);
+        Assert.Contains("catch (OperationCanceledException oce)", c);
+        Assert.Contains("\"Run cancelled: {Package} RunId={RunId} finished at {FinishedAtUtc:o}, took {Duration}", c);
+        Assert.Contains("\"Run succeeded: {Package} RunId={RunId} finished at {FinishedAtUtc:o}, took {Duration}\"", c);
+        Assert.Contains("\"Run failed: {Package} RunId={RunId} finished at {FinishedAtUtc:o}, took {Duration}", c);
+        // The cancelled catch must precede the generic one -- a reversed order would not compile.
+        Assert.True(c.IndexOf("catch (OperationCanceledException", StringComparison.Ordinal) < c.IndexOf("catch (Exception ex)", StringComparison.Ordinal));
+        // Per-step start/finish lines, on a sequential step and inside a container-free wave alike.
+        Assert.Contains("\"Step {Step} starting\", \"SQL_A\"", c);
+        Assert.Contains("\"Step {Step} finished in {Ms} ms\", \"SQL_A\"", c);
+        Assert.Contains("\"Step {Step} failed after {Ms} ms\", \"SQL_A\"", c);
+        Assert.Contains("\"Wave {Wave}: starting {Count} concurrent step(s): {Steps}\", 1, 2, \"DFT_B, SQL_C\"", c);
+        Assert.Contains("\"Wave {Wave} finished in {Ms} ms\", 1,", c);
+        CodeAssertions.AssertNoSyntaxErrors(c);
+    }
     private static int CountOccurrences(string haystack, string needle)
     {
         var count = 0;

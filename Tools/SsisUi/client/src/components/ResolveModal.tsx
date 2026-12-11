@@ -23,8 +23,6 @@ import LoadingState from "./LoadingState";
 import { CopyButton, invocationFor, type Assistant } from "./AiPromptModal";
 import { readAdvisoryAssistant } from "./AdvisoryModal";
 
-const RESOLVE_SLASH = "/ssisx-resolve";
-
 function scopeStorageKey(workspaceId: string): string {
   return `ssisui.resolveScope.${workspaceId}`;
 }
@@ -111,9 +109,9 @@ const ROUTE_HELP: Record<
     who: "You",
   },
   "tool-gap": {
-    what: "The generator itself cannot model this shape yet. The AI drafts a tool-gap request instead of patching one package by hand.",
+    what: "The generator itself cannot model this shape yet. The AI writes a tool-gap request and ports the missing SSIS behaviour to C# from the finding's evidence, instead of patching one package by hand.",
     impact:
-      "No change to this package now. A hand patch would hide a systemic emitter gap, so the request goes to the tool backlog.",
+      "No change to this package now. The port is starting code for the emitter fix (or for wiring by hand); a hand patch would hide a systemic emitter gap, so the request goes to the tool backlog and the finding stays open until the generator emits it.",
     who: "Tool backlog",
   },
   "validator-rule": {
@@ -223,11 +221,24 @@ export default function ResolveModal({
     onError: (e: unknown) => setActionError(e instanceof Error ? e.message : String(e)),
   });
 
+  // One request at a time: each rewrites plan.json, so they must not overlap.
+  const approveAllMutation = useMutation({
+    mutationFn: async () => {
+      for (const c of data?.plan.plan?.chunks ?? []) {
+        if (c.status === "pending") await setResolveChunkStatus(workspace.id, c.id, "approved");
+      }
+    },
+    onSuccess: () => setActionError(null),
+    onError: (e: unknown) => setActionError(e instanceof Error ? e.message : String(e)),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["resolve", workspace.id] }),
+  });
+
   const chunks = data?.plan.plan?.chunks ?? [];
-  const invocation = invocationFor(assistant, RESOLVE_SLASH, RESOLVE_SLASH);
+  const invocation = invocationFor(assistant);
   // Show the Plan first once there is one; before that the prompt is the only useful tab.
   const activeTab: MainTab = tab ?? (chunks.length > 0 ? "plan" : "prompt");
   const approvedCount = chunks.filter((c) => c.status === "approved").length;
+  const pendingCount = chunks.filter((c) => c.status === "pending").length;
   const detailChunk = detailId ? chunks.find((c) => c.id === detailId) ?? null : null;
 
   return (
@@ -280,7 +291,7 @@ export default function ResolveModal({
           <p className="mb-3 text-gray-500">
             AI turns validation findings into fixes: plan first, you approve chunks, then it applies
             only those. It never edits generated code; fixes go to fills, decisions, config notes or
-            tool-gap requests.
+            tool-gap requests (with the C# port).
           </p>
 
           {query.isLoading && <LoadingState />}
@@ -326,11 +337,21 @@ export default function ResolveModal({
 
               {activeTab === "plan" && (
                 <>
-                  {data.blocked && <BlockedNotice block={data.blocked} onPlanAnyway={(reason) => planAnywayMutation.mutate(reason)} busy={planAnywayMutation.isPending} />}
+                  {data.blocked && <BlockedNotice block={data.blocked} onPlanAnyway={() => planAnywayMutation.mutate("")} busy={planAnywayMutation.isPending} />}
                   <p className="mb-2 text-xs text-gray-600">
                     Review each chunk (click a row or <strong>Details</strong> for what it does and its
                     impact), then <strong>Approve</strong> or <strong>Skip</strong>. Approved so far:{" "}
                     <strong>{approvedCount}</strong> of {chunks.length}.
+                    {pendingCount > 0 && (
+                      <button
+                        type="button"
+                        disabled={approveAllMutation.isPending || chunkMutation.isPending}
+                        className="ml-2 cursor-pointer rounded border border-blue-600 bg-white px-2 py-0.5 font-medium text-blue-700 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
+                        onClick={() => approveAllMutation.mutate()}
+                      >
+                        {approveAllMutation.isPending ? "Approving..." : `Approve all (${pendingCount})`}
+                      </button>
+                    )}
                   </p>
                   <PlanSection
                     data={data}
@@ -396,17 +417,17 @@ export default function ResolveModal({
                         }`}
                         onClick={() => setAssistant(a)}
                       >
-                        {invocationFor(a, RESOLVE_SLASH, RESOLVE_SLASH).heading}
+                        {invocationFor(a).heading}
                       </button>
                     ))}
                   </div>
                   <p className="mb-2 text-xs text-gray-600">{invocation.line}</p>
 
                   {data.blocked ? (
-                    <BlockedNotice block={data.blocked} onPlanAnyway={(reason) => planAnywayMutation.mutate(reason)} busy={planAnywayMutation.isPending} />
+                    <BlockedNotice block={data.blocked} onPlanAnyway={() => planAnywayMutation.mutate("")} busy={planAnywayMutation.isPending} />
                   ) : data.findingsCount === 0 && chunks.length === 0 ? (
                     <p className="mb-3 rounded border border-gray-200 bg-gray-50 p-3 text-gray-600">
-                      No open validation findings. Run Validation (and its AI review) first.
+                      No open validation findings. Run Validate (and the AI review) first.
                     </p>
                   ) : (
                     <div className="relative mb-4">
@@ -456,8 +477,7 @@ export default function ResolveModal({
   );
 }
 
-function BlockedNotice({ block, onPlanAnyway, busy }: { block: ResolveBlock; onPlanAnyway: (reason: string) => void; busy: boolean }) {
-  const [reason, setReason] = useState("");
+function BlockedNotice({ block, onPlanAnyway, busy }: { block: ResolveBlock; onPlanAnyway: () => void; busy: boolean }) {
   const tone =
     block.code === "refresh-failed"
       ? "border-red-300 bg-red-50 text-red-900"
@@ -482,23 +502,12 @@ function BlockedNotice({ block, onPlanAnyway, busy }: { block: ResolveBlock; onP
             Planning now would only produce placeholders for these findings, and the plan would go
             out of date as soon as the review is written.
           </p>
-          <label className="mt-2 block font-medium" htmlFor="plan-anyway-reason">
-            Why plan now? This is recorded against your name.
-          </label>
-          <textarea
-            id="plan-anyway-reason"
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-            rows={2}
-            placeholder="For example: the AI review is not available until tomorrow and these findings are out of scope for this change"
-            className="mt-1 w-full max-w-2xl rounded border border-amber-300 bg-white px-2 py-1 text-xs"
-          />
           <button
             type="button"
-            disabled={busy || reason.trim().length < 10}
+            disabled={busy}
             className="mt-2 cursor-pointer rounded border border-amber-600 bg-white px-2 py-0.5 font-medium text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
-            title={reason.trim().length < 10 ? "Write at least 10 characters saying why" : "Record the choice and show the Plan prompt"}
-            onClick={() => onPlanAnyway(reason.trim())}
+            title="Plan now without waiting for the AI review (findings without a verdict are left out of the plan)"
+            onClick={onPlanAnyway}
           >
             Plan anyway
           </button>
@@ -614,7 +623,7 @@ function PlanSection({
                       }`}
                       onClick={() => onSetStatus(c.id, c.status === "approved" ? "pending" : "approved")}
                     >
-                      Approve
+                      {c.status === "approved" ? "Approved" : "Approve"}
                     </button>
                     <button
                       type="button"
@@ -768,7 +777,7 @@ function ChunkDetailModal({
               }`}
               onClick={() => onSetStatus(chunk.status === "approved" ? "pending" : "approved")}
             >
-              Approve
+              {chunk.status === "approved" ? "Approved" : "Approve"}
             </button>
             <button
               type="button"

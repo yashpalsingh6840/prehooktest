@@ -31,7 +31,6 @@ export function writeGrant(gen: string, grant: PlanAnywayGrant): void {
   fs.writeFileSync(file, JSON.stringify(grant, null, 2) + "\n", "utf8");
 }
 
-export const MIN_REASON_LENGTH = 10;
 
 export function unreviewedKeys(findings: ResolveFinding[]): string[] {
   return findings.filter((f) => f.category === "unreviewed").map((f) => f.key);

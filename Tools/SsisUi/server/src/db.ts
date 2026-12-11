@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { migrateGenerateSettingsSchema } from "./pipeline/generateSettingsSql.js";
 
 // NOTE: the plan called for `better-sqlite3`, but this machine has no
 // prebuilt binary for this Node version (v24.20.0) and no Visual Studio C++
@@ -17,7 +18,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dataDir = path.join(__dirname, "..", "data");
 fs.mkdirSync(dataDir, { recursive: true });
 
-const dbPath = path.join(dataDir, "ssisui.db");
+// SSISUI_DB_PATH points the server at another database file (used by tests and throwaway runs only).
+const dbPath = process.env.SSISUI_DB_PATH ?? path.join(dataDir, "ssisui.db");
 export const db = new DatabaseSync(dbPath);
 
 db.exec("PRAGMA journal_mode = WAL;");
@@ -55,3 +57,19 @@ db.exec(`
     log_path TEXT NOT NULL
   );
 `);
+
+// Per-workspace Generate settings (the ssisx generate-settings.json shape). package '' is the
+// workspace default; any other value is a package override. Holds NO passwords: the zod schema
+// in pipeline/generateSettings.ts rejects password keys before anything is stored here.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS generate_settings (
+    workspace_id TEXT NOT NULL,
+    package TEXT NOT NULL DEFAULT '',
+    json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, package)
+  );
+`);
+
+// sql_password was added after the table first shipped. Added in place on an existing database; idempotent.
+migrateGenerateSettingsSchema(db);

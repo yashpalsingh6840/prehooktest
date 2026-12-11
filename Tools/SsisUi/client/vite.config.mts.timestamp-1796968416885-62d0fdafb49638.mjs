@@ -1,0 +1,17 @@
+// vite.config.mts
+import { defineConfig } from "file:///D:/PoC/SSIS/Tools/SsisUi/node_modules/vite/dist/node/index.js";
+import react from "file:///D:/PoC/SSIS/Tools/SsisUi/node_modules/@vitejs/plugin-react/dist/index.js";
+import tailwindcss from "file:///D:/PoC/SSIS/Tools/SsisUi/node_modules/@tailwindcss/vite/dist/index.mjs";
+var vite_config_default = defineConfig({
+  plugins: [react(), tailwindcss()],
+  server: {
+    port: Number(process.env.SSISUI_CLIENT_PORT ?? 5173),
+    proxy: {
+      "/api": `http://localhost:${process.env.SSISUI_PORT ?? 5174}`
+    }
+  }
+});
+export {
+  vite_config_default as default
+};
+//# sourceMappingURL=data:application/json;base64,ewogICJ2ZXJzaW9uIjogMywKICAic291cmNlcyI6IFsidml0ZS5jb25maWcubXRzIl0sCiAgInNvdXJjZXNDb250ZW50IjogWyJjb25zdCBfX3ZpdGVfaW5qZWN0ZWRfb3JpZ2luYWxfZGlybmFtZSA9IFwiRDpcXFxcUG9DXFxcXFNTSVNcXFxcVG9vbHNcXFxcU3Npc1VpXFxcXGNsaWVudFwiO2NvbnN0IF9fdml0ZV9pbmplY3RlZF9vcmlnaW5hbF9maWxlbmFtZSA9IFwiRDpcXFxcUG9DXFxcXFNTSVNcXFxcVG9vbHNcXFxcU3Npc1VpXFxcXGNsaWVudFxcXFx2aXRlLmNvbmZpZy5tdHNcIjtjb25zdCBfX3ZpdGVfaW5qZWN0ZWRfb3JpZ2luYWxfaW1wb3J0X21ldGFfdXJsID0gXCJmaWxlOi8vL0Q6L1BvQy9TU0lTL1Rvb2xzL1NzaXNVaS9jbGllbnQvdml0ZS5jb25maWcubXRzXCI7aW1wb3J0IHsgZGVmaW5lQ29uZmlnIH0gZnJvbSBcInZpdGVcIjtcbmltcG9ydCByZWFjdCBmcm9tIFwiQHZpdGVqcy9wbHVnaW4tcmVhY3RcIjtcbmltcG9ydCB0YWlsd2luZGNzcyBmcm9tIFwiQHRhaWx3aW5kY3NzL3ZpdGVcIjtcblxuZXhwb3J0IGRlZmF1bHQgZGVmaW5lQ29uZmlnKHtcbiAgcGx1Z2luczogW3JlYWN0KCksIHRhaWx3aW5kY3NzKCldLFxuICBzZXJ2ZXI6IHtcbiAgICBwb3J0OiBOdW1iZXIocHJvY2Vzcy5lbnYuU1NJU1VJX0NMSUVOVF9QT1JUID8/IDUxNzMpLFxuICAgIHByb3h5OiB7XG4gICAgICBcIi9hcGlcIjogYGh0dHA6Ly9sb2NhbGhvc3Q6JHtwcm9jZXNzLmVudi5TU0lTVUlfUE9SVCA/PyA1MTc0fWAsXG4gICAgfSxcbiAgfSxcbn0pO1xuIl0sCiAgIm1hcHBpbmdzIjogIjtBQUE2UixTQUFTLG9CQUFvQjtBQUMxVCxPQUFPLFdBQVc7QUFDbEIsT0FBTyxpQkFBaUI7QUFFeEIsSUFBTyxzQkFBUSxhQUFhO0FBQUEsRUFDMUIsU0FBUyxDQUFDLE1BQU0sR0FBRyxZQUFZLENBQUM7QUFBQSxFQUNoQyxRQUFRO0FBQUEsSUFDTixNQUFNLE9BQU8sUUFBUSxJQUFJLHNCQUFzQixJQUFJO0FBQUEsSUFDbkQsT0FBTztBQUFBLE1BQ0wsUUFBUSxvQkFBb0IsUUFBUSxJQUFJLGVBQWUsSUFBSTtBQUFBLElBQzdEO0FBQUEsRUFDRjtBQUNGLENBQUM7IiwKICAibmFtZXMiOiBbXQp9Cg==

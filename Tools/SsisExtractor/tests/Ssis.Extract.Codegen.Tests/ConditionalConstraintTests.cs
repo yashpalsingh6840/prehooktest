@@ -101,7 +101,7 @@ public class ConditionalConstraintTests
         Assert.Contains("if ((packageVariables.GetRequired<int>(\"User::Threshold\") == 0))", classFile.Content);
         Assert.Contains("await SQL_GateTrue(branchUow, ct);", classFile.Content);
         WrappedText.Contains(
-            "Log<SyntheticCondGuardPackage>().LogInformation(\"{Step}: skipped -- its precedence constraint's condition ({Condition}) evaluated false\", \"SQL_GateTrue\", \"@[User::Threshold] == 0\");",
+            "Logger.LogInformation(\"{Step}: skipped -- its precedence constraint's condition ({Condition}) evaluated false\", \"SQL_GateTrue\", \"@[User::Threshold] == 0\");",
             classFile.Content);
         Assert.Contains("_results.Add(new StepResult(\"SQL_GateTrue\", 0, 0, TimeSpan.Zero) { Skipped = true });", classFile.Content);
         Assert.Contains("await Task.WhenAll(", classFile.Content);
@@ -255,6 +255,10 @@ public class ConditionalConstraintTests
         Assert.Contains("await DFT_Load(uow, ct);", classFile.Content);
         Assert.Contains("await SQL_Body(uow, ct);", classFile.Content);
         Assert.Contains("FailureHandlersRun = handlersRun", classFile.Content);
+        // C01: the handler block is emitted ONCE as a method; C02: its single caller is FailRunAsync (shared by both catch arms).
+        Assert.Contains("private async Task<List<string>> RunFailureHandlersAsync(IUnitOfWork uow)", classFile.Content);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(classFile.Content, @"await RunFailureHandlersAsync\(uow\)"));
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(classFile.Content, @"VALUES \(N'handled'\)"));
         Assert.DoesNotContain("internal async Task SQL_Handler(", classFile.Content);
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
     }

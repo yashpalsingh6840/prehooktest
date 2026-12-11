@@ -26,9 +26,11 @@ internal sealed partial class LoadEmployeesPackage(IServiceProvider services)
     private LoadContext _load = null!;
     internal void SetLoadContextForTests(LoadContext load) => _load = load;
     private bool _wholePackage = true;
+    private bool _uowActive;
     internal void SetTransactionModeForTests(bool wholePackage) => _wholePackage = wholePackage;
 
     internal ILogger<T> Log<T>() => services.GetRequiredService<ILogger<T>>();
+    internal ILogger<LoadEmployeesPackage> Logger => Log<LoadEmployeesPackage>();
     internal IOptions<T> Opt<T>() where T : class => services.GetRequiredService<IOptions<T>>();
     internal IOptions<BulkCopyOptions> Destination(string name) =>
         Options.Create(services.GetService<IConfiguration>()?.GetSection($"Destinations:{name}").Get<BulkCopyOptions>()
@@ -45,7 +47,6 @@ internal sealed partial class LoadEmployeesPackage(IServiceProvider services)
         await using var scope = services.CreateAsyncScope();
         var sp = scope.ServiceProvider;
         var uow = sp.GetRequiredService<IUnitOfWork>();
-        var logger = Log<LoadEmployeesPackage>();
 
         var startedAtUtc = LoadClock.UtcNowToMillisecond(sp.GetRequiredService<TimeProvider>());
         var tzId = Config()["Package:TimeZoneId"];
@@ -53,44 +54,94 @@ internal sealed partial class LoadEmployeesPackage(IServiceProvider services)
         var startedAtLocal = TimeZoneInfo.ConvertTimeFromUtc(startedAtUtc, tz);
         _load = new LoadContext(Guid.NewGuid(), startedAtUtc, PackageName, startedAtLocal);
         var stopwatch = Stopwatch.StartNew();
+        using var runScope = Logger.BeginScope("Package={Package} RunId={RunId}", PackageName, _load.RunId);
 
-        logger.LogInformation("Starting {Package}...", PackageName);
+        Logger.LogInformation("Run started: {Package} RunId={RunId} at {StartedAtUtc:o}", PackageName, _load.RunId, startedAtUtc);
         if (Db().AuthMode == SqlAuthMode.Windows && !OperatingSystem.IsWindows())
-            logger.LogWarning(
+            Logger.LogWarning(
                 "Integrated security on Linux needs a Kerberos ticket (kinit/keytab); prefer "
                     + "AuthMode=SqlServer with the password from an OCP Secret."
             );
-        var uowActive = false;
+        _uowActive = false;
         try
         {
-            if (_wholePackage)
-            {
-                await uow.BeginAsync(IsolationLevel.ReadCommitted, ct);
-                uowActive = true;
-                // Fetched once, here, while this transaction's connection is guaranteed idle -- a lazy fetch
-                // from inside a step reproduced a real deadlock (SqlRowSource reading while SqlBulkCopy streams).
-                await uow.GetBindTokenAsync(ct);
-            }
-
-            await TruncateTarget(uow, ct);
-            await LoadEmployees(uow, ct);
-
-            if (uowActive) await uow.CommitAsync(ct);
-            logger.LogInformation("{Package}: succeeded in {Ms} ms", PackageName, stopwatch.ElapsedMilliseconds);
+            await RunStepsAsync(uow, ct);
+        }
+        catch (OperationCanceledException oce)
+        {
+            return await FailRunAsync(sp, uow, stopwatch, oce);
         }
         catch (Exception ex)
         {
-            if (uowActive)
-            {
-                await uow.RollbackAsync(CancellationToken.None);
-            }
-            logger.LogError(ex, "{Package} failed after {Steps} step(s); transaction rolled back", PackageName, _results.Count);
-
-            return ExitCode.LoadFailed;
+            return await FailRunAsync(sp, uow, stopwatch, ex);
         }
 
-        foreach (var step in _results) logger.LogInformation("{Step}: {Rows:N0} rows loaded", step.Name, step.RowsWritten);
+        CompleteRun(sp, stopwatch);
         return ExitCode.Success;
+    }
+
+    private async Task RunStepsAsync(IUnitOfWork uow, CancellationToken ct)
+    {
+        if (_wholePackage)
+        {
+            await uow.BeginAsync(IsolationLevel.ReadCommitted, ct);
+            _uowActive = true;
+            // Fetched once, here, while this transaction's connection is guaranteed idle -- a lazy fetch
+            // from inside a step reproduced a real deadlock (SqlRowSource reading while SqlBulkCopy streams).
+            await uow.GetBindTokenAsync(ct);
+        }
+
+        Logger.LogInformation("Step {Step} starting", "SQL_TruncateTarget");
+        var stepTimer_TruncateTarget = Stopwatch.StartNew();
+        try
+        {
+            await TruncateTarget(uow, ct);
+            Logger.LogInformation("Step {Step} finished in {Ms} ms", "SQL_TruncateTarget", stepTimer_TruncateTarget.ElapsedMilliseconds);
+        }
+        catch (Exception)
+        {
+            Logger.LogError("Step {Step} failed after {Ms} ms", "SQL_TruncateTarget", stepTimer_TruncateTarget.ElapsedMilliseconds);
+            throw;
+        }
+        Logger.LogInformation("Step {Step} starting", "DFT_LoadEmployees");
+        var stepTimer_LoadEmployees = Stopwatch.StartNew();
+        try
+        {
+            await LoadEmployees(uow, ct);
+            Logger.LogInformation("Step {Step} finished in {Ms} ms", "DFT_LoadEmployees", stepTimer_LoadEmployees.ElapsedMilliseconds);
+        }
+        catch (Exception)
+        {
+            Logger.LogError("Step {Step} failed after {Ms} ms", "DFT_LoadEmployees", stepTimer_LoadEmployees.ElapsedMilliseconds);
+            throw;
+        }
+
+        if (_uowActive) await uow.CommitAsync(ct);
+    }
+
+    private async Task<int> FailRunAsync(IServiceProvider sp, IUnitOfWork uow, Stopwatch stopwatch, Exception ex)
+    {
+        if (_uowActive)
+        {
+            await uow.RollbackAsync(CancellationToken.None);
+        }
+        if (ex is OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "Run cancelled: {Package} RunId={RunId} finished at {FinishedAtUtc:o}, took {Duration} after {Steps} step(s); transaction rolled back", PackageName, _load.RunId, LoadClock.UtcNowToMillisecond(sp.GetRequiredService<TimeProvider>()), stopwatch.Elapsed, _results.Count);
+        }
+        else
+        {
+            Logger.LogError(ex, "Run failed: {Package} RunId={RunId} finished at {FinishedAtUtc:o}, took {Duration} after {Steps} step(s); transaction rolled back", PackageName, _load.RunId, LoadClock.UtcNowToMillisecond(sp.GetRequiredService<TimeProvider>()), stopwatch.Elapsed, _results.Count);
+        }
+
+        return ExitCode.LoadFailed;
+    }
+
+    private void CompleteRun(IServiceProvider sp, Stopwatch stopwatch)
+    {
+        Logger.LogInformation("Step summary:");
+        foreach (var step in _results) Logger.LogInformation("{Step}: {Rows:N0} rows loaded", step.Name, step.RowsWritten);
+        Logger.LogInformation("Run succeeded: {Package} RunId={RunId} finished at {FinishedAtUtc:o}, took {Duration}", PackageName, _load.RunId, LoadClock.UtcNowToMillisecond(sp.GetRequiredService<TimeProvider>()), stopwatch.Elapsed);
     }
 
     /// <summary>SSIS ExecuteSQLTask `SQL_TruncateTarget`. Makes the package re-runnable.</summary>

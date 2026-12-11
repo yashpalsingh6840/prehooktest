@@ -32,10 +32,9 @@ function GapsPageInfo() {
             tool itself, never something to paper over per-package.
           </p>
           <p>
-            A gap with a fill mechanism shows an "edit" affordance opening a form (Tier 1) or
-            a code editor (Tier 2) -- saving writes into the workspace's Fills Path, and the
-            matching Pipeline step (Generate for a decision, Apply Fills for a code seam) has to
-            be re-run to actually pick it up.
+            A code gap (Tier 2) shows a <strong>Fill this gap</strong> button opening a code editor --
+            saving writes into the workspace's Fills Path, and Apply Fills has to be re-run to pick
+            it up. Tier-1 decision gaps have no form here; they are handled in Resolve findings.
           </p>
         </>
       }
@@ -222,7 +221,9 @@ export default function GapsExplorer({ workspace }: { workspace: Workspace }) {
                                       </button>
                                     ) : (
                                       <span className="text-xs italic text-gray-400">
-                                        Tool limitation -- no fill mechanism
+                                        {gap.Tier === "MissingDatum"
+                                          ? "Decision gap -- handled in Resolve findings"
+                                          : "Tool limitation -- no fill mechanism"}
                                       </span>
                                     )}
                                   </div>

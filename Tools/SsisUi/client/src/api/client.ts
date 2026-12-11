@@ -108,6 +108,7 @@ export const STEPS = [
   "final-summary",
   "validation",
   "rebuild",
+  "build-coverage",
   "all",
 ] as const;
 
@@ -1341,4 +1342,76 @@ export function testDbConnection(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(c),
   }).then((r) => handle<{ ok: boolean; message: string }>(r));
+}
+
+// ---- Generate settings (ssisx generate --settings). Passwords are never stored or accepted here. ----
+
+export type GenerateSettingsScope = {
+  logging?: {
+    provider?: "ilogger" | "serilog";
+    sinks?: ("console" | "file")[];
+    filePath?: string;
+    level?: "Trace" | "Debug" | "Information" | "Warning" | "Error" | "Critical";
+    includeScopes?: boolean;
+  };
+  storage?: {
+    mode?: "local" | "s3";
+    bucket?: string;
+    region?: string;
+    prefix?: string;
+    useS3?: boolean;
+    serviceUrl?: string;
+    forcePathStyle?: boolean;
+    local?: { inputFolder?: string; outputFolder?: string };
+  };
+  sql?: {
+    server?: string;
+    database?: string;
+    authMode?: "Windows" | "SqlServer";
+    userId?: string;
+    encrypt?: boolean;
+    trustServerCertificate?: boolean;
+  };
+  /** IANA zone GETDATE() is evaluated in (written as Package:TimeZoneId). Unset keeps the machine zone. */
+  timeZone?: string;
+  notifications?: {
+    sendEmail?: boolean;
+    onSuccess?: boolean;
+    onFailure?: boolean;
+    onSuccessRecipients?: string[];
+    onFailureRecipients?: string[];
+    smtp?: { host?: string; port?: number; senderAddress?: string; useSsl?: boolean };
+  };
+};
+
+/** One saved row: package '' is the workspace default; any other value is a package override. */
+export type GenerateSettingsRow = { package: string; settings: GenerateSettingsScope; hasSqlPassword: boolean };
+
+export function getGenerateSettings(workspaceId: string): Promise<GenerateSettingsRow[]> {
+  return fetch(`/api/workspaces/${workspaceId}/generate-settings`).then((r) =>
+    handle<GenerateSettingsRow[]>(r),
+  );
+}
+
+/** Saves one scope. Pass '' for the workspace default. Rejects (with the server's reasons) when invalid.
+ * sqlPassword: omit to keep the stored password, '' to clear it, any other text to replace it. */
+export function saveGenerateSettings(
+  workspaceId: string,
+  pkg: string,
+  settings: GenerateSettingsScope,
+  sqlPassword?: string,
+): Promise<GenerateSettingsRow> {
+  const seg = pkg === "" ? "_default" : encodeURIComponent(pkg);
+  return fetch(`/api/workspaces/${workspaceId}/generate-settings/${seg}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(sqlPassword === undefined ? { settings } : { settings, sqlPassword }),
+  }).then((r) => handle<GenerateSettingsRow>(r));
+}
+
+export function deleteGenerateSettings(workspaceId: string, pkg: string): Promise<{ removed: boolean }> {
+  const seg = pkg === "" ? "_default" : encodeURIComponent(pkg);
+  return fetch(`/api/workspaces/${workspaceId}/generate-settings/${seg}`, { method: "DELETE" }).then((r) =>
+    handle<{ removed: boolean }>(r),
+  );
 }

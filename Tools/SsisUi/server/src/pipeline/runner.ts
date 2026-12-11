@@ -7,6 +7,8 @@ import { db } from "../db.js";
 import type { Workspace } from "../routes/workspaces.js";
 import { buildCommands, STEPS, type ResolvedCommand, type Step } from "./commands.js";
 import { buildDbEnv } from "./dbConnection.js";
+import { writeSettingsFileFor } from "./generateSettingsStore.js";
+import { applySqlPasswordsAfterGenerate } from "./generateSqlPassword.js";
 import { commandStatus, endsChain, type RunStatus } from "./exitCodes.js";
 import { TOOLS_ROOT } from "./toolResolver.js";
 
@@ -92,9 +94,13 @@ export function startRun(
   step: Step,
   pkg: string | undefined,
 ): RunRow {
+  // Generate reads its saved settings from a file the UI writes just before the run, so the run
+  // always sees the current values. Written first (as the validation triage snapshot is below);
+  // a write failure throws here and the route reports it as a 400 instead of running without them.
+  const settingsPath = step === "generate" ? writeSettingsFileFor(ws) : null;
   // Throws (e.g. a package's .dtsx cannot be found) before anything is
   // recorded, so the route can report it as a plain 400.
-  const commands = buildCommands(ws, step, pkg);
+  const commands = buildCommands(ws, step, pkg, { settingsPath });
   // Benchmark runs the generated exes, which need the database login. It comes from
   // memory (set in the UI), never from the command line, so it cannot reach a log.
   if (step === "bench" || step === "bench-baseline") {
@@ -118,7 +124,7 @@ export function startRun(
   liveRuns.set(id, emitter);
 
   const logStream = fs.createWriteStream(logPath, { flags: "a" });
-  runCommandAt(id, commands, 0, { status: "success", exitCode: 0 }, logStream, emitter);
+  runCommandAt(id, commands, 0, { status: "success", exitCode: 0 }, logStream, emitter, { ws, pkg });
 
   return getRun(id)!;
 }
@@ -136,6 +142,7 @@ function runCommandAt(
   worst: RunOutcome,
   logStream: fs.WriteStream,
   emitter: EventEmitter,
+  ctx?: { ws: Workspace; pkg: string | undefined },
 ): void {
   const cmd = commands[index];
   if (!cmd) {
@@ -181,21 +188,35 @@ function runCommandAt(
     const next: RunOutcome =
       SEVERITY[status] > SEVERITY[worst.status] ? { status, exitCode: code } : worst;
 
-    if (endsChain(cmd, status)) {
-      if (!cmd.bootstrap) {
-        const text = `\n[ssisui] ${cmd.step} failed, so the steps after it were not run.\n`;
+    const advance = (): void => {
+      if (endsChain(cmd, status)) {
+        if (!cmd.bootstrap) {
+          const text = `\n[ssisui] ${cmd.step} failed, so the steps after it were not run.\n`;
+          logStream.write(text);
+          emitter.emit("data", text);
+        }
+        finishRun(id, next, logStream, emitter);
+        return;
+      }
+      if (cmd.rebuild) {
+        // A successful publish: carry on with the commands rebuilt now that the exe exists.
+        runCommandAt(id, cmd.rebuild(), 0, next, logStream, emitter, ctx);
+        return;
+      }
+      runCommandAt(id, commands, index + 1, next, logStream, emitter, ctx);
+    };
+
+    if (ctx && cmd.step === "generate" && !cmd.bootstrap && status === "success") {
+      // After a successful generate, push each package's stored SQL password into its User Secrets.
+      // It never fails the run (see applySqlPasswordsAfterGenerate), so the chain always continues.
+      const writeLine = (text: string) => {
         logStream.write(text);
         emitter.emit("data", text);
-      }
-      finishRun(id, next, logStream, emitter);
+      };
+      void applySqlPasswordsAfterGenerate(ctx.ws, ctx.pkg, writeLine).then(advance);
       return;
     }
-    if (cmd.rebuild) {
-      // A successful publish: carry on with the commands rebuilt now that the exe exists.
-      runCommandAt(id, cmd.rebuild(), 0, next, logStream, emitter);
-      return;
-    }
-    runCommandAt(id, commands, index + 1, next, logStream, emitter);
+    advance();
   });
 }
 

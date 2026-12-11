@@ -42,7 +42,7 @@ public static class SqlStatementBuilderEmitter
             "/// statement, and the result is run.</summary>",
             $"public static class {className}",
             "{",
-            $"    public static string BuildStatement() => {ProgramEmitter.CSharpStringLiteralWrapped(sql, "        ")};",
+            $"    public static string BuildStatement() => {ProgramEmitter.CSharpSqlLiteral(sql, "        ")};",
             "}",
         };
 
@@ -50,30 +50,36 @@ public static class SqlStatementBuilderEmitter
     }
 
     /// <summary>The per-iteration counterpart of <see cref="Emit"/> -- for a ForEach Loop's own
-    /// body Execute SQL Task, whose statement text is rebuilt fresh each iteration from the
-    /// current file value. Unlike <see cref="Emit"/>, <paramref name="csharpExpression"/> is
-    /// already a C# EXPRESSION (string concatenation involving <paramref name="parameterName"/>,
-    /// produced by <see cref="ForEachLoopEmitter.TranslateSqlTemplate"/>), not a raw SQL string to
-    /// escape -- spliced in verbatim rather than passed through <c>CSharpStringLiteral</c>. Named
-    /// and parameterized rather than an anonymous <c>currentFile => "..." + currentFile</c> lambda
-    /// embedded directly in Program.cs, the exact extension this file's own doc comment above
-    /// already anticipated.</summary>
+    /// body Execute SQL Task, whose statement is rebuilt fresh each iteration from the current file
+    /// value. Returns the SQL text AND its parameter values as one tuple, so a file name is passed
+    /// to the database as a parameter wherever the author's SQL quoted the loop variable (see
+    /// <see cref="ForEachLoopEmitter.TranslateSqlStatement"/>), and only escaped (never bare-spliced)
+    /// in the one shape that cannot be parameterised.</summary>
     /// <param name="identifierBase">See <see cref="Emit"/>'s own doc comment -- same shared,
     /// package-wide disambiguation, so this ForEach Loop body statement can never collide with an
     /// ordinary Execute SQL Task's own Mapping/{Name}Statement.cs either.</param>
-    public static EmitResult EmitParameterized(string mappingNamespace, string taskName, string identifierBase, string parameterName, string csharpExpression)
+    public static EmitResult EmitParameterized(string mappingNamespace, string taskName, string identifierBase, string parameterName, ForEachSqlTranslation translation)
     {
         var className = identifierBase + "Statement";
+        var body = translation switch
+        {
+            ParameterizedForEachSql p =>
+                $"({ProgramEmitter.CSharpSqlLiteral(p.SqlTemplate, "        ")}, new object?[] {{ {string.Join(", ", p.ParameterExpressions)} }})",
+            ConcatenatedForEachSql c =>
+                $"({c.CSharpExpression}, System.Array.Empty<object?>())",
+            _ => throw new ArgumentException($"Cannot emit a statement class for an untranslated ForEach Loop body '{taskName}'.", nameof(translation)),
+        };
+
         var lines = new List<string>
         {
             $"namespace {mappingNamespace};",
             "",
             $"/// <summary>Ported SSIS ForEach Loop Execute SQL Task '{taskName}'. Pure: computes the",
-            "/// per-iteration statement text from the current file value, does no I/O -- Etl.Core's",
-            "/// ForEachLoopStep calls this once per iteration and runs the result.</summary>",
+            "/// per-iteration statement text and its parameter values from the current file value,",
+            "/// does no I/O -- Etl.Core's ForEachLoopStep calls this once per iteration and runs the result.</summary>",
             $"public static class {className}",
             "{",
-            $"    public static string BuildStatement(string {parameterName}) => {csharpExpression};",
+            $"    public static (string Sql, object?[] Params) BuildStatement(string {parameterName}) => {body};",
             "}",
         };
 

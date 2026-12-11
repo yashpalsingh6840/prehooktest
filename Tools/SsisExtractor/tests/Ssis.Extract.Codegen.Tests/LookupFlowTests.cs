@@ -45,6 +45,10 @@ public class LookupFlowTests
         Assert.Contains("lKP_CountryCache = lKP_CountryCacheStrategy switch", classFile);
         Assert.Contains("await LKP_CountryCache.LoadAsync<string>(SqlConnectionStringFactory.Build(Db()), r => r.CountryName, ct)),", classFile);
         WrappedText.Contains("LookupStrategySelector.Choose(0,", classFile);
+        // C03: the bytes-per-MiB magic number is a named constant, not a bare literal argument.
+        Assert.Contains("private const double BytesPerMiB = 1048576.0;", classFile);
+        Assert.Contains("/ BytesPerMiB", classFile);
+        Assert.DoesNotContain("/ 1048576.0", classFile);
         // Constructed with the preloaded cache field directly, not resolved via DI.
         Assert.Contains("var transform = new SyntheticLookupSingleTargetTransform(lKP_CountryCacheUnit);", classFile);
     }

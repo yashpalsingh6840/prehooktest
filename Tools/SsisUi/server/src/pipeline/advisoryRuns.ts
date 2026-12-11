@@ -155,6 +155,8 @@ export function runLoggingSection(runId: string, runDirAbs: string): string {
     "- buildOk, testsOk: true, false or null.",
     "- coverageBefore, coverageAfter: own-code coverage percent, or null.",
     "- notes: one short line.",
+    "",
+    "If a value is not directly available to you (session id, model, token counts), write null. Never infer it from a file path or guess it.",
   ].join("\n");
 }
 

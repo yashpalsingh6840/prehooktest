@@ -921,7 +921,7 @@ public static class ComponentTestEmitter
         var propertyInits = string.Join(", ", literalsByName.Select(kv => $"{PackageGenerator.SanitizeIdentifier(kv.Key)} = {kv.Value}"));
         var parameterArrayLiteral = $"new object?[] {{ {string.Join(", ", parameterColumnNames.Select(p => literalsByName[p]))} }}";
         var parameterAccessExpr = string.Join(", ", parameterColumnNames.Select(p => $"row.{PackageGenerator.SanitizeIdentifier(p)}"));
-        var sqlTemplateLiteral = ProgramEmitter.CSharpStringLiteral(sqlTemplate);
+        var sqlTemplateLiteral = ProgramEmitter.CSharpSqlLiteral(sqlTemplate, "                ");
         var stepNameLiteral = ProgramEmitter.CSharpStringLiteral(stepName);
 
         var lines = new List<string>
@@ -1029,8 +1029,12 @@ public static class ComponentTestEmitter
             _ => $"Path.Combine(harness.ForEachLoopFolder({keyLiteral}), {ProgramEmitter.CSharpStringLiteral(fileName)})",
         };
 
-        var statement1 = $"{statementClassName}.BuildStatement({CurrentFileExpr(name1)})";
-        var statement2 = $"{statementClassName}.BuildStatement({CurrentFileExpr(name2)})";
+        // BuildStatement returns (Sql, Params): a parameterised body keeps the file name out of Sql
+        // and records it in ExecutedParameterizedSql; a concatenated body records Sql in ExecutedSql.
+        // Either way exactly one of the two lists is populated per iteration, so the assertion reads
+        // both and compares the executed statement TEXT in order.
+        var statement1 = $"{statementClassName}.BuildStatement({CurrentFileExpr(name1)}).Sql";
+        var statement2 = $"{statementClassName}.BuildStatement({CurrentFileExpr(name2)}).Sql";
 
         var lines = new List<string>
         {
@@ -1060,9 +1064,8 @@ public static class ComponentTestEmitter
             "",
             $"        await package.{safeStepName}(uow, CancellationToken.None);",
             "",
-            $"        Assert.Contains({statement1}, uow.ExecutedSql);",
-            $"        Assert.Contains({statement2}, uow.ExecutedSql);",
-            $"        Assert.True(uow.ExecutedSql.IndexOf({statement1}) < uow.ExecutedSql.IndexOf({statement2}));",
+            "        var executedSql = uow.ExecutedSql.Concat(uow.ExecutedParameterizedSql.Select(c => c.Sql)).ToArray();",
+            $"        Assert.Equal(new[] {{ {statement1}, {statement2} }}, executedSql);",
             "    }",
             "}",
         };

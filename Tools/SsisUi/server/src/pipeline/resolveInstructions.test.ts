@@ -65,6 +65,8 @@ test("plan prompt: every route and the never-write list are present", () => {
   }
   assert.match(body, /NEVER write to: D:\\out\\gen\\generate\\/);
   assert.match(body, /gate_reports/);
+  // a tool-gap chunk also carries the C# port of the missing SSIS behaviour
+  assert.match(body, /<chunkId>\.port\.cs/);
   assert.match(body, /Do not implement any chunk in this phase/);
   assert.match(body, /Scope: all packages/);
 });

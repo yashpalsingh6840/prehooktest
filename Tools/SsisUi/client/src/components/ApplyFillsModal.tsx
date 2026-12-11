@@ -18,7 +18,6 @@ export default function ApplyFillsModal({
       config={{
         noun: "fills",
         runStep: "apply-fills",
-        copilotSlashCommand: "/ssisx-fill",
         refreshText: "the Gaps and Fills pages",
         copyDetail: "It doesn't write fills.",
         doneLabel: "Done, refresh",

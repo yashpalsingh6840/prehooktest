@@ -244,9 +244,8 @@ public class ComponentTestEmitterTests
             "MyPackage.Tests", "MyPackage", "FEL_Loop", "FEL_Loop", "*.csv", "NameAndExtension", "SQL_LogStatement");
 
         Assert.NotNull(file);
-        Assert.Contains("Assert.Contains(SQL_LogStatement.BuildStatement(\"a.csv\"), uow.ExecutedSql);", file!.Content);
-        Assert.Contains("Assert.Contains(SQL_LogStatement.BuildStatement(\"b.csv\"), uow.ExecutedSql);", file.Content);
-        Assert.Contains("uow.ExecutedSql.IndexOf(SQL_LogStatement.BuildStatement(\"a.csv\")) < uow.ExecutedSql.IndexOf(SQL_LogStatement.BuildStatement(\"b.csv\"))", file.Content);
+        Assert.NotNull(file);
+        Assert.Contains("Assert.Equal(new[] { SQL_LogStatement.BuildStatement(\"a.csv\").Sql, SQL_LogStatement.BuildStatement(\"b.csv\").Sql }, executedSql);", file!.Content);
     }
 
     [Fact]

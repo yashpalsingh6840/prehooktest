@@ -11,8 +11,8 @@ import { ensureFreshSummary } from "../pipeline/summaryRefresh.js";
 import { resetApprovals, stalePlanPackages } from "../pipeline/planStale.js";
 import { getRun, listRuns, startRun } from "../pipeline/runner.js";
 import { blockedBody, computeResolveBlock, planAnywayNote, plannedWithUnreviewedNote } from "../pipeline/resolveGate.js";
-import { actorFrom, appendAudit, evidenceHashes, NAME_REQUIRED, readAudit, recordRulesVersion } from "../pipeline/audit.js";
-import { grantCovers, MIN_REASON_LENGTH, readGrant, stampPlan, unreviewedKeys, writeGrant } from "../pipeline/planAnyway.js";
+import { actorFrom, appendAudit, evidenceHashes, readAudit, recordRulesVersion } from "../pipeline/audit.js";
+import { grantCovers, readGrant, stampPlan, unreviewedKeys, writeGrant } from "../pipeline/planAnyway.js";
 import {
   buildResolveInstructions,
   summarizeResolve,
@@ -173,7 +173,7 @@ router.get("/", (req, res) => {
 
 const PlanAnywayBody = z.object({
   package: z.string().nullish(),
-  reason: z.string().trim().min(MIN_REASON_LENGTH, `Say why in at least ${MIN_REASON_LENGTH} characters.`),
+  reason: z.string().trim().default(""),
 });
 
 // Record the choice to plan before the AI review has covered every finding: who, when, why, which findings.
@@ -181,10 +181,6 @@ router.post("/plan-anyway", (req, res) => {
   const ws = requireWorkspace(req, res);
   if (!ws) return;
   const actor = actorFrom(req);
-  if (!actor) {
-    res.status(400).json({ error: NAME_REQUIRED });
-    return;
-  }
   const parsed = PlanAnywayBody.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join("; ") });
@@ -230,10 +226,6 @@ router.put("/plan/chunks/:chunkId", (req, res) => {
   const ws = requireWorkspace(req, res);
   if (!ws) return;
   const actor = actorFrom(req);
-  if (!actor) {
-    res.status(400).json({ error: NAME_REQUIRED });
-    return;
-  }
   const parsed = ChunkStatusBody.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "body.status must be one of pending, approved, skipped" });

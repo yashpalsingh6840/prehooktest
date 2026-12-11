@@ -114,7 +114,7 @@ export default function CoveragePage({ workspace }: { workspace: Workspace }) {
     queryFn: () => listRuns(workspace.id),
     refetchInterval: 3000,
   });
-  const coverageRunning = (runsQuery.data ?? []).some((r) => r.step === "coverage" && r.status === "running");
+  const coverageRunning = (runsQuery.data ?? []).some((r) => (r.step === "coverage" || r.step === "build-coverage") && r.status === "running");
 
   const { data, isLoading, error } = useQuery({
     queryKey: ["artifacts", workspace.id, "coverage"],

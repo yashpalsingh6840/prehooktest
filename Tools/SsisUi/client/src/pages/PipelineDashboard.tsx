@@ -25,6 +25,7 @@ import ApplyFillsModal from "../components/ApplyFillsModal";
 import ApplyTestsModal from "../components/ApplyTestsModal";
 import AiReviewModal from "../components/AiReviewModal";
 import BenchDbModal from "../components/BenchDbModal";
+import GenerateSettingsModal from "../components/GenerateSettingsModal";
 import ResolveModal from "../components/ResolveModal";
 import AdvisoryModal, { advisoryDetailLines, advisoryStatusText, readAdvisoryScope } from "../components/AdvisoryModal";
 import { formatDateTime } from "../utils/formatDateTime";
@@ -44,8 +45,9 @@ const STEP_LABELS: Record<Step, string> = {
   validate: "Validate",
   "ai-context": "Evidence Packets",
   "final-summary": "Final Summary",
-  validation: "Run Validation",
+  validation: "Validate",
   rebuild: "Apply & Build",
+  "build-coverage": "Build",
   all: "Run Phase 1",
 };
 
@@ -54,7 +56,7 @@ const STEP_LABELS: Record<Step, string> = {
 type CardId = Step | "ai-review" | "resolve";
 
 /** Phase 2 steps. Their run buttons are teal so they read apart from Phase 1's blue. */
-const PHASE2_STEPS = new Set<Step>(["validate", "ai-context", "final-summary"]);
+const PHASE2_STEPS = new Set<Step>(["validate", "ai-context", "final-summary", "validation"]);
 
 /** Maps a card's step to the key used by the step-status endpoint. Build and
  * Run All have no output of their own to check, so they map to nothing. */
@@ -66,11 +68,15 @@ const STEP_STATUS_KEY: Partial<Record<Step, StepKey>> = {
   "apply-fills": "applyFills",
   "apply-tests": "applyTests",
   coverage: "coverage",
+  // The merged Build card is done when the coverage report is written.
+  "build-coverage": "coverage",
   advisory: "advisory",
   bench: "bench",
   validate: "validate",
   "ai-context": "aiContext",
   "final-summary": "finalSummary",
+  // The merged Validate card is done when the packets exist.
+  validation: "aiContext",
 };
 
 /** Pipeline rows, top to bottom. Phase 2 needs Phase 1's Generate output, so
@@ -83,14 +89,14 @@ const PHASES: { id: "phase1" | "phase2"; title: string; blurb: string; cards: Ca
     // "all" (Run Phase 1) is hidden while a new pipeline step is being added; its definition
     // above is kept so it can be listed here again.
     // "bench" is hidden for now: it truncates and reloads real target tables. Re-add to show the Benchmark card.
-    cards: ["extract", "generate", "apply-fills", "apply-tests", "build", "coverage", "advisory"],
+    cards: ["extract", "generate", "apply-fills", "apply-tests", "build-coverage", "advisory"],
   },
   {
     id: "phase2",
     title: "Phase 2 - Validation",
     blurb: "Checks each generated package against its .dtsx and summarises what still needs a human.",
     // Final Summary has no card: it runs with Validation and again by itself when a review lands.
-    cards: ["validate", "ai-context", "ai-review", "resolve"],
+    cards: ["validation", "ai-review", "resolve"],
   },
 ];
 
@@ -201,10 +207,17 @@ const STEP_INFO: Record<
   },
   validation: {
     what:
-      "Runs Validate, Evidence Packets and Final Summary for every package in order. The AI review itself needs an AI session; once its result is written, Final Summary runs again by itself so the findings are current.",
+      "One step, in order, for every package: Validate (Gate 1 SQL, Gate 2 control and data-flow graph, Gate 3 column schema), then Evidence Packets (the findings the gates could not settle, packaged for AI review; no AI runs here), then Final Summary. The AI review itself needs an AI session; once its result is written, Final Summary runs again by itself so the findings are current.",
     output: "gate_reports\\ (gates and packets, per package)",
     prereq: "Generate must have run first.",
-    next: "Then do the AI review for each package that has a packet. The findings update by themselves when the review is written.",
+    next: "Open the Validation page for anything that does not match, then do the AI review for each package that has a packet. The findings update by themselves when the review is written.",
+  },
+  "build-coverage": {
+    what:
+      "One step, in order: `dotnet build` of the generated Generated.slnx (Release) to confirm the code, with any applied fills, compiles; then each package's unit tests (every test except the Integration-tagged ones, which need a real database or real files) with line/branch coverage of the generated code. A failed build stops the run, so coverage never reports on broken code. Integration tests are NOT included in the coverage numbers.",
+    output: "gen\generate\coverage-report.md (build output is console only)",
+    prereq: "Generate must have run first.",
+    next: "A clean build with passing tests means the code is ready to hand off. Review coverage-report.md to see how much of the generated code the starter tests exercise.",
   },
   rebuild: {
     what:
@@ -232,6 +245,7 @@ const STEP_ROUTE: Partial<Record<Step, (workspaceId: string) => string>> = {
   generate: (id) => `/workspaces/${id}/reports/generate`,
   "apply-fills": (id) => `/workspaces/${id}/fills`,
   validate: (id) => `/workspaces/${id}/validation`,
+  validation: (id) => `/workspaces/${id}/validation`,
   "ai-context": (id) => `/workspaces/${id}/validation`,
   "final-summary": (id) => `/workspaces/${id}/validation`,
 };
@@ -248,6 +262,7 @@ export default function PipelineDashboard({
   const [showAiReview, setShowAiReview] = useState(false);
   const [showAdvisory, setShowAdvisory] = useState(false);
   const [showBenchDb, setShowBenchDb] = useState(false);
+  const [showGenSettings, setShowGenSettings] = useState(false);
   const [showResolve, setShowResolve] = useState(false);
 
   // Open findings and plan progress for the Resolve findings card.
@@ -353,6 +368,7 @@ export default function PipelineDashboard({
         <AiReviewModal workspace={workspace} onClose={() => setShowAiReview(false)} />
       )}
       {showBenchDb && <BenchDbModal workspace={workspace} onClose={() => setShowBenchDb(false)} />}
+      {showGenSettings && <GenerateSettingsModal workspace={workspace} onClose={() => setShowGenSettings(false)} />}
       {showResolve && <ResolveModal workspace={workspace} onClose={() => setShowResolve(false)} />}
       {showAdvisory && (
         <AdvisoryModal workspace={workspace} onClose={() => setShowAdvisory(false)} />
@@ -378,8 +394,8 @@ export default function PipelineDashboard({
             </p>
             <p>
               <strong>Phase 2 - Validation</strong> unlocks once Phase 1 has generated output.{" "}
-              <strong>Validate</strong> compares the generated output against the validation
-              reference, <strong>Evidence Packets</strong> builds the per-package packets an AI
+              <strong>Validate</strong> compares the generated output
+              against the validation reference and builds the per-package packets an AI
               reviewer reads, <strong>AI Review</strong> records that review, and{" "}
               <strong>Resolve</strong> turns the findings into fixes. The findings refresh by
               themselves whenever a validation or a review changes.
@@ -410,20 +426,6 @@ export default function PipelineDashboard({
                   {STEP_LABELS.rebuild}
                 </button>
               )}
-              {phase.id === "phase2" && (
-                <button
-                  type="button"
-                  onClick={() => runMutation.mutate({ step: "validation" })}
-                  disabled={anyRunning || !!blockedReason}
-                  aria-label={STEP_LABELS.validation}
-                  title={`${STEP_LABELS.validation}: runs Validate, Evidence Packets and Final Summary for every package. After the AI review is written the findings refresh by themselves.`}
-                  className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-teal-500 bg-white text-teal-700 shadow-sm hover:bg-teal-50 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <svg viewBox="0 0 20 20" fill="currentColor" className="h-2.5 w-2.5" aria-hidden="true">
-                    <path d="M6 4.5v11l9-5.5z" />
-                  </svg>
-                </button>
-              )}
             </div>
             <p className="mb-2 text-xs text-gray-500">{phase.blurb}</p>
             <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
@@ -439,7 +441,7 @@ export default function PipelineDashboard({
                       info={{
                         what: "Runs in Claude or Copilot, not in this app. Open the instructions, paste them into your assistant, then press Done here. The assistant judges each package's evidence packet and writes an advisory review beside it.",
                         output: `${workspace.outputPath}\\gate_reports\\<Package>\\ai_context\\<Package>.ai-review.json`,
-                        prereq: "Evidence Packets must have run first.",
+                        prereq: "Validate must have run first.",
                         next: "The findings refresh by themselves once the review is written. Then open Resolve to plan the fixes.",
                       }}
                       blockedReason={blockedReason}
@@ -450,7 +452,7 @@ export default function PipelineDashboard({
                 }
                 if (card === "resolve") {
                   const resolveBlocked =
-                    stepStatus && !stepStatus.done.validate ? "Run Validation first" : null;
+                    stepStatus && !stepStatus.done.validate ? "Run Validate first" : null;
                   return (
                     <ManualCard
                       key={card}
@@ -513,6 +515,7 @@ export default function PipelineDashboard({
                         : undefined
                     }
                     onDb={step === "bench" ? () => setShowBenchDb(true) : undefined}
+                    onSettings={step === "generate" ? () => setShowGenSettings(true) : undefined}
                     workspaceId={workspace.id}
                     outputPath={workspace.outputPath}
                     onRun={() =>
@@ -589,6 +592,7 @@ function StepCard({
   blockedReason,
   secondary,
   onDb,
+  onSettings,
   workspaceId,
   outputPath,
   onRun,
@@ -607,6 +611,8 @@ function StepCard({
   secondary?: { label: string; title: string; onRun: () => void };
   /** Opens the database-login form (Benchmark only). */
   onDb?: () => void;
+  /** Opens the Generate settings form (Generate only). */
+  onSettings?: () => void;
   workspaceId: string;
   outputPath: string;
   onRun: () => void;
@@ -701,7 +707,7 @@ function StepCard({
       ) : (
         <div className="text-xs text-gray-400">never run</div>
       )}
-      {step === "validate" && <ValidateTriageLine workspaceId={workspaceId} />}
+      {(step === "validate" || step === "validation") && <ValidateTriageLine workspaceId={workspaceId} />}
       <div className={secondary ? "flex gap-2" : "contents"}>
       {onCancel ? (
         <button
@@ -752,6 +758,16 @@ function StepCard({
           title="Database login used when Benchmark runs the generated packages"
         >
           DB
+        </button>
+      )}
+      {onSettings && !onCancel && (
+        <button
+          type="button"
+          className="rounded border border-gray-300 bg-white px-2 py-1.5 text-xs text-gray-600 hover:bg-gray-50"
+          onClick={onSettings}
+          title="Logging, storage, SQL connection and email settings for ssisx generate (no passwords)"
+        >
+          Settings
         </button>
       )}
       </div>
@@ -893,7 +909,7 @@ function AdvisoryCard({
   const queryClient = useQueryClient();
   const { isFetching } = useQuery({ queryKey: ["advisory", workspace.id], queryFn: () => getAdvisory(workspace.id), enabled: false });
   return (
-    <div className="relative flex flex-col gap-2 rounded-lg border border-dashed border-gray-300 bg-violet-50 p-3 shadow-sm">
+    <div className="relative col-span-2 flex flex-col gap-2 rounded-lg border border-dashed border-gray-300 bg-violet-50 p-3 shadow-sm">
       <AiStepBadge text="AI step: the advisory plan is written by an AI assistant (Claude or Copilot), not by this app. Approving a chunk is your call." />
       <div className="absolute right-2 top-2 flex items-center gap-1">
         <button
@@ -925,11 +941,13 @@ function AdvisoryCard({
       </div>
 
       <strong className="px-5 text-center text-sm">AI Advisory</strong>
-      <div className="text-xs text-gray-500">{blockedReason ?? statusText}</div>
-      {!blockedReason && details.length > 0 && (
-        <ul className="space-y-0.5 text-[11px] text-gray-500">
-          {details.map((d) => (
-            <li key={d}>{d}</li>
+      {/* The card spans two grid cells, so the summary lines fill two columns (top to bottom, then across). */}
+      {blockedReason ? (
+        <div className="text-xs text-gray-500">{blockedReason}</div>
+      ) : (
+        <ul className="grid grid-flow-col grid-rows-2 gap-x-6 gap-y-1 text-xs text-gray-500">
+          {[statusText, ...details].map((line) => (
+            <li key={line}>{line}</li>
           ))}
         </ul>
       )}

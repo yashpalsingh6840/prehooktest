@@ -234,7 +234,7 @@ function ruleMatches(rule: TriageRule, m: Merged): boolean {
   return true;
 }
 
-export function classify(m: Merged, gaps: GapSpec[], rules: TriageRule[]): TriageItem {
+export function classify(m: Merged, gaps: GapSpec[], rules: TriageRule[], aiReviewRan = false): TriageItem {
   const pkgGaps = gaps.filter((g) => g.Package === m.package && !NON_BEHAVIOUR_KINDS.has(g.Kind));
   const related = pkgGaps.filter(
     (g) => mentions(g.Location, m.objectName) || mentions(g.EvidenceRefId, m.objectName) || mentions(g.Reason, m.objectName),
@@ -265,7 +265,10 @@ export function classify(m: Merged, gaps: GapSpec[], rules: TriageRule[]): Triag
   for (const rule of rules.filter((r) => !r.gapLocationSuffix)) {
     if (ruleMatches(rule, m)) return done("byDesign", rule.reason, rule.id, related);
   }
-  if (!m.tier2Verdict && (m.tier1Verdict === "Unverifiable" || !m.tier1Verdict))
+  // "Unreviewed" means the AI review has not run for this package yet. Once it has, a component it wrote
+  // no verdict for (it only examines logic: scripts, SQL tasks, data flows; never plain sources,
+  // destinations or converters) will never get one, so waiting for a review would block forever.
+  if (!m.tier2Verdict && (m.tier1Verdict === "Unverifiable" || !m.tier1Verdict) && !aiReviewRan)
     return done("unreviewed", "Tier 1 could not decide and there is no AI (Tier 2) verdict yet.", null, related);
   return done(
     "new",
@@ -313,7 +316,9 @@ export function buildValidationTriage(outputPath: string, genOutPath: string): V
   const items: TriageItem[] = [];
   for (const pkg of packages) {
     const merged = mergeItems(pkg, needsReviewItems(outputPath, pkg), readSpecClassIds(outputPath, pkg));
-    items.push(...merged.map((m) => classify(m, gaps, rules)));
+    const rv = readPackageValidation(outputPath, pkg).aiReview;
+    const aiReviewRan = Array.isArray(rv) && rv.length > 0;
+    items.push(...merged.map((m) => classify(m, gaps, rules, aiReviewRan)));
   }
   const statuses = readTriageStatuses(outputPath);
   for (const it of items) {

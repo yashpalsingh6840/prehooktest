@@ -19,7 +19,7 @@ const EXT_TO_LANGUAGE: Record<string, string> = {
   config: "xml",
 };
 
-function languageFor(fileName: string): string {
+export function languageFor(fileName: string): string {
   const ext = fileName.split(".").pop()?.toLowerCase() ?? "";
   return EXT_TO_LANGUAGE[ext] ?? "text";
 }

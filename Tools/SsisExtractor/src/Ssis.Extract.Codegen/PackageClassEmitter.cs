@@ -273,7 +273,7 @@ public static class PackageClassEmitter
         // look like "SQL_Foo"/"DFT_Bar") is defended against rather than assumed away.
         var usedNames = new HashSet<string>(StringComparer.Ordinal)
         {
-            "packageVariables", "_results", "_load", "Log", "Opt", "Db", "File", "Config", "RunAsync", "RunBranchAsync",
+            "packageVariables", "_results", "_load", "Log", "Opt", "Db", "File", "Config", "RunAsync", "RunBranchAsync", "RunFailureHandlersAsync", "PreloadLookupsAsync", "RunStepsAsync", "FailRunAsync", "CompleteRunAsync", "CompleteRun", "_uowActive",
         };
         string Reserve(string desired)
         {
@@ -372,7 +372,7 @@ public static class PackageClassEmitter
                 $"[{string.Join(", ", columns)}]",
                 $"Log<FlatFileBulkSink<{entityName}>>()",
                 "Files()",
-                $"{sink.CodePage}",
+                sink.CodePage == 1252 ? "CodePage1252" : $"{sink.CodePage}",
                 sink.Unicode ? "true" : "false",
             };
             var singleCall = prefix + "(" + string.Join(", ", args) + ")" + suffix;
@@ -397,7 +397,7 @@ public static class PackageClassEmitter
         // several lines, which the caller's CallWithArgs places. A short one stays on one line.
         static string SqlSourceOptionsText(string connectionExpr, string commandText)
         {
-            var command = ProgramEmitter.CSharpStringLiteralWrapped(commandText, "        ");
+            var command = ProgramEmitter.CSharpSqlLiteral(commandText, "        ");
             var single = $"new SqlSourceOptions {{ ConnectionString = {connectionExpr}, CommandText = {command} }}";
             if (!command.Contains('\n') && single.Length <= 100)
                 return single;
@@ -584,7 +584,7 @@ public static class PackageClassEmitter
                     w.Line($"? new BatchedLookupPrefetchSource<{rowTypeName}, {keyType}, {cacheClass}.ReferenceRow>({Str(prefetch.Lookup.LookupName)}, BuildPrefetchInner(),");
                     w.Line($"    r => r.{PackageGenerator.SanitizeIdentifier(prefetch.JoinInputPropertyName)},");
                     w.Line($"    (keys, c) => {cacheClass}.FetchAsync(SqlConnectionStringFactory.Build(Db()), keys, c), {batchedName},");
-                    w.Line($"    Config().GetValue<int>({Str("Lookups:" + prefetch.Lookup.LookupName + ":BatchSize")}, 10000))");
+                    w.Line($"    Config().GetValue<int>({Str("Lookups:" + prefetch.Lookup.LookupName + ":BatchSize")}, BatchedLookupDefaultBatchSize))");
                     w.Line(": BuildPrefetchInner();");
                     w.Dedent();
                     break;
@@ -701,11 +701,11 @@ public static class PackageClassEmitter
         void EmitHandlerTryCatch(CodeWriter target, FailureHandlerPlan handler)
         {
             target.OpenBlock("try");
-            target.CallWithArgs("await uow.ExecuteSqlWithoutTransactionAsync", [ProgramEmitter.CSharpStringLiteralWrapped(handler.Sql, "    "), "CancellationToken.None"], ";", 160);
+            target.CallWithArgs("await uow.ExecuteSqlWithoutTransactionAsync", [ProgramEmitter.CSharpSqlLiteral(handler.Sql, "    "), "CancellationToken.None"], ";", 160);
             target.Line($"handlersRun.Add({Str(handler.TaskName)});");
             target.CloseBlock();
             target.OpenBlock("catch (Exception hEx)");
-            target.CallWithArgs("logger.LogError", ["hEx", "\"{Package}: failure handler {Handler} itself failed; the original failure stands\"", "PackageName", Str(handler.TaskName)], ";", 160);
+            target.CallWithArgs("Logger.LogError", ["hEx", "\"{Package}: failure handler {Handler} itself failed; the original failure stands\"", "PackageName", Str(handler.TaskName)], ";", 160);
             target.CloseBlock();
         }
 
@@ -971,7 +971,7 @@ public static class PackageClassEmitter
                     methods.Line($"{Str(loopStep.StepName)},");
                     methods.Line($"new ForEachFileLoopAction(File({Str(loopStep.FileSourceKey)}), {Str(loopStep.FileSpec)}, {(loopStep.Recurse ? "true" : "false")}, ForEachFileNameMode.{loopStep.NameMode}),");
                     methods.Line($"{loopStep.CurrentFileParamName} => {loopStep.StatementClassName}.BuildStatement({loopStep.CurrentFileParamName}),");
-                    methods.Line("Log<ForEachLoopStep>(), Files());");
+                    methods.Line("Log<ForEachLoopStep>(), Files(), Pipeline().LogParameterValues);");
                     methods.Dedent();
                     methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
                     break;
@@ -1198,17 +1198,37 @@ public static class PackageClassEmitter
             {
                 w.Line($"// Guard: {guard.SsisExpression}");
                 w.OpenBlock($"if ({guard.CSharpPredicate})");
-                w.Line($"await {methodName}({uowArg}, ct);");
+                EmitTimedStepCall(w, stepName, methodName, uowArg);
                 w.CloseBlock();
                 w.OpenBlock("else");
-                w.CallWithArgs($"Log<{className}>().LogInformation", ["\"{Step}: skipped -- its precedence constraint's condition ({Condition}) evaluated false\"", Str(stepName), Str(guard.SsisExpression)], ";", 160);
+                w.CallWithArgs("Logger.LogInformation", ["\"{Step}: skipped -- its precedence constraint's condition ({Condition}) evaluated false\"", Str(stepName), Str(guard.SsisExpression)], ";", 160);
                 w.Line($"_results.Add(new StepResult({Str(stepName)}, 0, 0, TimeSpan.Zero) {{ Skipped = true }});");
                 w.CloseBlock();
             }
             else
             {
-                w.Line($"await {methodName}({uowArg}, ct);");
+                EmitTimedStepCall(w, stepName, methodName, uowArg);
             }
+        }
+
+        // Logs "Step X starting" / "Step X finished in N ms" around the awaited step call, and
+        // "Step X failed after N ms" on an exception before rethrowing it unchanged (the outer
+        // catch in RunAsync logs the exception itself, so this line carries the message only).
+        // Uses the class-level Logger property (not a RunAsync-local) so it compiles inside container
+        // methods and concurrent-branch lambdas, where that local is not in scope.
+        void EmitTimedStepCall(CodeWriter w, string stepName, string methodName, string uowArg)
+        {
+            var timer = $"stepTimer_{methodName}";
+            w.Line($"Logger.LogInformation(\"Step {{Step}} starting\", {Str(stepName)});");
+            w.Line($"var {timer} = Stopwatch.StartNew();");
+            w.OpenBlock("try");
+            w.Line($"await {methodName}({uowArg}, ct);");
+            w.Line($"Logger.LogInformation(\"Step {{Step}} finished in {{Ms}} ms\", {Str(stepName)}, {timer}.ElapsedMilliseconds);");
+            w.CloseBlock();
+            w.OpenBlock("catch (Exception)");
+            w.Line($"Logger.LogError(\"Step {{Step}} failed after {{Ms}} ms\", {Str(stepName)}, {timer}.ElapsedMilliseconds);");
+            w.Line("throw;");
+            w.CloseBlock();
         }
 
         string EmitNode(Node node)
@@ -1305,6 +1325,71 @@ public static class PackageClassEmitter
         // byte-for-byte unchanged.
         var resultsExpr = hasConcurrency ? "_results.ToList()" : "_results";
 
+        // The part of a failed (or cancelled) run that follows its rollback and outcome log line:
+        // every failure handler (each isolated, after the rollback), the notifier, and the exit
+        // code. Shared by the cancelled and the failed catch so a cancellation behaves exactly like
+        // a failure apart from its log line -- exVar names the caught exception variable.
+        void EmitFailureTail(CodeWriter w, string exVar)
+        {
+            w.Blank();
+            if (request.FailureHandlers.Count == 0)
+            {
+                if (includeNotifications)
+                    w.Line($"await notifier.NotifyAsync(new PackageResult(PackageName, false, {resultsExpr}, stopwatch.Elapsed, {exVar}), CancellationToken.None);");
+            }
+            else
+            {
+                // The handlers live in one generated method (RunFailureHandlersAsync) shared by the
+                // cancelled and failed catch arms; it runs strictly after the rollback above.
+                w.Line("var handlersRun = await RunFailureHandlersAsync(uow);");
+                w.Blank();
+                if (includeNotifications)
+                    w.Line($"await notifier.NotifyAsync(new PackageResult(PackageName, false, {resultsExpr}, stopwatch.Elapsed, {exVar}) {{ FailureHandlersRun = handlersRun }}, CancellationToken.None);");
+            }
+            w.Line("return ExitCode.LoadFailed;");
+        }
+
+        // The failure-handler block, emitted once as a method (only when the package has handlers).
+        var failureHandlersWriter = new CodeWriter();
+        if (request.FailureHandlers.Count > 0)
+        {
+            var w = failureHandlersWriter;
+            w.Indent();
+            w.OpenBlock("private async Task<List<string>> RunFailureHandlersAsync(IUnitOfWork uow)");
+            // IUnitOfWork.ExecuteSqlWithoutTransactionAsync itself throws while a transaction is
+                // still active, so this strictly follows the rollback above -- a handler can never
+                // silently enlist in a transaction about to be discarded. Each isolated in its own
+                // try/catch so a throwing handler never replaces the original exception.
+                w.Line("var handlersRun = new List<string>();");
+                foreach (var handler in request.FailureHandlers)
+                {
+                    if (!handler.IsDualPosition)
+                    {
+                        EmitHandlerTryCatch(w, handler);
+                        continue;
+                    }
+
+                    // Also runs from its own normal position on the success path -- only attempted
+                    // here if execution never reached that position at all, so a later, UNRELATED
+                    // failure after it already ran in-line does not run it a second time.
+                    w.OpenBlock($"if (!{reachedFlagFieldNames[handler.TaskName]})");
+                    if (handler.Guard is { } failureGuard)
+                    {
+                        w.Line($"// Guard: {failureGuard.SsisExpression}");
+                        w.OpenBlock($"if ({failureGuard.CSharpPredicate})");
+                        EmitHandlerTryCatch(w, handler);
+                        w.CloseBlock();
+                    }
+                    else
+                    {
+                        EmitHandlerTryCatch(w, handler);
+                    }
+                    w.CloseBlock();
+                }
+            w.Line("return handlersRun;");
+            w.CloseBlock();
+        }
+
         // ----- RunAsync's own body -----
 
         var run = new CodeWriter();
@@ -1315,7 +1400,6 @@ public static class PackageClassEmitter
         run.Line("var sp = scope.ServiceProvider;");
         run.Line("var uow = sp.GetRequiredService<IUnitOfWork>();");
         if (includeNotifications) run.Line("var notifier = sp.GetRequiredService<IPackageResultNotifier>();");
-        run.Line($"var logger = Log<{className}>();");
         run.Blank();
 
         foreach (var seed in request.VariableSeeds)
@@ -1328,15 +1412,21 @@ public static class PackageClassEmitter
         run.Line("var startedAtLocal = TimeZoneInfo.ConvertTimeFromUtc(startedAtUtc, tz);");
         run.Line("_load = new LoadContext(Guid.NewGuid(), startedAtUtc, PackageName, startedAtLocal);");
         run.Line("var stopwatch = Stopwatch.StartNew();");
+        // Every log line from here to the end of RunAsync carries Package and RunId as scope
+        // properties (a using declaration: the scope ends with the method, so no re-indent needed).
+        // Message-template form, not a Dictionary: the console formatter prints a dictionary scope as
+        // its ToString() (the type name) and drops the values; a template scope renders as
+        // "Package=X RunId=Y" and is exposed as named properties by the JSON formatter.
+        run.Line("using var runScope = Logger.BeginScope(\"Package={Package} RunId={RunId}\", PackageName, _load.RunId);");
         run.Blank();
 
-        run.Line("logger.LogInformation(\"Starting {Package}...\", PackageName);");
+        run.Line("Logger.LogInformation(\"Run started: {Package} RunId={RunId} at {StartedAtUtc:o}\", PackageName, _load.RunId, startedAtUtc);");
         // X6: integrated security works on Linux only through a Kerberos ticket, which this
         // generated code never acquires. Warn at startup rather than fail: the ticket may already
         // exist (kinit/keytab in the pod), so the decision stays with the operator.
         run.Line("if (Db().AuthMode == SqlAuthMode.Windows && !OperatingSystem.IsWindows())");
         run.Indent();
-        run.CallWithArgs("logger.LogWarning", [ProgramEmitter.CSharpStringLiteralWrapped("Integrated security on Linux needs a Kerberos ticket (kinit/keytab); prefer AuthMode=SqlServer with the password from an OCP Secret.", "    ")], ";", 160);
+        run.CallWithArgs("Logger.LogWarning", [ProgramEmitter.CSharpStringLiteralWrapped("Integrated security on Linux needs a Kerberos ticket (kinit/keytab); prefer AuthMode=SqlServer with the password from an OCP Secret.", "    ")], ";", 160);
         run.Dedent();
         // Declared OUTSIDE the try block (a `var` scoped to `try` is not visible from a sibling
         // `catch`), and unconditionally -- a Lookup's own reference-table preload runs first
@@ -1345,15 +1435,39 @@ public static class PackageClassEmitter
         // transaction that was never opened (RollbackAsync throws when none is active, which
         // would mask the real exception). A concurrent wave later commits and re-begins the
         // ambient transaction mid-run for the identical reason -- both cases share one flag.
-        run.Line("var uowActive = false;");
+        // C02: the flag is now a class field (_uowActive) because the wave/step sequence lives in
+        // its own method (RunStepsAsync) and an async method cannot hand a local back by ref. It is
+        // still reset here, before the try, so the catches below see it exactly as the local was.
+        run.Line("_uowActive = false;");
         run.OpenBlock("try");
+        if (lookups.Count > 0) run.Line("await PreloadLookupsAsync(ct);");
+        run.Line("await RunStepsAsync(uow, ct);");
+        run.CloseBlock();
+        run.OpenBlock("catch (OperationCanceledException oce)");
+        run.Line(includeNotifications ? "return await FailRunAsync(sp, uow, notifier, stopwatch, oce);" : "return await FailRunAsync(sp, uow, stopwatch, oce);");
+        run.CloseBlock();
+        run.OpenBlock("catch (Exception ex)");
+        run.Line(includeNotifications ? "return await FailRunAsync(sp, uow, notifier, stopwatch, ex);" : "return await FailRunAsync(sp, uow, stopwatch, ex);");
+        run.CloseBlock();
+        run.Blank();
+        run.Line(includeNotifications ? "await CompleteRunAsync(sp, notifier, stopwatch, ct);" : "CompleteRun(sp, stopwatch);");
+        run.Line("return ExitCode.Success;");
+
+        // ----- PreloadLookupsAsync: every Lookup's reference table, before the transaction begins -----
         // Every Lookup's reference table is loaded here, before the transaction even begins --
         // IRowTransform.Map is synchronous, so a full cache has to be fully materialized before
-        // any row is read regardless. Inside the try (not before it) so a real connectivity
-        // failure here is rolled back/notified/exits cleanly like any other failure, rather than
-        // propagating out of RunAsync unhandled.
+        // any row is read regardless. Called from inside RunAsync's try (not before it) so a real
+        // connectivity failure here is rolled back/notified/exits cleanly like any other failure,
+        // rather than propagating out of RunAsync unhandled.
+        var preload = new CodeWriter();
+        preload.Indent();
+        if (lookups.Count > 0) preload.OpenBlock("private async Task PreloadLookupsAsync(CancellationToken ct)");
+        var steps = new CodeWriter();
+        steps.Indent();
+        steps.OpenBlock("private async Task RunStepsAsync(IUnitOfWork uow, CancellationToken ct)");
         foreach (var lookup in lookups)
         {
+
             // P2.5 (Appendix E.4): choose the strategy from the real reference row count, then build
             // the cache for that strategy. Options come from appsettings.json "Lookups:<name>".
             var field = lookupFieldNames[lookup.VariableName];
@@ -1362,36 +1476,36 @@ public static class PackageClassEmitter
             // U5 (plan Wave U): the {field}FakeOverride seam is checked BEFORE LookupStrategySelector (which
             // needs a real connection to count the reference rows). Production leaves it null, so the
             // else branch -- the real strategy selection, unchanged -- always runs.
-            run.Line($"if ({field}FakeOverride is {{ }} {field}Fake) {field} = {field}Fake();");
-            run.OpenBlock("else");
-            run.Line($"var {field}Options = Config().GetSection({Str("Lookups:" + lookup.LookupName)}).Get<LookupOptions>() ?? new LookupOptions();");
-            run.Line($"var {field}Rows = await LookupStrategySelector.CountAsync({conn}, {cacheRef}.Query, ct);");
-            run.CallWithArgs($"var {field}Strategy = LookupStrategySelector.Choose", [$"{lookup.CacheTypeRaw}", $"{field}Rows * {cacheRef}.EstimatedBytesPerRow / 1048576.0", $"{field}Options", $"copiesNothing: {(lookup.CopiesNothing ? "true" : "false")}", $"batchedSupported: {(lookup.BatchSupported ? "true" : "false")}"], ";", 160);
-            run.CallWithArgs($"Log<{className}>().LogInformation", [Str(lookup.LookupName + ": {Strategy} ({Rows:N0} reference rows)"), $"{field}Strategy", $"{field}Rows"], ";", 160);
-            run.Line($"{field} = {field}Strategy switch");
-            run.Line("{");
-            run.Indent();
+            preload.Line($"if ({field}FakeOverride is {{ }} {field}Fake) {field} = {field}Fake();");
+            preload.OpenBlock("else");
+            preload.Line($"var {field}Options = Config().GetSection({Str("Lookups:" + lookup.LookupName)}).Get<LookupOptions>() ?? new LookupOptions();");
+            preload.Line($"var {field}Rows = await LookupStrategySelector.CountAsync({conn}, {cacheRef}.Query, ct);");
+            preload.CallWithArgs($"var {field}Strategy = LookupStrategySelector.Choose", [$"{lookup.CacheTypeRaw}", $"{field}Rows * {cacheRef}.EstimatedBytesPerRow / BytesPerMiB", $"{field}Options", $"copiesNothing: {(lookup.CopiesNothing ? "true" : "false")}", $"batchedSupported: {(lookup.BatchSupported ? "true" : "false")}"], ";", 160);
+            preload.CallWithArgs("Logger.LogInformation", [Str(lookup.LookupName + ": {Strategy} ({Rows:N0} reference rows)"), $"{field}Strategy", $"{field}Rows"], ";", 160);
+            preload.Line($"{field} = {field}Strategy switch");
+            preload.Line("{");
+            preload.Indent();
             if (lookup.BatchSupported)
-                run.Line($"LookupStrategy.Batched => new BatchedLookupCache<{lookup.KeyClrType}, {cacheRef}.ReferenceRow>(),");
+                preload.Line($"LookupStrategy.Batched => new BatchedLookupCache<{lookup.KeyClrType}, {cacheRef}.ReferenceRow>(),");
             if (lookup.CopiesNothing)
-                run.Line($"LookupStrategy.KeySet => new KeySetLookup<{lookup.KeyClrType}, {cacheRef}.ReferenceRow>(await {cacheRef}.LoadKeysAsync({conn}, ct)),");
+                preload.Line($"LookupStrategy.KeySet => new KeySetLookup<{lookup.KeyClrType}, {cacheRef}.ReferenceRow>(await {cacheRef}.LoadKeysAsync({conn}, ct)),");
             else
                 {
-                    run.Line("LookupStrategy.KeySet => throw new InvalidOperationException(");
-                    run.Indent();
-                    run.Line($"{Str("Strategy=KeySet needs a Lookup that copies no columns, and '" + lookup.LookupName + "' copies some")}),");
-                    run.Dedent();
+                    preload.Line("LookupStrategy.KeySet => throw new InvalidOperationException(");
+                    preload.Indent();
+                    preload.Line($"{Str("Strategy=KeySet needs a Lookup that copies no columns, and '" + lookup.LookupName + "' copies some")}),");
+                    preload.Dedent();
                 }
-            run.Line($"_ => new DictionaryLookupCache<{lookup.KeyClrType}, {cacheRef}.ReferenceRow>(");
-            run.Indent();
-            run.Line($"await {cacheRef}.LoadAsync<{lookup.KeyClrType}>({conn}, r => r.{PackageGenerator.SanitizeIdentifier(lookup.ReferenceKeyColumn)}, ct)),");
-            run.Dedent();
-            run.Dedent();
-            run.Line("};");
-            run.CloseBlock();
-            run.Line($"{lookupUnitFieldNames[lookup.VariableName]} = new {lookup.UnitClassName}({field});");
+            preload.Line($"_ => new DictionaryLookupCache<{lookup.KeyClrType}, {cacheRef}.ReferenceRow>(");
+            preload.Indent();
+            preload.Line($"await {cacheRef}.LoadAsync<{lookup.KeyClrType}>({conn}, r => r.{PackageGenerator.SanitizeIdentifier(lookup.ReferenceKeyColumn)}, ct)),");
+            preload.Dedent();
+            preload.Dedent();
+            preload.Line("};");
+            preload.CloseBlock();
+            preload.Line($"{lookupUnitFieldNames[lookup.VariableName]} = new {lookup.UnitClassName}({field});");
         }
-        if (lookups.Count > 0) run.Blank();
+        if (lookups.Count > 0) preload.CloseBlock();
         // 8.6: when the very first thing this package runs IS a concurrent wave, opening the
         // ambient transaction here would just be committed again immediately below with nothing
         // ever done inside it -- skipped entirely; the wave's own reopen logic (below) opens it
@@ -1400,14 +1514,14 @@ public static class PackageClassEmitter
         {
             // P2.2: a PerTask run opens no transaction here at all; each statement and bulk batch then
             // autocommits, as SSIS's own per-task commit did.
-            run.OpenBlock("if (_wholePackage)");
-            run.Line("await uow.BeginAsync(IsolationLevel.ReadCommitted, ct);");
-            run.Line("uowActive = true;");
-            run.Line("// Fetched once, here, while this transaction's connection is guaranteed idle -- a lazy fetch");
-            run.Line("// from inside a step reproduced a real deadlock (SqlRowSource reading while SqlBulkCopy streams).");
-            run.Line("await uow.GetBindTokenAsync(ct);");
-            run.CloseBlock();
-            run.Blank();
+            steps.OpenBlock("if (_wholePackage)");
+            steps.Line("await uow.BeginAsync(IsolationLevel.ReadCommitted, ct);");
+            steps.Line("_uowActive = true;");
+            steps.Line("// Fetched once, here, while this transaction's connection is guaranteed idle -- a lazy fetch");
+            steps.Line("// from inside a step reproduced a real deadlock (SqlRowSource reading while SqlBulkCopy streams).");
+            steps.Line("await uow.GetBindTokenAsync(ct);");
+            steps.CloseBlock();
+            steps.Blank();
         }
 
         var rootFlowGroups = rootNodes.Select(FirstFlowGroup).Distinct().ToList();
@@ -1451,127 +1565,105 @@ public static class PackageClassEmitter
                 var group = FirstFlowGroup(node);
                 if (lastPrintedFlowGroup != group)
                 {
-                    if (!isFirstSegment) run.Blank();
+                    if (!isFirstSegment) steps.Blank();
                     if (showHeaders)
                     {
                         if (!displayNum.TryGetValue(group, out var flowNumber))
                             displayNum[group] = flowNumber = displayNum.Count + 1;
-                        run.Line($"// Flow {flowNumber}: {SegmentDisplayName(waveIndex, group)}");
+                        steps.Line($"// Flow {flowNumber}: {SegmentDisplayName(waveIndex, group)}");
                     }
                     lastPrintedFlowGroup = group;
                 }
 
                 var callName = EmitNode(node);
-                if (node is StepNode sn) EmitGuardedCall(run, sn.Step, callName);
-                else run.Line($"await {callName}(uow, ct);");
+                if (node is StepNode sn) EmitGuardedCall(steps, sn.Step, callName);
+                else steps.Line($"await {callName}(uow, ct);");
             }
             else
             {
-                if (!isFirstSegment) run.Blank();
+                if (!isFirstSegment) steps.Blank();
                 lastPrintedFlowGroup = null; // force the next singleton run's own header to reprint
-                run.Line($"// Concurrent ({wave.Count} executables -- SSIS ran these with no ordering constraint between them):");
-                foreach (var node in wave) run.Line($"//   - {NodeDisplayName(node)}");
+                steps.Line($"// Concurrent ({wave.Count} executables -- SSIS ran these with no ordering constraint between them):");
+                foreach (var node in wave) steps.Line($"//   - {NodeDisplayName(node)}");
                 // 8.6: only the ambient transaction actually opened above needs closing first --
                 // when this IS wave 0 and it's concurrent, nothing opened it (see above), so there
                 // is nothing here to commit/mark inactive.
                 if (!(isFirstSegment && firstWaveIsConcurrent))
                 {
                     // P2.2: guarded -- in PerTask mode nothing ever opened the ambient transaction.
-                    run.OpenBlock("if (uowActive)");
-                    run.Line("await uow.CommitAsync(ct);");
-                    run.Line("uowActive = false;");
-                    run.CloseBlock();
+                    steps.OpenBlock("if (_uowActive)");
+                    steps.Line("await uow.CommitAsync(ct);");
+                    steps.Line("_uowActive = false;");
+                    steps.CloseBlock();
                 }
-                run.Line("await Task.WhenAll(");
-                run.Indent();
+                var waveTimer = $"wave{waveIndex}Timer";
+                steps.Line($"Logger.LogInformation(\"Wave {{Wave}}: starting {{Count}} concurrent step(s): {{Steps}}\", {waveIndex}, {wave.Count}, {Str(string.Join(", ", wave.Select(NodeDisplayName)))});");
+                steps.Line($"var {waveTimer} = Stopwatch.StartNew();");
+                steps.Line("await Task.WhenAll(");
+                steps.Indent();
                 for (var wi = 0; wi < wave.Count; wi++)
                 {
                     var node = wave[wi];
                     var comma = wi < wave.Count - 1 ? "," : "";
                     var callName = EmitNode(node);
-                    run.OpenBlock("RunBranchAsync(async branchUow =>");
-                    if (node is StepNode sn) EmitGuardedCall(run, sn.Step, callName, uowArg: "branchUow");
-                    else run.Line($"await {callName}(branchUow, ct);");
-                    run.CloseBlock($"}}, ct, _wholePackage){comma}");
+                    steps.OpenBlock("RunBranchAsync(async branchUow =>");
+                    if (node is StepNode sn) EmitGuardedCall(steps, sn.Step, callName, uowArg: "branchUow");
+                    else steps.Line($"await {callName}(branchUow, ct);");
+                    steps.CloseBlock($"}}, ct, _wholePackage){comma}");
                 }
-                run.Dedent();
-                run.Line(");");
+                steps.Dedent();
+                steps.Line(");");
+                steps.Line($"Logger.LogInformation(\"Wave {{Wave}} finished in {{Ms}} ms\", {waveIndex}, {waveTimer}.ElapsedMilliseconds);");
                 // P2.2: a PerTask run never reopens a transaction after a wave.
-                run.OpenBlock("if (_wholePackage)");
-                run.Line("await uow.BeginAsync(IsolationLevel.ReadCommitted, ct);");
-                run.Line("uowActive = true;");
-                run.Line("await uow.GetBindTokenAsync(ct);");
-                run.CloseBlock();
+                steps.OpenBlock("if (_wholePackage)");
+                steps.Line("await uow.BeginAsync(IsolationLevel.ReadCommitted, ct);");
+                steps.Line("_uowActive = true;");
+                steps.Line("await uow.GetBindTokenAsync(ct);");
+                steps.CloseBlock();
             }
             isFirstSegment = false;
         }
-        run.Blank();
+        steps.Blank();
 
-        run.Line("if (uowActive) await uow.CommitAsync(ct);");
-        run.Line("logger.LogInformation(\"{Package}: succeeded in {Ms} ms\", PackageName, stopwatch.ElapsedMilliseconds);");
-        run.CloseBlock();
-        run.OpenBlock("catch (Exception ex)");
-        // Rollback and every failure handler deliberately use CancellationToken.None, not ct -- a
-        // cancelled run still needs its own failure recorded, and still needs a chance to run its
-        // own failure handlers. uowActive is unconditional now (see above): a Lookup preload
-        // failure or a concurrent wave's own commit-before-run both leave it false at the moment
-        // an exception is caught here, and RollbackAsync throws on an inactive transaction --
-        // which would mask the real failure -- so this only rolls back when there's something to
-        // roll back.
-        run.OpenBlock("if (uowActive)");
-        run.Line("await uow.RollbackAsync(CancellationToken.None);");
-        run.CloseBlock();
-        run.Line("logger.LogError(ex, \"{Package} failed after {Steps} step(s); transaction rolled back\", PackageName, _results.Count);");
-        run.Blank();
-        if (request.FailureHandlers.Count == 0)
-        {
-            if (includeNotifications)
-                run.Line($"await notifier.NotifyAsync(new PackageResult(PackageName, false, {resultsExpr}, stopwatch.Elapsed, ex), CancellationToken.None);");
-        }
-        else
-        {
-            // IUnitOfWork.ExecuteSqlWithoutTransactionAsync itself throws while a transaction is
-            // still active, so this strictly follows the rollback above -- a handler can never
-            // silently enlist in a transaction about to be discarded. Each isolated in its own
-            // try/catch so a throwing handler never replaces the original exception.
-            run.Line("var handlersRun = new List<string>();");
-            foreach (var handler in request.FailureHandlers)
-            {
+        steps.Line("if (_uowActive) await uow.CommitAsync(ct);");
+        steps.CloseBlock();
 
-                if (!handler.IsDualPosition)
-                {
-                    EmitHandlerTryCatch(run, handler);
-                    continue;
-                }
+        // ----- FailRunAsync: the catch-side handling (rollback, outcome log, handlers, notifier, exit code) -----
+        // Shared by the cancelled and the failed catch in RunAsync. Cancellation is still caught
+        // first (it derives from Exception). Rollback and the failure tail use CancellationToken.None:
+        // a cancelled run still needs its rollback, its failure handlers and its notifier, exactly
+        // like a failed one. RollbackAsync throws when no transaction is active, so it only rolls
+        // back when there is something to roll back -- a Lookup preload failure or a concurrent
+        // wave's own commit-before-run both leave _uowActive false here.
+        var fail = new CodeWriter();
+        fail.Indent();
+        fail.OpenBlock(includeNotifications
+            ? "private async Task<int> FailRunAsync(IServiceProvider sp, IUnitOfWork uow, IPackageResultNotifier notifier, Stopwatch stopwatch, Exception ex)"
+            : "private async Task<int> FailRunAsync(IServiceProvider sp, IUnitOfWork uow, Stopwatch stopwatch, Exception ex)");
+        fail.OpenBlock("if (_uowActive)");
+        fail.Line("await uow.RollbackAsync(CancellationToken.None);");
+        fail.CloseBlock();
+        fail.OpenBlock("if (ex is OperationCanceledException)");
+        fail.Line("Logger.LogWarning(ex, \"Run cancelled: {Package} RunId={RunId} finished at {FinishedAtUtc:o}, took {Duration} after {Steps} step(s); transaction rolled back\", PackageName, _load.RunId, LoadClock.UtcNowToMillisecond(sp.GetRequiredService<TimeProvider>()), stopwatch.Elapsed, _results.Count);");
+        fail.CloseBlock();
+        fail.OpenBlock("else");
+        fail.Line("Logger.LogError(ex, \"Run failed: {Package} RunId={RunId} finished at {FinishedAtUtc:o}, took {Duration} after {Steps} step(s); transaction rolled back\", PackageName, _load.RunId, LoadClock.UtcNowToMillisecond(sp.GetRequiredService<TimeProvider>()), stopwatch.Elapsed, _results.Count);");
+        fail.CloseBlock();
+        EmitFailureTail(fail, "ex");
+        fail.CloseBlock();
 
-                // Also runs from its own normal position on the success path -- only attempted
-                // here if execution never reached that position at all, so a later, UNRELATED
-                // failure after it already ran in-line does not run it a second time.
-                run.OpenBlock($"if (!{reachedFlagFieldNames[handler.TaskName]})");
-                if (handler.Guard is { } failureGuard)
-                {
-                    run.Line($"// Guard: {failureGuard.SsisExpression}");
-                    run.OpenBlock($"if ({failureGuard.CSharpPredicate})");
-                    EmitHandlerTryCatch(run, handler);
-                    run.CloseBlock();
-                }
-                else
-                {
-                    EmitHandlerTryCatch(run, handler);
-                }
-                run.CloseBlock();
-            }
-            run.Blank();
-            if (includeNotifications)
-                run.Line($"await notifier.NotifyAsync(new PackageResult(PackageName, false, {resultsExpr}, stopwatch.Elapsed, ex) {{ FailureHandlersRun = handlersRun }}, CancellationToken.None);");
-        }
-        run.Line("return ExitCode.LoadFailed;");
-        run.CloseBlock();
-        run.Blank();
+        // ----- CompleteRun: success notification + summary logging -----
+        var complete = new CodeWriter();
+        complete.Indent();
+        complete.OpenBlock(includeNotifications
+            ? "private async Task CompleteRunAsync(IServiceProvider sp, IPackageResultNotifier notifier, Stopwatch stopwatch, CancellationToken ct)"
+            : "private void CompleteRun(IServiceProvider sp, Stopwatch stopwatch)");
         if (includeNotifications)
-            run.Line($"await notifier.NotifyAsync(new PackageResult(PackageName, true, {resultsExpr}, stopwatch.Elapsed, null), ct);");
-        run.Line("foreach (var step in _results) logger.LogInformation(\"{Step}: {Rows:N0} rows loaded\", step.Name, step.RowsWritten);");
-        run.Line("return ExitCode.Success;");
+            complete.Line($"await notifier.NotifyAsync(new PackageResult(PackageName, true, {resultsExpr}, stopwatch.Elapsed, null), ct);");
+        complete.Line("Logger.LogInformation(\"Step summary:\");");
+        complete.Line("foreach (var step in _results) Logger.LogInformation(\"{Step}: {Rows:N0} rows loaded\", step.Name, step.RowsWritten);");
+        complete.Line("Logger.LogInformation(\"Run succeeded: {Package} RunId={RunId} finished at {FinishedAtUtc:o}, took {Duration}\", PackageName, _load.RunId, LoadClock.UtcNowToMillisecond(sp.GetRequiredService<TimeProvider>()), stopwatch.Elapsed);");
+        complete.CloseBlock();
 
         // ----- assemble the whole file -----
 
@@ -1611,6 +1703,12 @@ public static class PackageClassEmitter
         w2.OpenBlock($"internal sealed partial class {className}(IServiceProvider services)");
 
         w2.Line($"private const string PackageName = {Str(request.PackageName)};");
+        // Named constants for magic numbers, emitted only when this package's code actually uses them.
+        var allBodyLines = run.Lines.Concat(preload.Lines).Concat(steps.Lines).Concat(fail.Lines).Concat(complete.Lines)
+            .Concat(failureHandlersWriter.Lines).Concat(methods.Lines).Concat(componentMethods.Lines).ToList();
+        if (allBodyLines.Any(l => l.Contains("CodePage1252"))) w2.Line("private const int CodePage1252 = 1252;");
+        if (allBodyLines.Any(l => l.Contains("BytesPerMiB"))) w2.Line("private const double BytesPerMiB = 1048576.0;");
+        if (allBodyLines.Any(l => l.Contains("BatchedLookupDefaultBatchSize"))) w2.Line("private const int BatchedLookupDefaultBatchSize = 10000;");
         w2.Line("private readonly PackageVariables packageVariables = new();");
         // A ConcurrentBag only when this package actually runs a concurrent wave -- Add() is
         // thread-safe there but the type has no indexer, so every PackageResult constructor call
@@ -1626,6 +1724,8 @@ public static class PackageClassEmitter
         // P2.2: true = the whole-package transaction (also the default for direct-call tests, which
         // never pass through RunAsync). RunAsync sets it from Package:TransactionMode; tests can pin it.
         w2.Line("private bool _wholePackage = true;");
+        // True while the ambient (whole-package) transaction is open; read by RunAsync's catches via FailRunAsync.
+        w2.Line("private bool _uowActive;");
         w2.Line("internal void SetTransactionModeForTests(bool wholePackage) => _wholePackage = wholePackage;");
         foreach (var lookup in lookups)
         {
@@ -1646,6 +1746,7 @@ public static class PackageClassEmitter
         // exactly like DFT_X() itself does. Still invisible outside this compiled assembly (and
         // its InternalsVisibleTo'd .Tests project) -- no change to the package's own public API.
         w2.Line("internal ILogger<T> Log<T>() => services.GetRequiredService<ILogger<T>>();");
+        w2.Line($"internal ILogger<{className}> Logger => Log<{className}>();");
         w2.Line("internal IOptions<T> Opt<T>() where T : class => services.GetRequiredService<IOptions<T>>();");
         // P2.1: per-destination BulkCopyOptions from appsettings.json "Destinations:<name>", falling
         // back to the shared default for a destination the .dtsx never configured.
@@ -1703,6 +1804,18 @@ public static class PackageClassEmitter
         foreach (var line in run.Lines) w2.RawLine(line);
         w2.CloseBlock();
         w2.Blank();
+
+        foreach (var part in new[] { preload, steps, fail, complete })
+        {
+            if (part.Lines.Count == 0) continue;
+            foreach (var line in part.Lines) w2.RawLine(line);
+            w2.Blank();
+        }
+        if (request.FailureHandlers.Count > 0)
+        {
+            foreach (var line in failureHandlersWriter.Lines) w2.RawLine(line);
+            w2.Blank();
+        }
 
         foreach (var line in methods.Lines) w2.RawLine(line);
         foreach (var line in componentMethods.Lines) w2.RawLine(line);

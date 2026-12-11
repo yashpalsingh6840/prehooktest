@@ -389,8 +389,7 @@ const TAB_HELP: Record<Tab, { summary: string; details: ReactNode }> = {
           prompt for a human, not a verdict. The review never edits the gate reports.
         </p>
         <p className="mt-2">
-          To produce a review, run <code>/ssis-tier2-review &lt;Package&gt;</code> in the validator folder (or use
-          the AI review dialog on the Pipeline page).
+          To produce a review, use the AI Review dialog on the Pipeline page.
         </p>
       </>
     ),
@@ -824,7 +823,7 @@ function CompareTab({ data }: { data: PackageValidation }) {
 function Tier2Tab({ data }: { data: PackageValidation }) {
   if (!data.packetMarkdown && !data.aiReview) {
     return (
-      <EmptyState message="No evidence packet yet. Run Evidence Packets on the Pipeline page, then do the AI review in Claude or Copilot with /ssis-tier2-review." />
+      <EmptyState message="No evidence packet yet. Run Validate on the Pipeline page, then do the AI review in Claude or Copilot from the AI Review card." />
     );
   }
   return (

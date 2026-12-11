@@ -19,7 +19,7 @@ file only states the rules that never change.
   review is independent on purpose.
 - Each chunk has one route and may write only that route's paths:
   `fill` -> fills folder; `decision` -> `<fills>/<Package>.decisions.json` without `ConfirmedBy`;
-  `config` -> `<gen>/resolve/config-changes.md`; `tool-gap` -> `<gen>/resolve/tool-gaps/<chunkId>.md`;
+  `config` -> `<gen>/resolve/config-changes.md`; `tool-gap` -> `<gen>/resolve/tool-gaps/<chunkId>.md` (the write-up) plus `<chunkId>.port.cs` (the missing SSIS behaviour ported to C# from the finding's evidence, compilable, TODO where the evidence is silent);
   `accept`, `validator-rule`, `rerun-review` -> write nothing (a person completes them).
 - **Never edit `<gen>/generate/`** (regenerated, the change would vanish), `<out>/gate_reports/`,
   `validation-triage-status.json` or `validation-triage-rules.json`. Never patch generated code to

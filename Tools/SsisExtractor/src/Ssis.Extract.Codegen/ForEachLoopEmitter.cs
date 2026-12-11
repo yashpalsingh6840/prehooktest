@@ -1,4 +1,4 @@
-using Ssis.Runtime.Expressions;
+﻿using Ssis.Runtime.Expressions;
 
 namespace Ssis.Extract.Codegen;
 
@@ -125,4 +125,129 @@ public static class ForEachLoopEmitter
         Walk(ast);
         return spliced;
     }
+    /// <summary>
+    /// The per-iteration SQL translation for a ForEach Loop's own Execute SQL Task body. Three
+    /// outcomes: a <see cref="ParameterizedForEachSql"/> (the loop variable spliced inside a quoted
+    /// literal is passed as a SQL parameter, never part of the statement text); a
+    /// <see cref="ConcatenatedForEachSql"/> (the variable sits between complete tokens, or the
+    /// quoted shape cannot be parameterised and every occurrence is escaped instead); or a
+    /// <see cref="NotTranslatableForEachSql"/> (a gap).
+    /// </summary>
+    public static ForEachSqlTranslation TranslateSqlStatement(string rawExpression, string ssisVariableName, string parameterName)
+    {
+        var plain = TranslateSqlTemplate(rawExpression, ssisVariableName, parameterName);
+        if (plain is NotTranslatable notTranslatable)
+            return new NotTranslatableForEachSql(notTranslatable.Reason);
+
+        if (!IsSplicedInsideAQuotedSqlLiteral(rawExpression, ssisVariableName))
+            return new ConcatenatedForEachSql(((TranslatedOk)plain).CSharpExpression);
+
+        if (TryParameterize(rawExpression, ssisVariableName, parameterName, out var template, out var parameterExpressions))
+            return new ParameterizedForEachSql(template, parameterExpressions);
+
+        // Fallback: the surrounding literals do not have the exact `'` + var + `'` shape (e.g.
+        // LIKE '%' + var + '%'), so the value stays spliced but every single quote is doubled first.
+        var escaped = TranslateSqlTemplate(rawExpression, ssisVariableName, $"{parameterName}.Replace(\"'\", \"''\")");
+        if (escaped is NotTranslatable notEscaped)
+            return new NotTranslatableForEachSql(notEscaped.Reason);
+
+        return new ConcatenatedForEachSql(((TranslatedOk)escaped).CSharpExpression);
+    }
+
+    /// <summary>
+    /// Rewrites every occurrence of the loop variable into a <c>{n}</c> placeholder, removing the
+    /// SQL quote that wrapped it (and the <c>N</c> before it). Succeeds only when every occurrence
+    /// sits inside an open quoted literal (odd running quote count) with a single quote directly
+    /// before it and directly after it. Literal braces in the author's own SQL are doubled, since
+    /// <c>ExecuteSqlRawAsync</c> treats <c>{...}</c> as a format placeholder whenever parameters are
+    /// supplied.
+    /// </summary>
+    private static bool TryParameterize(string rawExpression, string ssisVariableName, string parameterName,
+        out string template, out List<string> parameterExpressions)
+    {
+        template = "";
+        parameterExpressions = [];
+
+        ExprNode ast;
+        try
+        {
+            ast = Parser.Parse(rawExpression);
+        }
+        catch (SsisExpressionError)
+        {
+            return false;
+        }
+
+        var leaves = new List<ExprNode>();
+        FlattenConcatenation(ast, leaves);
+
+        static bool IsLoopVariable(ExprNode node, string name) => node is Reference r && r.Name == name;
+
+        if (leaves.Any(l => l is not StringLiteral && !IsLoopVariable(l, ssisVariableName)))
+            return false;
+
+        var sb = new System.Text.StringBuilder();
+        var quoteCountSoFar = 0;
+        var placeholderIndex = 0;
+        for (var i = 0; i < leaves.Count; i++)
+        {
+            var leaf = leaves[i];
+            if (IsLoopVariable(leaf, ssisVariableName))
+            {
+                if (quoteCountSoFar % 2 == 0) return false; // outside any literal -- not this rewrite's shape
+                sb.Append('{').Append(placeholderIndex++).Append('}');
+                parameterExpressions.Add(parameterName);
+                continue;
+            }
+
+            var text = ((StringLiteral)leaf).Value;
+            quoteCountSoFar += text.Count(c => c == '\'');
+
+            var prevIsVar = i > 0 && IsLoopVariable(leaves[i - 1], ssisVariableName);
+            var nextIsVar = i + 1 < leaves.Count && IsLoopVariable(leaves[i + 1], ssisVariableName);
+
+            if (prevIsVar)
+            {
+                if (!text.StartsWith('\'')) return false;
+                text = text[1..];
+            }
+
+            if (nextIsVar)
+            {
+                if (!text.EndsWith('\'')) return false;
+                text = text[..^1];
+                if (text.EndsWith('N')) text = text[..^1];
+            }
+
+            sb.Append(text.Replace("{", "{{").Replace("}", "}}"));
+        }
+
+        template = sb.ToString();
+        return parameterExpressions.Count > 0;
+    }
+
+    private static void FlattenConcatenation(ExprNode node, List<ExprNode> into)
+    {
+        if (node is BinaryExpr { Op: BinaryOp.Add } add)
+        {
+            FlattenConcatenation(add.Left, into);
+            FlattenConcatenation(add.Right, into);
+        }
+        else
+        {
+            into.Add(node);
+        }
+    }
 }
+
+/// <summary>Result of <see cref="ForEachLoopEmitter.TranslateSqlStatement"/>.</summary>
+public abstract record ForEachSqlTranslation;
+
+/// <summary>SQL text with <c>{n}</c> placeholders, plus one C# expression per placeholder (each is
+/// the loop's own current-file parameter). Runs through <c>ExecuteSqlAsync(sql, params)</c>.</summary>
+public sealed record ParameterizedForEachSql(string SqlTemplate, IReadOnlyList<string> ParameterExpressions) : ForEachSqlTranslation;
+
+/// <summary>A C# expression building the statement text directly, with no parameters.</summary>
+public sealed record ConcatenatedForEachSql(string CSharpExpression) : ForEachSqlTranslation;
+
+public sealed record NotTranslatableForEachSql(string Reason) : ForEachSqlTranslation;

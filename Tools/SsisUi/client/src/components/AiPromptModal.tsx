@@ -23,8 +23,6 @@ export type AiPromptConfig = {
   noun: string;
   /** The step this popup runs without AI, e.g. "apply-fills". */
   runStep: "apply-fills" | "apply-tests";
-  /** Copilot slash command for this step, when one exists (e.g. "/ssisx-fill"). */
-  copilotSlashCommand?: string;
   /** What the page refreshes after Done, e.g. "the Gaps and Fills pages". */
   refreshText: string;
   /** Explains what the footer's "copy existing" action does beyond copying. */
@@ -39,24 +37,16 @@ export type AiPromptConfig = {
 
 /** Only the invocation line differs between the two tabs -- both paste the same
  * server-built body, so both assistants follow the same rules. */
-export function invocationFor(
-  assistant: Assistant,
-  slash: string | undefined,
-  claudeSlash?: string,
-): { heading: string; line: string } {
+export function invocationFor(assistant: Assistant): { heading: string; line: string } {
   if (assistant === "copilot") {
     return {
       heading: "GitHub Copilot",
-      line: slash
-        ? `In Copilot Chat (Agent mode), type ${slash}, then paste the block below as your message.`
-        : "In Copilot Chat (Agent mode), paste the block below as your message.",
+      line: "In Copilot Chat (Agent mode), paste the block below as your message.",
     };
   }
   return {
     heading: "Claude",
-    line: claudeSlash
-      ? `In Claude Code, type ${claudeSlash}, then paste the block below as your message.`
-      : "In Claude Code, paste the block below as your message.",
+    line: "In Claude Code, paste the block below as your message.",
   };
 }
 
@@ -271,7 +261,7 @@ export default function AiPromptModal({
     onClose();
   }
 
-  const invocation = invocationFor(assistant, config.copilotSlashCommand);
+  const invocation = invocationFor(assistant);
   const title = `Apply ${config.noun}`;
 
   return (
@@ -338,7 +328,7 @@ export default function AiPromptModal({
                 }`}
                 onClick={() => setAssistant(a)}
               >
-                {invocationFor(a, config.copilotSlashCommand).heading}
+                {invocationFor(a).heading}
               </button>
             ))}
           </div>

@@ -145,7 +145,7 @@ public static class LookupCacheEmitter
         lines.Add($"    public const long EstimatedBytesPerRow = {estimatedBytesPerRow};");
         lines.Add("");
         lines.Add("    /// <summary>The Lookup's own reference query, verbatim from the package.</summary>");
-        lines.Add($"    public const string Query = {CSharpStringLiteral(payload.SqlCommand)};");
+        lines.Add($"    public const string Query = {ProgramEmitter.CSharpSqlLiteral(payload.SqlCommand, "        ")};");
         lines.Add("");
         lines.Add("    private static ReferenceRow ReadRow(DbDataReader reader, int offset) => new ReferenceRow");
         lines.Add("    {");

@@ -82,6 +82,16 @@ function focusRule(focus: readonly AdvisoryFocus[]): string {
   return `2. Review ONLY these dimensions: ${focus.map((f) => FOCUS_LABEL[f]).join(", ")}. Do not propose a chunk in any other category, even if you notice a problem in one.`;
 }
 
+/**
+ * Whether the AI may plan and implement changes to the ssisx tool itself (the generator
+ * emitter and Etl.Core). Off by default: a client works on their SSIS packages, so every
+ * chunk must land in a fill or appsettings. The tool's own developers set
+ * SSISUI_ADVISORY_ALLOW_TOOL_EDITS=1 to get the old behaviour.
+ */
+export function toolEditsAllowed(): boolean {
+  return process.env.SSISUI_ADVISORY_ALLOW_TOOL_EDITS === "1";
+}
+
 const MODEL_PICKER_GUIDE =
   'for "haiku" pick a small, fast model; for "sonnet" a mid-tier model. Never use opus';
 
@@ -140,6 +150,27 @@ function summarize(
   return [...rows.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
+function homeRules(fillsPath: string, genOut: string): string[] {
+  const never = `   NEVER propose editing only ${genOut}\\generate\\ to fix something. That tree is regenerated from scratch, so the change would vanish.`;
+  if (toolEditsAllowed()) {
+    return [
+      "4. Classify every finding's home. Each chunk's \"home\" must be one of:",
+      "   - emitter: a change to the generator's own emitter code (Ssis.Extract.Codegen). Use this for generated-code improvements.",
+      "   - appsettings: a runtime configuration value in appsettings.json.",
+      `   - fill: a hand-written fill under ${fillsPath}.`,
+      "   - etl-core: the shared runtime library Tools/Etl.Core.",
+      `${never} Every fix to generated code must go through the emitter, appsettings, a fill, or Etl.Core.`,
+    ];
+  }
+  return [
+    "4. Classify every finding's home. These packages are being fixed, not the ssisx tool, so every chunk's \"home\" must be one of:",
+    "   - appsettings: a runtime configuration value in appsettings.json.",
+    `   - fill: a hand-written fill under ${fillsPath}. Tests for a package go here too, as fills under ${path.join(fillsPath, "<Package>", "Tests")}.`,
+    `${never} Every fix must go through appsettings or a fill.`,
+    "   Do NOT create a chunk whose home is \"emitter\" or \"etl-core\", and do not read the ssisx tool's own source to plan one. If a finding can only be fixed by changing the generator or Etl.Core, list it under a \"For the tool maintainer\" heading in PLAN.md with the finding and why, and leave it out of plan.json.",
+  ];
+}
+
 /**
  * The plan frame. Unscoped it reviews every package. Scoped to one package it
  * reads only that package's context and writes only that package's chunks,
@@ -167,23 +198,20 @@ function planFrame(
       const outputRule = scoped
         ? `3. Write two files in ${advisoryDir}: PLAN.md (for the human, explaining each chunk and why) and plan.json (machine-readable, schema below). Every chunk you write starts with status "pending". plan.json is shared by every package: APPEND the new chunks for ${scope} and replace only the existing chunks whose package is ${scope}. Never delete, edit or reorder another package's chunks. In PLAN.md, replace only the section for ${scope} and keep every other section.`
         : `3. Write two files in ${advisoryDir}: PLAN.md (for the human, explaining each chunk and why) and plan.json (machine-readable, schema below). Every chunk in plan.json starts with status "pending".`;
-      const coverageRule = `8. Test coverage: read the "## Test coverage" section of ${scoped ? path.join(advisoryDir, "context", `${scope}.md`) : path.join(advisoryDir, "context", "<Package>.md")} and ${path.join(advisoryDir, "coverage.json")} (target ${ADVISORY_COVERAGE_TARGET}%). For every package whose ownLinePct is below ${ADVISORY_COVERAGE_TARGET}, propose test chunks (category "test", model "haiku") that name the exact uncovered methods from that package's lowestMethods, one chunk per package. A package with no coverage number yet (null) gets no chunk; say so in PLAN.md. When coverage is blocked structurally (a script seam, real file I/O, a Lookup preload with no fake override), do NOT pile on tests: propose an EMITTER chunk (home "emitter") that removes the blocker instead.`;
+      const coverageRule = `8. Test coverage: read the "## Test coverage" section of ${scoped ? path.join(advisoryDir, "context", `${scope}.md`) : path.join(advisoryDir, "context", "<Package>.md")} and ${path.join(advisoryDir, "coverage.json")} (target ${ADVISORY_COVERAGE_TARGET}%). For every package whose ownLinePct is below ${ADVISORY_COVERAGE_TARGET}, propose test chunks (category "test", model "haiku") that name the exact uncovered methods from that package's lowestMethods, one chunk per package. A package with no coverage number yet (null) gets no chunk; say so in PLAN.md. When coverage is blocked structurally (a script seam, real file I/O, a Lookup preload with no fake override), do NOT pile on tests: ${toolEditsAllowed() ? 'propose an EMITTER chunk (home "emitter") that removes the blocker instead.' : 'record the blocker under "For the tool maintainer" in PLAN.md instead of a chunk.'}`;
       const testsRule = `9. Every chunk that adds or changes code must fill "tests": {"required": true, "description": "which test proves the change", "files": [the test files it adds or updates]} and "coverageImpact": a one-line prediction of the package's own-code coverage change. A chunk that changes no code sets tests.required to false.`;
       return [
         contextRule,
         focusRule(focus),
         outputRule,
-        "4. Classify every finding's home. Each chunk's \"home\" must be one of:",
-        "   - emitter: a change to the generator's own emitter code (Ssis.Extract.Codegen). Use this for generated-code improvements.",
-        "   - appsettings: a runtime configuration value in appsettings.json.",
-        `   - fill: a hand-written fill under ${ws.fillsPath}.`,
-        "   - etl-core: the shared runtime library Tools/Etl.Core.",
-        `   NEVER propose editing only ${genOut}\\generate\\ to fix something. That tree is regenerated from scratch, so the change would vanish. Every fix to generated code must go through the emitter, appsettings, a fill, or Etl.Core.`,
+        ...homeRules(ws.fillsPath, genOut),
         "5. Split the work into small, independent chunks. Each chunk must be buildable and testable on its own. Choose the model per chunk (haiku or sonnet only. Never use opus):",
         "   - haiku: mechanical, single-file edits with no judgement (renames, config values, comments).",
         "   - sonnet: emitter changes or anything spanning several files.",
         "   - Semantic changes, such as anything touching the transaction model, concurrency, or data-loss paths, also use sonnet, but set needsDecision true so a human confirms them first.",
-        "6. Every perf finding needs a verification method in its chunk: a benchmark re-run with the before/after numbers recorded, or a no-output-diff check against the golden files. A perf claim with no verification is not acceptable.",
+        // Benchmark requirement parked for now; re-enable when the benchmark environment is part of the advisory flow:
+        // "6. Every perf finding needs a verification method in its chunk: a benchmark re-run with the before/after numbers recorded, or a no-output-diff check against the golden files. A perf claim with no verification is not acceptable.",
+        "6. Every perf finding needs a verification method in its chunk: a no-output-diff check against the golden files, or the package's existing tests passing. Do NOT require benchmark numbers or a benchmark run; state the expected gain as an estimate only. A perf claim with no verification is not acceptable.",
         "7. Set behaviourPreserving=false only when the chunk intentionally changes observable behaviour, and then needsDecision must be true.",
         ...(testFocus ? [coverageRule] : []),
         testsRule,
@@ -191,7 +219,7 @@ function planFrame(
         "11. Do not commit anything.",
         "",
         "plan.json shape:",
-        '{ "generatedAt": "<ISO time>", "inputHash": "<copied from findings.json>", "chunks": [ { "id", "title", "package", "category": "perf|robustness|maintainability|test", "severity": "info|warning|high", "estimatedGain", "risk": "low|medium|high", "behaviourPreserving", "needsDecision", "home": "emitter|appsettings|fill|etl-core", "model": "haiku|sonnet", "files": [], "instruction", "verification", "tests": { "required": true, "description", "files": [] }, "coverageImpact", "status": "pending" } ] }',
+        `{ "generatedAt": "<ISO time>", "inputHash": "<copied from findings.json>", "chunks": [ { "id", "title", "package", "category": "perf|robustness|maintainability|test", "severity": "info|warning|high", "estimatedGain", "risk": "low|medium|high", "behaviourPreserving", "needsDecision", "home": "${toolEditsAllowed() ? "emitter|appsettings|fill|etl-core" : "appsettings|fill"}", "model": "haiku|sonnet", "files": [], "instruction", "verification", "tests": { "required": true, "description", "files": [] }, "coverageImpact", "status": "pending" } ] }`,
       ];
     },
     execution: () => planExecution(assistant),
@@ -204,6 +232,19 @@ function planFrame(
       "4. Report the chunk count by category and model, and any findings you deliberately left out with the reason. Then stop and wait for approval.",
     ],
   };
+}
+
+function implementHomeRules(fillsPath: string, genOut: string): string[] {
+  if (toolEditsAllowed()) {
+    return [
+      "4. Edit only the files the chunk lists, plus any file you explicitly justify. Respect its \"home\": a generator change goes in the emitter, a fill goes under " + fillsPath + ", never a hand edit under generate\\ alone.",
+    ];
+  }
+  return [
+    "4. Edit only the files the chunk lists, plus any file you explicitly justify. Respect its \"home\": implement chunks whose home is \"fill\" (under " + fillsPath + ") or \"appsettings\". Never hand-edit under generate\\ alone, because it is regenerated.",
+    "   A chunk whose home is \"emitter\" or \"etl-core\" changes the tool itself, not these packages. Do NOT open, search or edit any file under the ssisx tool folder (Ssis.Extract.Codegen, Etl.Core, or any other Tools\\ source) to implement it. Leave its status \"approved\", skip it, and list it in your report as \"needs the tool maintainer\". Read only the chunk's listed files, the package files under " + genOut + ", and the fills folder.",
+    "   Never use the shell to read or edit files. Use your file Read, Grep and Edit tools, and use the shell only to build and run tests.",
+  ];
 }
 
 /**
@@ -229,7 +270,7 @@ function implementFrame(
         : `1. Implement ONLY chunks whose status is "approved" in ${path.join(genOut, "advisory", "plan.json")}. Ignore every other chunk, even if it looks obvious.`,
       `2. Only chunks whose category is in this focus: ${focusNames}. An approved chunk outside it stays approved and is reported, not implemented.`,
       "3. One chunk at a time, in the order listed. Finish and verify a chunk before starting the next.",
-      "4. Edit only the files the chunk lists, plus any file you explicitly justify. Respect its \"home\": a generator change goes in the emitter, a fill goes under " + ws.fillsPath + ", never a hand edit under generate\\ alone.",
+      ...implementHomeRules(ws.fillsPath, genOut),
       "5. A chunk that adds or changes code MUST add or update the tests named in its \"tests\" field in the same chunk. Then build, run the package's tests, and re-run the coverage step for the touched package. Record its ownLinePct before and after in the chunk's result note in PLAN.md.",
       "6. Set the chunk's status to \"applied\" ONLY if the build is clean, the tests pass AND the package's own coverage did not drop. Otherwise set it to \"failed\" and write the reason into PLAN.md. Perf chunks also record their before and after numbers.",
       "7. STOP on the first failure. Do not continue to later chunks, and do not try to repair a failed chunk by widening its scope.",

@@ -64,6 +64,10 @@ internal static class GenerateCommand
         var framework = "net10.0";
         // local stays the default -- omitting --storage changes nothing for an existing caller.
         var storage = StorageMode.Local;
+        // Chunk C: true only when --storage was given explicitly; otherwise the settings file decides per package.
+        var storageExplicit = false;
+        // Chunk C: --settings <file> (read-only generate-settings.json). Null = no file, behaviour unchanged.
+        string? settingsPath = null;
         // P3.9d: domain is the default; --naming ssis is the opt-out that keeps the SSIS component names.
         var namingMode = "domain";
 
@@ -100,6 +104,7 @@ internal static class GenerateCommand
                         break;
                     case "--skip-tests": skipTests = true; break;
                     case "--notifications": includeNotifications = true; break;
+                    case "--settings": settingsPath = RequireValue(args, ref i, "--settings"); break;
                     case "--fills": fillsDir = RequireValue(args, ref i, "--fills"); break;
                     // Folds the "copy Etl.Core alongside the generated output" step into this
                     // command instead of leaving it as a separate manual step someone (a human,
@@ -127,6 +132,7 @@ internal static class GenerateCommand
                         break;
                     case "--storage":
                         var st = RequireValue(args, ref i, "--storage");
+                        storageExplicit = true;
                         if (st.Equals("local", StringComparison.OrdinalIgnoreCase)) storage = StorageMode.Local;
                         else if (st.Equals("s3", StringComparison.OrdinalIgnoreCase)) storage = StorageMode.S3;
                         else
@@ -165,6 +171,27 @@ internal static class GenerateCommand
         {
             Console.Error.WriteLine($"error: --etl-core '{etlCorePath}' does not exist.");
             return ExitCodes.UsageOrInputError;
+        }
+
+        // Chunk C: --settings <file>. Strict and read-only (see GenerateSettings): any problem is exit 2 with the
+        // JSON path named. Explicit CLI flags (--storage, --notifications) are applied per package below.
+        var settingsFile = GenerateSettings.Empty;
+        if (settingsPath is not null)
+        {
+            if (!File.Exists(settingsPath))
+            {
+                Console.Error.WriteLine($"error: --settings '{settingsPath}' does not exist.");
+                return ExitCodes.UsageOrInputError;
+            }
+            try
+            {
+                settingsFile = GenerateSettings.Load(settingsPath);
+            }
+            catch (GenerateSettingsException ex)
+            {
+                Console.Error.WriteLine($"error: {Path.GetFileName(settingsPath)}: {ex.Message}");
+                return ExitCodes.UsageOrInputError;
+            }
         }
 
         // A durable copy of this run's own console narration (see RunLog's own doc comment) --
@@ -214,6 +241,10 @@ internal static class GenerateCommand
         var allGaps = new List<GapSpec>();
         var decisionOutcomes = new List<(string Package, GapDecisionOutcome Outcome)>();
 
+        // Shared Notification:SendEmail comes from the file's defaults only, and is false when unset: a package that
+        // wants mail sets notifications.sendEmail for itself. Never true unless the settings explicitly say so.
+        var sharedSendEmail = settingsFile.Defaults.Notifications?.SendEmail ?? false;
+
         var crashCount = 0;
         var crashedPackages = new List<(string Package, string DiagnosticPath)>();
         // P3.7: every naming.json entry's outcome, per package, for generate-report.md (domain mode only).
@@ -246,7 +277,15 @@ internal static class GenerateCommand
                 var naming = namingMode == "domain"
                     ? Ssis.Extract.Codegen.NamingComponentBuilder.Build(package, nameOverrides!.Applied)
                     : null;
-                result = PackageGenerator.Generate(package, namespacePrefix, decisions, seams, skipTests, includeNotifications, storage, naming, framework);
+                // Chunk C: per package, an explicit CLI flag wins over the settings file; the file wins over the built-in default.
+                var packageSettings = settingsFile.ForPackage(package.ObjectName);
+                var packageStorage = storageExplicit
+                    ? storage
+                    : (string.Equals(packageSettings.Storage?.Mode, "s3", StringComparison.OrdinalIgnoreCase) ? StorageMode.S3 : StorageMode.Local);
+                // A package gets notification wiring when --notifications is given or its settings name notification
+                // behaviour (sendEmail or a recipient list). Wiring alone never sends mail: SendEmail stays false unless set.
+                var packageNotifications = includeNotifications || NotificationsRequested(packageSettings.Notifications);
+                result = PackageGenerator.Generate(package, namespacePrefix, decisions, seams, skipTests, packageNotifications, packageStorage, naming, framework, packageSettings);
                 if (naming is not null)
                 {
                     // P3.7: the packet a reviewer (or the ssisx-naming prompt) answers from. Read-only output.
@@ -336,7 +375,9 @@ internal static class GenerateCommand
         // fills might still live.
         ReportStalePackageFolders(generateDir, results);
 
-        var fixedFileGaps = WriteFixedFiles(generateDir, loaded.Packages, results, etlCorePath, framework);
+        // Chunk D: the shared package pins are needed when ANY package in this run resolves a serilog provider.
+        var anySerilog = loaded.Packages.Any(p => settingsFile.ForPackage(p.ObjectName).Logging?.Provider == "serilog");
+        var fixedFileGaps = WriteFixedFiles(generateDir, loaded.Packages, results, etlCorePath, framework, settingsFile.Defaults, sharedSendEmail, anySerilog);
 
         var gapsPath = Path.Combine(outDir, "gaps.json");
         StableJsonWriter.WriteToFile(allGaps, gapsPath);
@@ -562,7 +603,19 @@ internal static class GenerateCommand
         "</Project>",
     ];
 
-    private static string[] BuildDirectoryPackagesProps(string framework) =>
+    /// <summary>Chunk D: central pins for the Serilog packages, added ONLY when a package in this run resolves
+    /// logging.provider "serilog" (ilogger output stays byte-identical). Chosen as the newest stable versions that
+    /// list BOTH net8.0 and net10.0 in their own nuspec (checked against nuget.org, 2026-12) and restore on both
+    /// (a real `dotnet restore` per framework). Mirrored verbatim in Tools/Etl.Core/Directory.Packages.props.</summary>
+    internal static readonly string[] SerilogPackageVersionLines =
+    [
+        "    <PackageVersion Include=\"Serilog.Extensions.Hosting\" Version=\"10.0.0\" />",
+        "    <PackageVersion Include=\"Serilog.Settings.Configuration\" Version=\"10.0.1\" />",
+        "    <PackageVersion Include=\"Serilog.Sinks.Console\" Version=\"6.1.2\" />",
+        "    <PackageVersion Include=\"Serilog.Sinks.File\" Version=\"7.0.0\" />",
+    ];
+
+    internal static string[] BuildDirectoryPackagesProps(string framework, bool serilog = false) =>
     [
         "<Project>",
         "",
@@ -592,6 +645,7 @@ internal static class GenerateCommand
         // generated {Package}.Tests project -- previously had to be patched in by hand per package
         // (a real, avoidable manual step) to compute a code-coverage report at all.
         "    <PackageVersion Include=\"coverlet.collector\" Version=\"6.0.4\" />",
+        .. (serilog ? SerilogPackageVersionLines : Array.Empty<string>()),
         "  </ItemGroup>",
         "",
         "</Project>",
@@ -617,12 +671,17 @@ internal static class GenerateCommand
     /// credential"-style reasoning elsewhere in this tool for why a MISSING step should fail
     /// loudly rather than be assumed done.
     /// </summary>
-    private static List<GenerationGap> WriteFixedFiles(string generateDir, List<PackageSpec> packages, List<PackageGenerateResult> results, string? etlCorePath, string framework)
+    /// <summary>True when a notifications block says something about notification behaviour (sendEmail or a recipient list).
+/// Such a package gets its Notification section and the IPackageResultNotifier wiring; it still does not mail unless SendEmail is true.</summary>
+private static bool NotificationsRequested(NotificationSettings? n) =>
+    n is not null && (n.SendEmail is not null || n.OnSuccessRecipients is not null || n.OnFailureRecipients is not null);
+
+private static List<GenerationGap> WriteFixedFiles(string generateDir, List<PackageSpec> packages, List<PackageGenerateResult> results, string? etlCorePath, string framework, GenerateSettingsScope defaults, bool sharedSendEmail, bool anySerilog)
     {
         Directory.CreateDirectory(generateDir);
 
         File.WriteAllText(Path.Combine(generateDir, "Directory.Build.props"), JoinLines(BuildDirectoryBuildProps(framework)));
-        File.WriteAllText(Path.Combine(generateDir, "Directory.Packages.props"), JoinLines(BuildDirectoryPackagesProps(framework)));
+        File.WriteAllText(Path.Combine(generateDir, "Directory.Packages.props"), JoinLines(BuildDirectoryPackagesProps(framework, anySerilog)));
         // P3.8: style gate for the generated solution (Check-GeneratedStyle.ps1 checks the same rules).
         File.WriteAllText(Path.Combine(generateDir, ".editorconfig"), JoinLines(
         [
@@ -640,8 +699,8 @@ internal static class GenerateCommand
 
         var gaps = new List<GenerationGap>();
         var resolved = results.FirstOrDefault(r => r.TargetServer is not null);
-        var server = resolved?.TargetServer;
-        var database = resolved?.TargetDatabase;
+        var server = defaults.Sql?.Server ?? resolved?.TargetServer;
+        var database = defaults.Sql?.Database ?? resolved?.TargetDatabase;
         if (server is null)
         {
             gaps.Add(new GenerationGap("Shared/appsettings.Shared.json", "no generated package resolved a target server/database -- TargetDatabase.Server/Database were written as TODO placeholders; fill in manually"));
@@ -649,15 +708,26 @@ internal static class GenerateCommand
             database = "TODO";
         }
 
+        // Chunk C: generate-settings.json's defaults fill this shared file; with no file every value below is the original literal.
+        var smtp = defaults.Notifications?.Smtp;
+        var smtpHost = JStr(smtp?.Host ?? "localhost");
+        var smtpPort = smtp?.Port ?? 25;
+        var smtpUseSsl = B(smtp?.UseSsl ?? false);
+        var fromAddress = JStr(smtp?.SenderAddress ?? "ssis-generated@example.local");
+        var logLevel = JStr(defaults.Logging?.Level ?? "Information");
+        var includeScopes = B(defaults.Logging?.IncludeScopes ?? true);
+        var encrypt = B(defaults.Sql?.Encrypt ?? true);
+        var trustCertificate = B(defaults.Sql?.TrustServerCertificate ?? true);
+
         Directory.CreateDirectory(Path.Combine(generateDir, "Shared"));
         File.WriteAllText(Path.Combine(generateDir, "Shared", "appsettings.Shared.json"), JoinLines(
         [
             "{",
             "  \"TargetDatabase\": {",
             $"    \"Server\": \"{server.Replace("\\", "\\\\")}\",",
-            $"    \"Database\": \"{database}\",",
-            "    \"Encrypt\": true,",
-            "    \"TrustServerCertificate\": true,",
+            $"    \"Database\": \"{JStr(database)}\",",
+            $"    \"Encrypt\": {encrypt},",
+            $"    \"TrustServerCertificate\": {trustCertificate},",
             "    \"ConnectTimeoutSeconds\": 15",
             "  },",
             "  \"BulkCopy\": {",
@@ -667,17 +737,20 @@ internal static class GenerateCommand
             "    \"NotifyAfter\": 10000",
             "  },",
             "  \"Notification\": {",
-            "    \"Enabled\": true,",
-            "    \"SmtpHost\": \"localhost\",",
-            "    \"SmtpPort\": 25,",
-            "    \"UseSsl\": false,",
-            "    \"FromAddress\": \"ssis-generated@example.local\",",
+            $"    \"SendEmail\": {B(sharedSendEmail)},",
+            $"    \"SmtpHost\": \"{smtpHost}\",",
+            $"    \"SmtpPort\": {smtpPort},",
+            $"    \"UseSsl\": {smtpUseSsl},",
+            $"    \"FromAddress\": \"{fromAddress}\",",
             "    \"FromName\": \"SSIS Generated\"",
             "  },",
             "  \"Logging\": {",
             "    \"LogLevel\": {",
-            "      \"Default\": \"Information\",",
+            $"      \"Default\": \"{logLevel}\",",
             "      \"Microsoft\": \"Warning\"",
+            "    },",
+            "    \"Console\": {",
+            $"      \"IncludeScopes\": {includeScopes}",
             "    }",
             "  }",
             "}",
@@ -761,7 +834,7 @@ internal static class GenerateCommand
                 // side of that promise unconditional rather than trusting a second, manually
                 // maintained copy to have been kept current).
                 File.WriteAllText(Path.Combine(etlCoreDest, "Directory.Build.props"), JoinLines(BuildDirectoryBuildProps(framework)));
-                File.WriteAllText(Path.Combine(etlCoreDest, "Directory.Packages.props"), JoinLines(BuildDirectoryPackagesProps(framework)));
+                File.WriteAllText(Path.Combine(etlCoreDest, "Directory.Packages.props"), JoinLines(BuildDirectoryPackagesProps(framework, anySerilog)));
                 if (etlCoreTestsSource is not null)
                 {
                     var testsCopied = CopyDirectoryExcludingBuildOutput(etlCoreTestsSource, Path.Combine(generateDir, "Etl.Core.Tests"));
@@ -1329,6 +1402,11 @@ internal static class GenerateCommand
         GapTier.MissingToolSupport => "3 -- tool",
         _ => "advisory",
     };
+
+    private static string B(bool value) => value ? "true" : "false";
+
+    /// <summary>Escapes a value for a JSON string literal written by hand (the shared appsettings below).</summary>
+    private static string JStr(string? value) => (value ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
 
     private static string RequireValue(string[] args, ref int i, string flag)
     {

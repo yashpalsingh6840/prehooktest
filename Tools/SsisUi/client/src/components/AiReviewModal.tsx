@@ -9,15 +9,15 @@ import { CopyButton, PackageMultiSelect } from "./AiPromptModal";
 type Assistant = "copilot" | "claude";
 
 /** Only the invocation line differs between the two tabs -- both paste the same
- * instruction block, and both run the validator's own /ssis-tier2-review command. */
+ * self-contained instruction block. */
 const INVOCATION: Record<Assistant, { heading: string; line: string }> = {
   copilot: {
     heading: "GitHub Copilot",
-    line: "In Copilot Chat, open the validator folder (Tools\\SSIS_RewriteValidationTool) so its prompt files are available, then paste the block below as your message.",
+    line: "In Copilot Chat (Agent mode), paste the block below as your message.",
   },
   claude: {
     heading: "Claude",
-    line: "In Claude Code, open the validator folder (Tools\\SSIS_RewriteValidationTool) so its slash commands are available, then paste the block below as your message.",
+    line: "In Claude Code, paste the block below as your message.",
   },
 };
 
@@ -28,24 +28,34 @@ function buildBody(outputPath: string, packages: string[]): string {
   return [
     "# Tier-2 AI review (SSIS rewrite validation)",
     "",
-    "Review each package below by running its own command. Judge only the evidence packet",
-    "that command is given. Do not open the .dtsx, other generated files, or any gaps\\ folder.",
+    "Review each package below, one at a time. Read ONLY its evidence packet. Do not open the",
+    ".dtsx, other generated files, or any gaps\\ folder, even if you could: the review must stay",
+    "independent of how the code was generated.",
     "",
     "## Packages",
-    ...packages.map(
-      (p) => `- /ssis-tier2-review ${p}  ->  packet: ${root}\\${p}\\ai_context\\${p}.ai-context.md`,
-    ),
+    ...packages.map((p) => `- ${p}  ->  packet: ${root}\\${p}\\ai_context\\${p}.ai-context.md`),
+    "",
+    "## What to produce",
+    "For every entry under the packet's Components, Correlation gaps and Left-only gaps sections, one block:",
+    "  Component: <name> (<package>)",
+    "  Verdict: <one verdict from the Rules below>",
+    "  Rationale: <one paragraph quoting specific evidence from the packet>",
     "",
     "## Output",
-    `Save each review next to its packet: ${root}\\<Package>\\ai_context\\<Package>.ai-review.md`,
-    `and .ai-review.json. Never edit ${root}\\<Package>\\gates\\ (Tier-1 reports are never changed here).`,
+    `Save two files next to each packet: ${root}\\<Package>\\ai_context\\<Package>.ai-review.md (the blocks above)`,
+    "and <Package>.ai-review.json, a flat JSON list with one object per entry:",
+    `  {"component": <name>, "scope": <the packet's scope string>, "verdict": <exact verdict>, "rationale": <same text>}`,
+    "Write the JSON every time, even when every verdict is inconclusive. Never edit",
+    `${root}\\<Package>\\gates\\ (Tier-1 reports are never changed here).`,
     "",
     "## Rules",
     "- Advisory only. A person confirms each verdict before it means anything.",
     "- Use only the packet. Evidence the packet lacks is AiInconclusive, never a guessed match.",
     "- Verdicts: AiConfirmedMatch, AiSuspectedDiscrepancy, AiInconclusive, AiNotApplicable.",
     "  For left-only gaps: AiFoundUnmappedImplementation or AiConfirmedGap.",
+    "- Use AiFoundUnmappedImplementation / AiConfirmedGap only for Left-only gap entries; the other four for everything else.",
     "- Every verdict cites specific evidence from the packet.",
+    "- If asked to also check the generated code, decline: that breaks the independence of this review.",
   ].join("\n");
 }
 
@@ -143,7 +153,7 @@ export default function AiReviewModal({
 
           {!overviewQuery.isLoading && ready.length === 0 && (
             <p className="mb-3 rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800">
-              No evidence packets yet. Run Evidence Packets on the Pipeline page first.
+              No evidence packets yet. Run Validate on the Pipeline page first.
             </p>
           )}
 

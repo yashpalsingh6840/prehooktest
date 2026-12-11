@@ -9,9 +9,9 @@ namespace Etl.Core.Tests.Notifications;
 
 public class EmailPackageResultNotifierTests
 {
-    private static NotificationOptions BaseOptions(bool enabled = true) => new()
+    private static NotificationOptions BaseOptions(bool sendEmail = true) => new()
     {
-        Enabled = enabled,
+        SendEmail = sendEmail,
         SmtpHost = "localhost",
         FromAddress = "notifier@example.local",
         OnSuccessRecipients = ["success@example.local"],
@@ -50,15 +50,22 @@ public class EmailPackageResultNotifierTests
     }
 
     [Fact]
-    public async Task NotifyAsync_SendsNothing_WhenNotificationsAreDisabled()
+    public async Task NotifyAsync_SendsNothing_WhenSendEmailIsFalse()
     {
         var sender = new FakeSmtpSender();
-        var notifier = NewNotifier(BaseOptions(enabled: false), sender);
+        var notifier = NewNotifier(BaseOptions(sendEmail: false), sender);
         var result = new PackageResult("LoadEmployees", true, [], TimeSpan.Zero, null);
 
         await notifier.NotifyAsync(result, CancellationToken.None);
 
         Assert.Empty(sender.SentMessages);
+    }
+
+    [Fact]
+    public void SendEmail_DefaultsToFalse_SoANewPackageNeverMailsByAccident()
+    {
+        var options = new NotificationOptions { SmtpHost = "localhost", FromAddress = "notifier@example.local" };
+        Assert.False(options.SendEmail);
     }
 
     [Fact]

@@ -5,7 +5,9 @@ namespace Etl.Core.Notifications;
 /// package declares its own, in its own appsettings.json.</summary>
 public sealed class NotificationOptions
 {
-    public bool Enabled { get; init; } = true;
+    /// <summary>Whether a run's outcome is actually emailed. Off by default, so a lower environment never sends mail
+    /// (Notification__SendEmail=true, or Notification:SendEmail in appsettings, turns it on).</summary>
+    public bool SendEmail { get; init; } = false;
 
     public required string SmtpHost { get; init; }
     public int SmtpPort { get; init; } = 25;

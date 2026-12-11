@@ -41,13 +41,13 @@ test("the audit log is append-only JSON lines and a damaged line is skipped, not
   assert.match(fs.readFileSync(auditPath(out), "utf8").split("\n")[0], /"who":"Asha"/);
 });
 
-test("a name is required: no header means no actor", () => {
+test("no name is needed: the actor defaults to the machine account, and a sent name is used", () => {
   const h = (v?: string) => ({ header: (n: string) => (n.toLowerCase() === "x-ssisui-user" ? v : undefined) });
-  assert.equal(actorFrom(h()), null);
-  assert.equal(actorFrom(h("   ")), null);
+  assert.equal(actorFrom(h()).name, actorFrom(h()).osUser);
+  assert.equal(actorFrom(h("   ")).name, actorFrom(h()).osUser);
   const a = actorFrom(h(encodeURIComponent("  Asha   Rao ")));
-  assert.equal(a?.name, "Asha Rao");
-  assert.ok(a?.osUser && a.host);
+  assert.equal(a.name, "Asha Rao");
+  assert.ok(a.osUser && a.host);
 });
 
 test("evidence hashes cover the packet, review, summary, generated tree and fills, and move when any changes", () => {

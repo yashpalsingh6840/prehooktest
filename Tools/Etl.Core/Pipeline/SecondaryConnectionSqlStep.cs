@@ -1,5 +1,6 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using Etl.Core.Abstractions;
+using Etl.Core.Data;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 
@@ -44,8 +45,9 @@ public sealed class SecondaryConnectionSqlStep(
     {
         var stopwatch = Stopwatch.StartNew();
         logger.LogInformation(
-            "{Step}: executing {Sql} on '{ConnectionManager}' (its own connection, outside the package transaction)",
-            name, sql, connectionManagerName);
+            "{Step}: running on '{ConnectionManager}' (its own connection, outside the package transaction)",
+            name, connectionManagerName);
+        SqlLog.Log(logger, name, sql, null, logValues: false);
 
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync(ct);

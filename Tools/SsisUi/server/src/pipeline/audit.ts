@@ -124,23 +124,20 @@ export function evidenceHashes(
 }
 
 /**
- * The person acting, from the name the app sent in `x-ssisui-user`. Null when no name was sent: an audited
- * action needs a named person, not just the machine's account.
+ * Who acted. This is a single-user tool, so no name is asked for: an optional name sent in
+ * `x-ssisui-user` is used if present, otherwise the machine's account.
  */
-export function actorFrom(req: { header(name: string): string | string[] | undefined }): Actor | null {
+export function actorFrom(req: { header(name: string): string | string[] | undefined }): Actor {
   const raw = req.header("x-ssisui-user");
-  const name = typeof raw === "string" ? decodeURIComponent(raw).replace(/\s+/g, " ").trim().slice(0, 80) : "";
-  if (!name) return null;
+  const sent = typeof raw === "string" ? decodeURIComponent(raw).replace(/\s+/g, " ").trim().slice(0, 80) : "";
   let osUser = "unknown";
   try {
     osUser = os.userInfo().username;
   } catch {
     // keep "unknown"
   }
-  return { name, osUser, host: os.hostname() };
+  return { name: sent || osUser, osUser, host: os.hostname() };
 }
-
-export const NAME_REQUIRED = "Enter your name first: decisions on a package are recorded against a named person.";
 
 const RULES_FILE = "validation-triage-rules.json";
 

@@ -8,14 +8,17 @@ namespace Etl.Core.Hosting;
 public static class StorageServiceCollectionExtensions
 {
     /// <summary>
-    /// Makes this package read and write files in S3 instead of on the local filesystem, per the
-    /// "Storage" configuration section. A generated package calls this only when it was generated
-    /// with <c>--storage s3</c>; <see cref="EtlHost.Create"/> otherwise registers the local store.
-    /// Fails fast at startup if no bucket is configured, rather than at the first file access.
+    /// Switches this package's file store to S3 when <c>Storage:UseS3</c> is true, per the "Storage"
+    /// configuration section. When it is false (the default) this is a NO-OP and the local store that
+    /// <see cref="EtlHost.Create"/> already registered stays in place -- so a package generated for S3
+    /// is safe to run in any environment without this flag being set. Fails fast at startup if S3 is
+    /// switched on but no bucket is configured, rather than at the first file access.
     /// </summary>
     public static IServiceCollection AddS3FileStore(this IServiceCollection services, IConfiguration configuration)
     {
         var options = configuration.GetSection("Storage").Get<StorageOptions>() ?? new StorageOptions();
+        if (!options.UseS3) return services;
+
         if (string.IsNullOrWhiteSpace(options.Bucket))
             throw new InvalidOperationException(
                 "This package was generated for S3 storage but Storage:Bucket is not configured. " +
@@ -26,7 +29,7 @@ public static class StorageServiceCollectionExtensions
         S3FileStore store;
         try
         {
-            store = S3FileStore.Create(options.Bucket, options.Region);
+            store = S3FileStore.Create(options.Bucket, options.Region, options.ServiceUrl, options.ForcePathStyle, options.Prefix);
         }
         catch (Amazon.Runtime.AmazonClientException ex)
         {

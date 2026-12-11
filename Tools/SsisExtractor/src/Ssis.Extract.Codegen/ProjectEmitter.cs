@@ -5,7 +5,10 @@ using System.Text.Json.Nodes;
 
 namespace Ssis.Extract.Codegen;
 
-public sealed record FileSourceEntryRequest(string Key, string SourceFolder, string SourceFileName);
+/// <summary>One FileSource entry. <paramref name="Writes"/> is true for an entry that WRITES files (a Flat File Destination,
+/// a File System task destination) and false for one that READS them (sources, ForEach loop folders). It decides which
+/// generate-settings local folder (<c>storage.local.inputFolder</c> or <c>outputFolder</c>) replaces <c>SourceFolder</c>.</summary>
+public sealed record FileSourceEntryRequest(string Key, string SourceFolder, string SourceFileName, bool Writes = false);
 
 /// <summary>"Windows" or "SqlServer" -- mirrors Etl.Core.Hosting.SqlAuthMode. UserId is required
 /// (and rendered) only for SqlServer; the password itself is never emitted anywhere, matching
@@ -51,6 +54,10 @@ public sealed record ProjectRequest(
     /// generated code reads it (IPackageResultNotifier is never wired).</summary>
     public bool IncludeNotifications { get; init; }
 
+    /// <summary>Written as <c>Notification:SendEmail</c>. Always false unless generate-settings.json sets
+    /// <c>notifications.sendEmail</c> true: a generated package never mails by default.</summary>
+    public bool SendEmail { get; init; }
+
     /// <summary>True for <c>--storage s3</c>: appsettings.json gets a "Storage" section (bucket/region,
     /// to be filled in) and the Development override stops pointing file sources at a local TestData folder.</summary>
     public bool UseS3Storage { get; init; }
@@ -62,6 +69,30 @@ public sealed record ProjectRequest(
     /// <summary>X4 (D9): true when the generated production code reads ctx.LoadedAtLocal or
     /// _load.StartedAtLocal (GETDATE()). Writes an empty Package:TimeZoneId so the operator sets the zone.</summary>
     public bool UsesGetDate { get; init; }
+
+    /// <summary>The time zone chosen in generate-settings.json. Written as Package:TimeZoneId even if the package never calls
+    /// GETDATE(), so it can be changed later without regenerating. Null leaves the id empty (the machine zone).</summary>
+    public string? TimeZoneId { get; init; }
+
+    /// <summary>Chunk C: the merged <c>sql</c> block from generate-settings.json for this package (null = none).
+    /// Server/Database/Encrypt/TrustServerCertificate are written into this package's TargetDatabase section when
+    /// set (a package appsettings.json outranks Shared's); AuthMode/UserId override DatabaseAuth when set. Never a password.</summary>
+    public SqlSettings? SqlOverride { get; init; }
+
+    /// <summary>Chunk C: the merged <c>storage</c> block. Bucket/Region fill the Storage section when <see cref="UseS3Storage"/>.</summary>
+    public StorageSettings? StorageOverride { get; init; }
+
+    /// <summary>Chunk C: the merged <c>logging</c> block. Level -> Logging:LogLevel:Default, IncludeScopes ->
+    /// Logging:Console:IncludeScopes. Null (or neither value set) writes no Logging section.</summary>
+    public LoggingSettings? LoggingOverride { get; init; }
+
+    /// <summary>Chunk D: true only when generate-settings.json resolves <c>logging.provider</c> to "serilog".
+    /// Every Serilog emission (csproj references, the Program.cs AddSerilog call, the appsettings Serilog
+    /// section) is gated on this; "ilogger" or no settings at all emits nothing new.</summary>
+    public bool UseSerilog => LoggingOverride?.Provider == "serilog";
+
+    /// <summary>Chunk D: the sinks to wire when <see cref="UseSerilog"/>; defaults to console only.</summary>
+    public IReadOnlyList<string> SerilogSinks => LoggingOverride?.Sinks ?? ["console"];
 }
 
 /// <summary>
@@ -88,10 +119,23 @@ public static class ProjectEmitter
             "",
         };
 
+        // Chunk D: Serilog packages, central versions (Directory.Packages.props pins them).
+        if (request.UseSerilog)
+        {
+            lines.Add("  <ItemGroup>");
+            lines.Add("    <PackageReference Include=\"Serilog.Extensions.Hosting\" />");
+            lines.Add("    <PackageReference Include=\"Serilog.Settings.Configuration\" />");
+            lines.Add("    <PackageReference Include=\"Serilog.Sinks.Console\" />");
+            if (request.SerilogSinks.Contains("file"))
+                lines.Add("    <PackageReference Include=\"Serilog.Sinks.File\" />");
+            lines.Add("  </ItemGroup>");
+            lines.Add("");
+        }
+
         // A secondary connection can need its own SQL-auth secret even when the PRIMARY one is
         // Windows-auth (not evidenced anywhere yet, but a real possible shape) -- so this checks
         // every connection this package uses, not just DatabaseAuth.
-        var needsUserSecrets = request.DatabaseAuth.AuthMode == "SqlServer"
+        var needsUserSecrets = (request.SqlOverride?.AuthMode ?? request.DatabaseAuth.AuthMode) == "SqlServer"
             || request.SecondaryConnections.Any(s => s.AuthMode == "SqlServer");
 
         if (needsUserSecrets)
@@ -159,15 +203,23 @@ public static class ProjectEmitter
         {
             files[entry.Key] = new JsonObject
             {
-                ["SourceFolder"] = entry.SourceFolder,
+                ["SourceFolder"] = LocalFolderFor(entry, request.StorageOverride?.Local) ?? entry.SourceFolder,
                 ["SourceFileName"] = entry.SourceFileName,
             };
         }
 
-        var targetDatabase = new JsonObject { ["AuthMode"] = request.DatabaseAuth.AuthMode };
-        if (request.DatabaseAuth.UserId is not null)
-            targetDatabase["UserId"] = request.DatabaseAuth.UserId;
+        // Chunk C: generate-settings.json's sql block wins over the .dtsx-derived auth where it is set.
+        var sql = request.SqlOverride;
+        var targetDatabase = new JsonObject();
+        if (sql?.Server is not null) targetDatabase["Server"] = sql.Server;
+        if (sql?.Database is not null) targetDatabase["Database"] = sql.Database;
+        targetDatabase["AuthMode"] = sql?.AuthMode ?? request.DatabaseAuth.AuthMode;
+        var userId = sql?.UserId ?? request.DatabaseAuth.UserId;
+        if (userId is not null)
+            targetDatabase["UserId"] = userId;
         targetDatabase["ApplicationName"] = request.PackageName;
+        if (sql?.Encrypt is { } encrypt) targetDatabase["Encrypt"] = encrypt;
+        if (sql?.TrustServerCertificate is { } trustCertificate) targetDatabase["TrustServerCertificate"] = trustCertificate;
 
         var root = new JsonObject
         {
@@ -177,21 +229,53 @@ public static class ProjectEmitter
 
         // P2.2 (D2): see ProjectRequest.TransactionMode.
         var packageSection = new JsonObject { ["TransactionMode"] = request.TransactionMode };
-        if (request.UsesGetDate) packageSection["TimeZoneId"] = "";
+        if (!string.IsNullOrWhiteSpace(request.TimeZoneId)) packageSection["TimeZoneId"] = request.TimeZoneId;
+        else if (request.UsesGetDate) packageSection["TimeZoneId"] = "";
         root["Package"] = packageSection;
 
         // P2.4: pipeline behaviour, bound by the generated Opt<PipelineOptions>() (Etl.Core.Pipeline.PipelineOptions).
         root["Pipeline"] = new JsonObject { ["BranchFlushRows"] = 100000, ["FailOnEmptySource"] = false };
 
-        // Bucket is deliberately empty: nothing in a .dtsx names one, and Program.cs fails fast at
-        // startup (AddS3FileStore) until a human fills it in. No credentials, ever.
+        // Chunk C: a Logging section only when generate-settings.json sets a level or IncludeScopes for this package.
+        if (request.LoggingOverride is { } logging && (logging.Level is not null || logging.IncludeScopes is not null))
+        {
+            var loggingSection = new JsonObject();
+            if (logging.Level is not null)
+                loggingSection["LogLevel"] = new JsonObject { ["Default"] = logging.Level };
+            if (logging.IncludeScopes is { } includeScopes)
+                loggingSection["Console"] = new JsonObject { ["IncludeScopes"] = includeScopes };
+            root["Logging"] = loggingSection;
+        }
+
+        // Chunk D: Serilog section, read by Program.cs's builder.Services.AddSerilog(...ReadFrom.Configuration).
+        if (request.UseSerilog)
+            root["Serilog"] = BuildSerilogSection(request);
+
+        // UseS3 is a runtime switch, false unless generate-settings.json says otherwise: the same build runs
+        // against the local disk in a lower environment and against S3 once Storage__UseS3=true is set.
+        // Bucket stays empty unless settings name one (nothing in a .dtsx does), and AddS3FileStore fails fast at
+        // startup only when UseS3 is switched on without one. No credentials, ever.
         if (request.UseS3Storage)
-            root["Storage"] = new JsonObject { ["Bucket"] = "", ["Region"] = "" };
+        {
+            var storage = request.StorageOverride;
+            var s3 = new JsonObject
+            {
+                ["UseS3"] = storage?.UseS3 ?? false,
+                ["Bucket"] = storage?.Bucket ?? "",
+                ["Region"] = storage?.Region ?? "",
+                ["Prefix"] = storage?.Prefix ?? "",
+            };
+            if (storage?.ServiceUrl is { } serviceUrl && serviceUrl.Trim().Length > 0)
+                s3["ServiceUrl"] = serviceUrl;
+            s3["ForcePathStyle"] = storage?.ForcePathStyle ?? false;
+            root["Storage"] = s3;
+        }
 
         if (request.IncludeNotifications)
         {
             root["Notification"] = new JsonObject
             {
+                ["SendEmail"] = request.SendEmail,
                 ["OnFailureRecipients"] = new JsonArray(request.OnFailureRecipients.Select(r => (JsonNode)r).ToArray()),
                 ["OnSuccessRecipients"] = new JsonArray(request.OnSuccessRecipients.Select(r => (JsonNode)r).ToArray()),
             };
@@ -268,6 +352,67 @@ public static class ProjectEmitter
         return new GeneratedFile("appsettings.json", normalized);
     }
 
+    /// <summary>The local generate-settings folder that replaces this entry's SourceFolder, or null to keep the .dtsx path.</summary>
+    private static string? LocalFolderFor(FileSourceEntryRequest entry, LocalFolderSettings? local) =>
+        entry.Writes ? local?.OutputFolder : local?.InputFolder;
+
+    /// <summary>
+    /// Chunk D: the Serilog configuration section. Serilog's own level names differ from
+    /// Microsoft.Extensions.Logging's: Trace is Verbose and Critical is Fatal, so the validated
+    /// settings value is mapped here rather than written through unchanged (an unknown level name
+    /// would silently fail Serilog's own config binding at startup).
+    /// </summary>
+    private static JsonObject BuildSerilogSection(ProjectRequest request)
+    {
+        const string outputTemplate = "{Timestamp:o} [{Level:u3}] {Message:lj} {Properties:j}{NewLine}{Exception}";
+        var level = request.LoggingOverride?.Level switch
+        {
+            "Trace" => "Verbose",
+            "Critical" => "Fatal",
+            null => "Information",
+            var other => other,
+        };
+
+        var usingAssemblies = new JsonArray();
+        var writeTo = new JsonArray();
+        if (request.SerilogSinks.Contains("console"))
+        {
+            usingAssemblies.Add((JsonNode)"Serilog.Sinks.Console");
+            writeTo.Add(new JsonObject
+            {
+                ["Name"] = "Console",
+                ["Args"] = new JsonObject { ["outputTemplate"] = outputTemplate },
+            });
+        }
+        if (request.SerilogSinks.Contains("file"))
+        {
+            usingAssemblies.Add((JsonNode)"Serilog.Sinks.File");
+            writeTo.Add(new JsonObject
+            {
+                ["Name"] = "File",
+                ["Args"] = new JsonObject
+                {
+                    ["path"] = request.LoggingOverride?.FilePath ?? $"logs/{request.PackageName}-.log",
+                    ["rollingInterval"] = "Day",
+                    ["retainedFileCountLimit"] = 14,
+                    ["shared"] = false,
+                    ["outputTemplate"] = outputTemplate,
+                },
+            });
+        }
+
+        return new JsonObject
+        {
+            ["Using"] = usingAssemblies,
+            ["MinimumLevel"] = new JsonObject
+            {
+                ["Default"] = level,
+                ["Override"] = new JsonObject { ["Microsoft"] = "Warning" },
+            },
+            ["WriteTo"] = writeTo,
+        };
+    }
+
     /// <summary>
     /// Tier B sample data (Docs/Generated-Tests-Plan.md's own "Design" section): overrides every
     /// <c>FileSource:Files:&lt;Key&gt;:SourceFolder</c> to a package-relative <c>TestData</c>
@@ -286,13 +431,11 @@ public static class ProjectEmitter
     private static GeneratedFile EmitAppSettingsDevelopment(ProjectRequest request)
     {
         var files = new JsonObject();
-        // Under S3 there is no local TestData folder to redirect to -- a development run reads the
-        // same bucket (a test bucket, via Storage__Bucket) as any other.
-        if (!request.UseS3Storage)
-        {
-            foreach (var entry in request.FileSourceEntries)
-                files[entry.Key] = new JsonObject { ["SourceFolder"] = "TestData" };
-        }
+        // Always TestData, S3-capable or not: Storage:UseS3 is false by default and this file never turns it on,
+        // so a development run reads the package-relative TestData folder (or, with UseS3 switched on by hand, the
+        // TestData/ prefix of the configured bucket, the same convention the Integration tests use).
+        foreach (var entry in request.FileSourceEntries)
+            files[entry.Key] = new JsonObject { ["SourceFolder"] = "TestData" };
 
         var root = new JsonObject { ["FileSource"] = new JsonObject { ["Files"] = files } };
 

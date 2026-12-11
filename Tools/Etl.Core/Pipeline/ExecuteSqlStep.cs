@@ -1,5 +1,6 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using Etl.Core.Abstractions;
+using Etl.Core.Data;
 using Microsoft.Extensions.Logging;
 
 namespace Etl.Core.Pipeline;
@@ -17,7 +18,7 @@ public sealed class ExecuteSqlStep(string name, string sql, ILogger<ExecuteSqlSt
     public async Task<StepResult> RunAsync(IUnitOfWork uow, LoadContext load, CancellationToken ct)
     {
         var stopwatch = Stopwatch.StartNew();
-        logger.LogInformation("{Step}: executing {Sql}", name, sql);
+        SqlLog.Log(logger, name, sql, null, logValues: false);
         var rowsAffected = await uow.ExecuteSqlAsync(sql, ct);
         return new StepResult(name, 0, rowsAffected, stopwatch.Elapsed);
     }

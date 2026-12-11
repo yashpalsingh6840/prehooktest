@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { getGaps, getGenerateSummary, getGeneratedFiles, type Workspace } from "../api/client";
 import GapBadge from "../components/GapBadge";
 import FileBrowserPane from "../components/FileBrowserPane";
+import GeneratedFilesModal, { type GeneratedFilesTab } from "../components/GeneratedFilesModal";
 import Badge from "../components/Badge";
 import PageInfo from "../components/PageInfo";
 import LoadingState from "../components/LoadingState";
@@ -31,6 +32,8 @@ export default function GenerateReportView({ workspace }: { workspace: Workspace
   });
 
   const [selected, setSelected] = useState<string | null>(null);
+  // Which tab the full-screen file viewer opens on; null = closed.
+  const [viewer, setViewer] = useState<GeneratedFilesTab | null>(null);
 
   const packages = summaryQuery.data?.packages ?? [];
   const sortedPackages = [...packages].sort((a, b) => a.package.localeCompare(b.package));
@@ -167,7 +170,10 @@ export default function GenerateReportView({ workspace }: { workspace: Workspace
             </div>
           </div>
 
-          <h3 className="mb-2 text-base font-semibold">Files Written</h3>
+          <div className="mb-2 flex items-center gap-2">
+            <h3 className="text-base font-semibold">Files Written</h3>
+            <ExpandButton onClick={() => setViewer("files")} disabled={!filesQuery.data} />
+          </div>
           {filesQuery.isLoading && <LoadingState label="Loading files..." />}
           {filesQuery.error && <ErrorState error={filesQuery.error} />}
           {filesQuery.data && (
@@ -178,12 +184,26 @@ export default function GenerateReportView({ workspace }: { workspace: Workspace
             />
           )}
 
-          <h3 className="mb-2 mt-6 text-base font-semibold">Starter Tests</h3>
+          <div className="mb-2 mt-6 flex items-center gap-2">
+            <h3 className="text-base font-semibold">Starter Tests</h3>
+            <ExpandButton onClick={() => setViewer("tests")} disabled={!filesQuery.data} />
+          </div>
           {filesQuery.data && (
             <FileBrowserPane
               workspaceId={workspace.id}
               files={filesQuery.data.testFiles}
               emptyMessage="No starter tests were generated for this package (e.g. --skip-tests, or nothing wired)."
+            />
+          )}
+
+          {viewer && filesQuery.data && (
+            <GeneratedFilesModal
+              workspaceId={workspace.id}
+              packageName={active.package}
+              productionFiles={filesQuery.data.productionFiles}
+              testFiles={filesQuery.data.testFiles}
+              initialTab={viewer}
+              onClose={() => setViewer(null)}
             />
           )}
 
@@ -263,5 +283,23 @@ export default function GenerateReportView({ workspace }: { workspace: Workspace
         </>
       )}
     </div>
+  );
+}
+
+/** The small "open full screen" icon beside a section heading. */
+function ExpandButton({ onClick, disabled }: { onClick: () => void; disabled: boolean }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title="Open full screen"
+      aria-label="Open full screen"
+      className="flex h-6 w-6 items-center justify-center rounded border border-gray-300 bg-white text-gray-600 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5" aria-hidden="true">
+        <path d="M12 3h5v5M8 17H3v-5M17 3l-5.5 5.5M3 17l5.5-5.5" />
+      </svg>
+    </button>
   );
 }

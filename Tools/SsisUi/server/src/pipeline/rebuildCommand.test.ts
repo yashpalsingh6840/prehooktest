@@ -28,6 +28,13 @@ test("rebuild chains apply-fills, apply-tests, build, coverage in order, each ha
   assert.ok(cmds.every((c) => c.haltOnFail === true));
 });
 
+test("build-coverage (the Build card) chains build then coverage; a failed test reads as failed", () => {
+  const cmds = buildCommands(ws, "build-coverage", undefined, { allowPublish: false });
+  assert.deepEqual(cmds.map((c) => c.step), ["build", "coverage"]);
+  assert.ok(cmds.every((c) => c.haltOnFail === true));
+  assert.equal(commandStatus(cmds[1], 1), "failed");
+});
+
 test("rebuild for one package scopes coverage only", () => {
   const cmds = buildCommands(ws, "rebuild", "P", { allowPublish: false });
   const coverage = cmds.find((c) => c.step === "coverage")!;

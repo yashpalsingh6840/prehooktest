@@ -23,6 +23,26 @@ public class PackageGeneratorTests
     // there is nothing for either to be an oracle/sample-data answer to once no test exists at
     // all. Uses a package with a real Script Task AND a real CSV source so both companion-gap
     // removal paths are exercised in one test, not just one.
+    // C05: Package_Transforms has several flows reading the same Customers.csv connection with an
+    // identical column list -- the delimited row type and class map must be emitted once.
+    [Fact]
+    public void Generate_EmitsOneCsvRowTypeAndMap_WhenSeveralFlowsShareAnIdenticalFlatFileSource()
+    {
+        var path = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(ThisFilePath())!,
+            "..", "Ssis.Extract.Cli.Tests", "Fixtures", "Robustness", "pipeline_good", "Package_Transforms.dtsx"));
+        var package = DtsxPackageReader.Read(path, noRedact: false);
+
+        var result = PackageGenerator.Generate(package, namespacePrefix: null, emitSeams: true);
+
+        var csv = result.Files.Where(f => f.RelativePath.StartsWith("Csv/")).Select(f => f.RelativePath).ToList();
+        // Four Customers.csv flows collapse to one shared pair; the differently-shaped
+        // contacts file keeps its own pair.
+        Assert.Equal(4, csv.Count);
+        Assert.Single(csv, p => p == "Csv/DFT_DerivedAndSplitCsvRow.cs");
+        Assert.Single(csv, p => p == "Csv/DFT_DerivedAndSplitCsvRowMap.cs");
+        Assert.DoesNotContain(csv, p => p.Contains("MergeSortedBranches") || p.Contains("LookupAndAggregate"));
+    }
+
     [Fact]
     public void Generate_OmitsTheWholeTestsProject_AndItsOwnTestOracleAndLocalDataGaps_WhenSkipTestsIsSet()
     {
@@ -225,8 +245,9 @@ public class PackageGeneratorTests
         CodeAssertions.AssertNoSyntaxErrors(classFile.Content);
 
         var statementFile = Assert.Single(result.Files, f => f.RelativePath == "Mapping/SQL_CacheSet_SecondDbStatement.cs");
+        // Longer than a short literal, so it is a raw string: the statement as written, no escapes or "+" joins.
         WrappedText.Contains(
-            "public static string BuildStatement() => \"INSERT INTO dbo.SyntheticSecondConnectionLog (LogKey, LogValue) VALUES (N'LegacyImport', N'fixed-width import completed');\";",
+            "public static string BuildStatement() => \"\"\"\n        INSERT INTO dbo.SyntheticSecondConnectionLog (LogKey, LogValue) VALUES (N'LegacyImport', N'fixed-width import completed');\n        \"\"\";",
             statementFile.Content);
 
         var appSettingsFile = Assert.Single(result.Files, f => f.RelativePath == "appsettings.json");
@@ -1033,6 +1054,10 @@ public class PackageGeneratorTests
         // the SQL destination's own sink is likewise constructed directly now, not via
         // AddBulkSink<T>()/DI.
         Assert.DoesNotContain("AddBulkSink", classFile.Content);
+        // C03: the 1252 code page is passed as a named constant, never as a bare literal argument.
+        Assert.Contains("private const int CodePage1252 = 1252;", classFile.Content);
+        Assert.Matches(@"\bCodePage1252,", classFile.Content);
+        Assert.DoesNotMatch(@"(?<![A-Za-z])1252,", classFile.Content);
         Assert.Contains("new SqlBulkSink<SyntheticFlatFileDestinationLog>(Destination(\"OLE DB Destination\"), Log<SqlBulkSink<SyntheticFlatFileDestinationLog>>())", classFile.Content);
         Assert.Contains("internal async Task DFT_ExportDelimited(IUnitOfWork uow, CancellationToken ct)", classFile.Content);
         Assert.Contains("new FlatFileColumnFormat(\"CustomerID\", null, \",\")", classFile.Content);
@@ -1178,7 +1203,7 @@ public class PackageGeneratorTests
         // The per-iteration SQL text is a call to its own named, parameterized statement class
         // (SqlStatementBuilderEmitter.EmitParameterized) -- never an inline lambda body.
         Assert.Contains("currentFile => SQL_LogFileNameStatement.BuildStatement(currentFile),", classFile.Content);
-        Assert.Contains("Log<ForEachLoopStep>(), Files());", classFile.Content);
+        Assert.Contains("Log<ForEachLoopStep>(), Files(), Pipeline().LogParameterValues);", classFile.Content);
         // DFT_Load and FEL_SampleFiles are precedence-independent siblings -- the emitter
         // rewrite's phase 7 now runs them concurrently (see PackageStep.Wave), each in its own
         // RunBranchAsync transaction, rather than two sequential awaits.
@@ -1190,7 +1215,7 @@ public class PackageGeneratorTests
         var statementFile = Assert.Single(result.Files, f => f.RelativePath == "Mapping/SQL_LogFileNameStatement.cs");
         Assert.Contains("public static class SQL_LogFileNameStatement", statementFile.Content);
         Assert.Contains(
-            "public static string BuildStatement(string currentFile) => \"INSERT INTO dbo.SyntheticForEachFileLoopLog (FileName) VALUES (N'\" + currentFile + \"');\";",
+            "public static (string Sql, object?[] Params) BuildStatement(string currentFile) => (\"INSERT INTO dbo.SyntheticForEachFileLoopLog (FileName) VALUES ({0});\", new object?[] { currentFile });",
             statementFile.Content);
         CodeAssertions.AssertNoSyntaxErrors(statementFile.Content);
 
@@ -1204,7 +1229,7 @@ public class PackageGeneratorTests
         // BLOCKING gap either -- this one is deliberately advisory, not a "fix".
         Assert.Equal(4, result.Gaps.Count);
         Assert.All(result.Gaps, g => Assert.False(g.IsBlocking));
-        Assert.Contains(result.Gaps, g => g.Reason.Contains("splices the loop's own variable inside a quoted literal", StringComparison.Ordinal));
+        Assert.Contains(result.Gaps, g => g.Reason.Contains("sits inside a quoted SQL literal", StringComparison.Ordinal) && g.Reason.Contains("SQL parameter", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -2188,7 +2213,7 @@ public class PackageGeneratorTests
 
         var classFile = Assert.Single(result.Files, f => f.RelativePath == "SyntheticSecondConnectionSql.cs");
         Assert.Contains("if (Db().AuthMode == SqlAuthMode.Windows && !OperatingSystem.IsWindows())", classFile.Content);
-        WrappedText.Contains("logger.LogWarning(\"Integrated security on Linux needs a Kerberos ticket (kinit/keytab); prefer AuthMode=SqlServer with the password from an OCP Secret.\");", classFile.Content);
+        WrappedText.Contains("Logger.LogWarning(\"Integrated security on Linux needs a Kerberos ticket (kinit/keytab); prefer AuthMode=SqlServer with the password from an OCP Secret.\");", classFile.Content);
     }
     [Fact]
     public void Generate_EmitsExactlyOneRunAsyncCall_PerScdStep()

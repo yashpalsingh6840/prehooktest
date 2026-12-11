@@ -1,0 +1,64 @@
+{
+  "defaults": {
+    "logging": {
+      "provider": "ilogger",
+      "sinks": [ "console" ],
+      "filePath": "logs/ssis-generated.log",
+      "level": "Information",
+      "includeScopes": true
+    },
+    "storage": {
+      "mode": "local",
+      "useS3": false,
+      "bucket": "my-etl-bucket",
+      "region": "us-east-1",
+      "prefix": "ssis/",
+      "serviceUrl": "https://s3.example.internal",
+      "forcePathStyle": false,
+      "local": {
+        "inputFolder": "D:/etl/input",
+        "outputFolder": "D:/etl/output"
+      }
+    },
+    "sql": {
+      "server": "SQLSERVER01,1433",
+      "database": "EtlTarget",
+      "authMode": "Windows",
+      "encrypt": true,
+      "trustServerCertificate": false
+    },
+    "notifications": {
+      "sendEmail": false,
+      "onSuccess": true,
+      "onFailure": true,
+      "onSuccessRecipients": [ "etl-team@example.com" ],
+      "onFailureRecipients": [ "etl-oncall@example.com" ],
+      "smtp": {
+        "host": "smtp.example.com",
+        "port": 587,
+        "senderAddress": "ssis-generated@example.com",
+        "useSsl": true
+      }
+    }
+  },
+  "packages": {
+    "LoadEmployees": {
+      "logging": {
+        "level": "Debug"
+      },
+      "sql": {
+        "authMode": "SqlServer",
+        "userId": "ssis_loader"
+      },
+      "notifications": {
+        "sendEmail": true,
+        "onSuccessRecipients": [ "employees-team@example.com" ]
+      }
+    },
+    "LoadReferenceData": {
+      "storage": {
+        "mode": "s3"
+      }
+    }
+  }
+}

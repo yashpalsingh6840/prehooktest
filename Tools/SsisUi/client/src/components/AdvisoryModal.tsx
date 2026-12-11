@@ -55,9 +55,6 @@ function writeAdvisoryScope(workspaceId: string, pkg: string | null): void {
   }
 }
 
-/** Copilot Chat slash command for this popup. Claude Code uses the same name (.claude/commands). */
-const ADVISORY_SLASH = "/ssisx-advisory";
-
 /** localStorage key for the Copilot | Claude choice. Global, not per workspace. */
 const ASSISTANT_STORAGE_KEY = "ssisui.advisoryAssistant";
 
@@ -148,7 +145,8 @@ const STAGES = [
   "AI writes plan",
   "You approve chunks",
   "AI implements",
-  "Bench proves it",
+  // Benchmark stage hidden for now; restore with the Benchmark card in PipelineDashboard:
+  // "Bench proves it",
 ] as const;
 
 /** Pipeline order for the Files tab's grouping. */
@@ -665,7 +663,7 @@ function ContextTab({
 
 /** The Copilot | Claude toggle, with the one-line invocation above the copy block. */
 function AssistantPicker({ assistant, onChange }: { assistant: Assistant; onChange: (a: Assistant) => void }) {
-  const invocation = invocationFor(assistant, ADVISORY_SLASH, ADVISORY_SLASH);
+  const invocation = invocationFor(assistant);
   return (
     <div className="flex flex-col gap-2">
       <div role="tablist" aria-label="AI assistant" className="flex gap-1 border-b border-gray-200">
@@ -682,7 +680,7 @@ function AssistantPicker({ assistant, onChange }: { assistant: Assistant; onChan
             }`}
             onClick={() => onChange(a)}
           >
-            {invocationFor(a, ADVISORY_SLASH, ADVISORY_SLASH).heading}
+            {invocationFor(a).heading}
           </button>
         ))}
       </div>
@@ -901,7 +899,8 @@ function ResultsTab({ result }: { result: AdvisoryResult }) {
   return (
     <div className="flex flex-col gap-5">
       <PlanResults result={result} />
-      <BenchSection bench={result.bench} scope={result.scope.package} />
+      {/* Benchmark section hidden for now; restore with the Benchmark card.
+      <BenchSection bench={result.bench} scope={result.scope.package} /> */}
     </div>
   );
 }
@@ -1082,7 +1081,9 @@ function formatBytes(n: number): string {
 }
 
 /** Bench table: time, memory and output check per package, or an explanation when empty. */
-function BenchSection({ bench, scope }: { bench: BenchSummary | null; scope: string | null }) {
+// Unused while the Benchmark section is hidden (see ResultsTab).
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+export function BenchSection({ bench, scope }: { bench: BenchSummary | null; scope: string | null }) {
   if (!bench || bench.packages.length === 0) {
     return (
       <div className="flex flex-col gap-2 rounded border border-gray-200 bg-gray-50 p-3">

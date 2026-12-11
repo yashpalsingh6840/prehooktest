@@ -22,9 +22,9 @@ public sealed class EmailPackageResultNotifier(
     public async Task NotifyAsync(PackageResult result, CancellationToken ct)
     {
         var o = options.Value;
-        if (!o.Enabled)
+        if (!o.SendEmail)
         {
-            logger.LogDebug("Notifications disabled; skipping email for {Package}", identity.Name);
+            logger.LogDebug("Notification:SendEmail is false; not emailing the outcome of {Package}", identity.Name);
             return;
         }
 

@@ -60,6 +60,50 @@ test("plan instructions carry the key advisory rules", () => {
   assert.match(body, /Do not implement/);
 });
 
+function withToolEdits<T>(value: string | undefined, fn: () => T): T {
+  const prev = process.env.SSISUI_ADVISORY_ALLOW_TOOL_EDITS;
+  if (value === undefined) delete process.env.SSISUI_ADVISORY_ALLOW_TOOL_EDITS;
+  else process.env.SSISUI_ADVISORY_ALLOW_TOOL_EDITS = value;
+  try {
+    return fn();
+  } finally {
+    if (prev === undefined) delete process.env.SSISUI_ADVISORY_ALLOW_TOOL_EDITS;
+    else process.env.SSISUI_ADVISORY_ALLOW_TOOL_EDITS = prev;
+  }
+}
+
+test("by default the plan keeps the AI off the tool's own code", () => {
+  const body = withToolEdits(undefined, () =>
+    buildAdvisoryPlanInstructions(ws, GEN_OUT, ["Package_A"], new Map(), PLAN).body);
+  assert.match(body, /Do NOT create a chunk whose home is "emitter" or "etl-core"/);
+  assert.match(body, /For the tool maintainer/);
+  assert.match(body, /"home": "appsettings\|fill"/);
+  assert.doesNotMatch(body, /emitter\|appsettings\|fill\|etl-core/);
+});
+
+test("with SSISUI_ADVISORY_ALLOW_TOOL_EDITS=1 the plan may target the emitter and Etl.Core", () => {
+  const body = withToolEdits("1", () =>
+    buildAdvisoryPlanInstructions(ws, GEN_OUT, ["Package_A"], new Map(), PLAN).body);
+  assert.match(body, /- emitter: a change to the generator's own emitter code/);
+  assert.match(body, /emitter\|appsettings\|fill\|etl-core/);
+  assert.doesNotMatch(body, /For the tool maintainer/);
+});
+
+test("by default implement skips tool chunks and forbids shell file reads", () => {
+  const body = withToolEdits(undefined, () =>
+    buildAdvisoryImplementInstructions(ws, GEN_OUT, ["Package_A"], PLAN).body);
+  assert.match(body, /Do NOT open, search or edit any file under the ssisx tool folder/);
+  assert.match(body, /needs the tool maintainer/);
+  assert.match(body, /Never use the shell to read or edit files/);
+});
+
+test("with SSISUI_ADVISORY_ALLOW_TOOL_EDITS=1 implement may edit the emitter", () => {
+  const body = withToolEdits("1", () =>
+    buildAdvisoryImplementInstructions(ws, GEN_OUT, ["Package_A"], PLAN).body);
+  assert.match(body, /a generator change goes in the emitter/);
+  assert.doesNotMatch(body, /needs the tool maintainer/);
+});
+
 test("plan instructions summarise per-package counts", () => {
   const body = buildAdvisoryPlanInstructions(ws, GEN_OUT, ["Package_A", "Package_B"], new Map([["Package_A", 3]]), PLAN).body;
   assert.match(body, /- Package_A: 3 finding\(s\)$/m);
@@ -220,7 +264,10 @@ test("plan instructions with every dimension include the coverage rule and name 
   assert.match(body, /below 80/);
   assert.match(body, /lowestMethods/);
   assert.match(body, /category "test", model "haiku"/);
-  assert.match(body, /EMITTER chunk/);
+  assert.match(body, /record the blocker under "For the tool maintainer"/);
+  const dev = withToolEdits("1", () =>
+    buildAdvisoryPlanInstructions(ws, GEN_OUT, ["Package_A"], new Map(), PLAN).body);
+  assert.match(dev, /EMITTER chunk/);
 });
 
 test("plan instructions require every code-changing chunk to fill tests and coverageImpact", () => {
