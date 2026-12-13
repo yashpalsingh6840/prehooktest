@@ -68,4 +68,22 @@ public class ComponentPortPacketTests
         Console.WriteLine($"ComponentPort packet length: {packet.Content.Length} chars");
         Assert.True(packet.Content.Length <= 5200, $"ComponentPort packet is {packet.Content.Length} chars (budget 5200: 4500 + the quoted usings skeleton, which fixed a real CS0246 in the Haiku pilot).");
     }
+
+    /// <summary>Pins the Character Map pilot: the packet must carry everything the Haiku fill
+    /// needed to match real SSIS (dtexec: ALICE/BOB/CAROL SMITH for MapFlags=512) -- the
+    /// column-level MapFlags, the in-place column, and the usings skeleton whose absence caused
+    /// a real CS0246.</summary>
+    [Fact]
+    public void ComponentPort_CharacterMapPacket_CarriesMapFlagsInPlaceColumnAndUsings()
+    {
+        var package = LoadSyntheticFixture("SyntheticCharacterMapRunnable.dtsx");
+        var generated = PackageGenerator.Generate(package, namespacePrefix: null, emitSeams: true);
+        var result = AiPacketEmitter.Emit(package, generated.Gaps, generated.Files);
+        var packet = Assert.Single(result.Packets, p => Path.GetFileName(p.RelativePath).StartsWith("COMPONENT-PORT_", StringComparison.Ordinal));
+
+        Assert.Contains("`MapFlags` = `512`", packet.Content);
+        Assert.Contains("Rewritten in place", packet.Content);
+        Assert.Contains("using Etl.Core.Abstractions;", packet.Content);
+        Assert.Contains("haiku", packet.Content);
+    }
 }
