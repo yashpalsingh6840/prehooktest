@@ -1,7 +1,7 @@
 import { Fragment, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { getGaps, getGapPacket, getAiDocs, type GapSpec, type Workspace } from "../api/client";
+import { getGaps, getGapPacket, getAiDocs, getPackagePaths, type GapSpec, type Workspace } from "../api/client";
 import GapBadge from "../components/GapBadge";
 import TabNav from "../components/TabNav";
 import MarkdownView from "../components/MarkdownView";
@@ -56,6 +56,10 @@ export default function GapsExplorer({ workspace }: { workspace: Workspace }) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [packetFor, setPacketFor] = useState<GapSpec | null>(null);
   const [fillFor, setFillFor] = useState<GapSpec | null>(null);
+  const pathsQuery = useQuery({
+    queryKey: ["artifacts", workspace.id, "package-paths"],
+    queryFn: () => getPackagePaths(workspace.id),
+  });
   const [showDocs, setShowDocs] = useState(false);
   const [docKey, setDocKey] = useState<string | null>(null);
   const docsQuery = useQuery({
@@ -161,7 +165,17 @@ export default function GapsExplorer({ workspace }: { workspace: Workspace }) {
 
       {[...grouped.entries()].map(([pkg, byTier]) => (
         <div key={pkg} className="mb-6">
-          <h3 className="mb-2 text-base font-semibold">{pkg}</h3>
+          <div className="mb-2 flex items-baseline justify-between gap-4">
+            <h3 className="text-base font-semibold">{pkg}</h3>
+            {pathsQuery.data?.paths[pkg] && (
+              <span
+                className="truncate text-right font-mono text-xs text-gray-500"
+                title={pathsQuery.data.paths[pkg]}
+              >
+                {pathsQuery.data.paths[pkg]}
+              </span>
+            )}
+          </div>
           {[...byTier.entries()].map(([tier, byKind]) => (
             <div key={tier} className="mb-3 pl-2">
               {[...byKind.entries()].map(([kind, gaps]) => (

@@ -268,6 +268,12 @@ export function getGapPacket(
   );
 }
 
+export function getPackagePaths(workspaceId: string): Promise<{ paths: Record<string, string> }> {
+  return fetch(artifactUrl(workspaceId, "/package-paths")).then((r) =>
+    handle<{ paths: Record<string, string> }>(r),
+  );
+}
+
 export function getAiDocs(
   workspaceId: string,
 ): Promise<{ docs: { key: string; title: string; markdown: string }[] }> {

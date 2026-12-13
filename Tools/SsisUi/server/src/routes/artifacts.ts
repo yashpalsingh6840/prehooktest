@@ -230,6 +230,35 @@ router.get("/ai-docs", (req, res) => {
   res.json({ docs });
 });
 
+// Package name -> where its .dtsx came from, relative to the workspace's input folder (so the Gaps page can
+// show which file to open). Read from each extracted spec's SourceDtsxPath; a package whose spec lacks it is omitted.
+router.get("/package-paths", (req, res) => {
+  const ws = requireWorkspace(req, res);
+  if (!ws) return;
+  const dir = path.join(extractOut(ws.outputPath), "packages");
+  const root = path.resolve(ws.inputPath);
+  const paths: Record<string, string> = {};
+  let files: string[] = [];
+  try {
+    files = fs.readdirSync(dir).filter((f) => f.endsWith(".spec.json"));
+  } catch {
+    /* nothing extracted yet */
+  }
+  for (const f of files) {
+    try {
+      const spec = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")) as { SourceDtsxPath?: string };
+      if (!spec.SourceDtsxPath) continue;
+      const rel = path.relative(root, path.resolve(spec.SourceDtsxPath));
+      // Input may be a single file, or the path may sit outside it: fall back to the full path.
+      paths[f.slice(0, -".spec.json".length)] =
+        rel === "" ? path.basename(spec.SourceDtsxPath) : rel.startsWith("..") ? spec.SourceDtsxPath : rel;
+    } catch {
+      /* unreadable spec: skip */
+    }
+  }
+  res.json({ paths });
+});
+
 router.get("/gaps/:gapId/packet", (req, res) => {
   const ws = requireWorkspace(req, res);
   if (!ws) return;
