@@ -60,9 +60,12 @@ internal static class AggregateAccumulatorEmitter
         if (gaps.Count > 0) return new EmitResult([], gaps);
 
         var isComposite = groupBy.Count > 1;
-        var keyParam = isComposite
-            ? $"({string.Join(", ", groupBy.Select(g => $"{g.ClrType} {PackageGenerator.SanitizeIdentifier(g.OutputPropertyName)}"))}) key"
-            : $"{groupBy[0].ClrType} key";
+        // No GroupBy column: the key is a constant int 0 (see PackageClassEmitter) the row ignores.
+        var keyParam = groupBy.Count == 0
+            ? "int key"
+            : isComposite
+                ? $"({string.Join(", ", groupBy.Select(g => $"{g.ClrType} {PackageGenerator.SanitizeIdentifier(g.OutputPropertyName)}"))}) key"
+                : $"{groupBy[0].ClrType} key";
         var keyLines = groupBy.Select(g =>
         {
             var id = PackageGenerator.SanitizeIdentifier(g.OutputPropertyName);

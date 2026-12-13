@@ -973,6 +973,94 @@ public class PackageGeneratorTests
     }
 
     [Fact]
+    public void Generate_WiresOneFlowPerChain_ForADataFlowTaskWithTwoIndependentChains()
+    {
+        // SyntheticTwoIndependentChains.dtsx: "OLE DB Source" -> "Flat File Destination" and
+        // "OLE DB Source 1" -> "Flat File Destination 1" in ONE Data Flow Task (a real client
+        // shape). Both output files are byte-identical to a dtexec run.
+        var package = LoadSyntheticFixture("SyntheticTwoIndependentChains.dtsx");
+
+        var result = PackageGenerator.Generate(package, namespacePrefix: null);
+
+        Assert.DoesNotContain(result.Gaps, g => g.IsBlocking);
+        Assert.Contains(result.Gaps, g => !g.IsBlocking && g.Reason.Contains("2 independent source-to-destination chains"));
+        var classFile = Assert.Single(result.Files, f => f.RelativePath == "SyntheticTwoIndependentChains.cs");
+        Assert.Contains("chain-a", classFile.Content + string.Join("", result.Files.Select(f => f.Content)));
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(classFile.Content, @"new FlatFileBulkSink<").Count);
+    }
+
+    [Fact]
+    public void Generate_ResolvesADataConversionOnAConditionalSplitBranch_ForThatBranchOnly()
+    {
+        // SyntheticCondSplitBranchDconv.dtsx: only the "Late" branch converts CustomerIdText ->
+        // CustomerId_i4; "Early" goes straight to its destination. Row-for-row against dtexec.
+        var package = LoadSyntheticFixture("SyntheticCondSplitBranchDconv.dtsx");
+
+        var result = PackageGenerator.Generate(package, namespacePrefix: null);
+
+        Assert.DoesNotContain(result.Gaps, g => g.IsBlocking);
+        // The conversion lives in a per-component holder (Mapping/LateConversion.cs); only the
+        // "Late" branch has one, and its transform reads the converted column from it.
+        var late = Assert.Single(result.Files, f => f.RelativePath == "Mapping/CSPLIT_Id_Late.cs");
+        Assert.Contains("CustomerId_i4 = ", late.Content);
+        Assert.Contains(".CustomerId_i4(row)", late.Content);
+        var early = Assert.Single(result.Files, f => f.RelativePath == "Mapping/CSPLIT_Id_Early.cs");
+        Assert.DoesNotContain("CustomerId_i4", early.Content);
+    }
+
+    [Fact]
+    public void Generate_WiresAnAggregateWithNoGroupBy_AsOneGroupEmittedEvenForEmptyInput()
+    {
+        // SyntheticAggregateNoGroupBy.dtsx (CountAll + Count, no GroupBy). Measured against dtexec
+        // and the generated exe: 3 rows -> (3, 2); empty input -> still one row (0, 0).
+        var package = LoadSyntheticFixture("SyntheticAggregateNoGroupBy.dtsx");
+
+        var result = PackageGenerator.Generate(package, namespacePrefix: null);
+
+        Assert.DoesNotContain(result.Gaps, g => g.IsBlocking);
+        var classFile = Assert.Single(result.Files, f => f.RelativePath == "SyntheticAggregateNoGroupBy.cs");
+        Assert.Contains("AccumulatingAggregateRowSource<", classFile.Content);
+        Assert.Contains("emitWhenEmpty: true", classFile.Content);
+        Assert.Contains("_GroupKey", classFile.Content);
+    }
+
+    [Fact]
+    public void Generate_WritesAFlatFileDestinationsLiteralHeader_BeforeTheColumnNamesRow()
+    {
+        // SyntheticFlatFileHeader.dtsx, three flows. Byte-compared against a real dtexec run: the
+        // literal Header + row delimiter come first, then (flow B) the column-names row; flow C
+        // (Overwrite=false) repeats the header on every appended run.
+        var package = LoadSyntheticFixture("SyntheticFlatFileHeader.dtsx");
+
+        var result = PackageGenerator.Generate(package, namespacePrefix: null);
+
+        Assert.DoesNotContain(result.Gaps, g => g.IsBlocking);
+        var classFile = Assert.Single(result.Files, f => f.RelativePath == "SyntheticFlatFileHeader.cs");
+        Assert.Contains("\"HDR|A\\r\\n\"", classFile.Content);
+        Assert.Contains("\"HDR|B\\r\\nID,Name\\r\\n\"", classFile.Content);
+        Assert.Contains("\"HDR|C\\r\\n\"", classFile.Content);
+    }
+
+    [Fact]
+    public void Generate_TreatsAnUnconnectedConditionalSplitOutput_AsADiscardedBranch()
+    {
+        // SyntheticConditionalSplitDiscard.dtsx: the default output is left unconnected (the real
+        // client "drop these rows" pattern). Verified against dtexec and the generated exe: both
+        // load exactly the rows matching the one case and drop the rest.
+        var package = LoadSyntheticFixture("SyntheticConditionalSplitDiscard.dtsx");
+
+        var result = PackageGenerator.Generate(package, namespacePrefix: null);
+
+        Assert.DoesNotContain(result.Gaps, g => g.IsBlocking);
+        Assert.Contains(result.Gaps, g => !g.IsBlocking && g.Reason.Contains("output 'Discard' is not connected"));
+        var classFile = Assert.Single(result.Files, f => f.RelativePath == "SyntheticConditionalSplitDiscard.cs");
+        // Index alignment: the case is branch 0, the discard is branch 1 (the router's default).
+        Assert.Contains("new DiscardBranch<", classFile.Content);
+        Assert.Contains("\"Discard\")", classFile.Content);
+        Assert.Single(result.Files, f => f.RelativePath == "Model/SyntheticHighValue.cs");
+    }
+
+    [Fact]
     public void Generate_WiresAConditionalSplit_IntoProgramCsWithOneBranchPerDestination()
     {
         // SyntheticConditionalSplit.dtsx: OLE DB Source -> Derived Column (LoadedAtUtc) ->
@@ -1911,6 +1999,50 @@ public class PackageGeneratorTests
     }
 
     [Fact]
+    public void Generate_WiresAUnionSide_ThatIsSortDistinctOverANestedUnion_WithARowCount()
+    {
+        // SyntheticHeadAndData.dtsx: Header + (DI + IE -> Union Data -> Sort(Distinct, alias "Data") -> Row Count)
+        // -> Union All -> Flat File Destination, the shape of an export package's "head and data" flow. Run
+        // against .\SQLFORPOC_2022 it wrote HEADER, then the distinct lines sorted; dtexec cannot load a
+        // two-input Union All fixture (a known, unresolved object-model quirk), so that is checked by the
+        // expected SSIS semantics rather than a dtexec diff.
+        var package = LoadSyntheticFixture("SyntheticHeadAndData.dtsx");
+
+        var result = PackageGenerator.Generate(package, namespacePrefix: null);
+
+        Assert.DoesNotContain(result.Gaps, g => g.IsBlocking);
+        var content = Assert.Single(result.Files, f => f.RelativePath == "SyntheticHeadAndData.cs").Content;
+        Assert.Contains("new DistinctRowSource<UnionDataRow, string>(\"Distinct\"", content);
+        Assert.Contains("new MappedRowSource<UnionDataRow, UnionAllRow>(", content);
+        Assert.Contains("new CountingRowSource<UnionAllRow>(", content);
+        Assert.Contains("\"User::RowCounter\"", content);
+        Assert.Contains("new ConcatenatingRowSource<UnionAllRow>(\"Union All\", [", content);
+    }
+    [Fact]
+    public void Generate_WiresAScriptComponentSource_AsASeamFeedingAFlatFileDestination()
+    {
+        // SyntheticScriptComponentSource.dtsx: a Script Component with NO input ("Footer Row") feeding a
+        // Flat File Destination, like an export package's footer. The script's logic is never translated:
+        // the source is a Tier-2 seam (a blocking SCRIPT-COLUMN gap plus a TEST-ORACLE companion) on a
+        // generated IRowSource class, reading the shared PackageVariables. Run for real against
+        // .\SQLFORPOC_2022 once filled: one line "**** FOOTER ****" + the count left-padded + "0001",
+        // appended (not overwritten) on a second run.
+        var package = LoadSyntheticFixture("SyntheticScriptComponentSource.dtsx");
+
+        var result = PackageGenerator.Generate(package, namespacePrefix: null);
+
+        Assert.Contains(result.Gaps, g => g.IsBlocking && g.Kind == Ssis.Extract.Model.Analysis.GapKind.ScriptComponentColumn
+            && g.Reason.Contains("IEnumerable<DFT_FooterScriptRow> FooterRow(PackageVariables variables)", StringComparison.Ordinal));
+        Assert.Contains(result.Gaps, g => !g.IsBlocking && g.Kind == Ssis.Extract.Model.Analysis.GapKind.TestOracle);
+        var source = Assert.Single(result.Files, f => f.RelativePath == "Script/FooterRowScriptSource.cs").Content;
+        Assert.Contains("public sealed partial class FooterRowScriptSource(PackageVariables variables) : IRowSource<DFT_FooterScriptRow>", source);
+        Assert.Contains("private partial IEnumerable<DFT_FooterScriptRow> FooterRow(PackageVariables variables);", source);
+        Assert.Contains("public string Footer { get; set; } = \"\";", Assert.Single(result.Files, f => f.RelativePath == "Script/DFT_FooterScriptRow.cs").Content);
+        var package_ = Assert.Single(result.Files, f => f.RelativePath.EndsWith("SyntheticScriptComponentSource.cs", StringComparison.Ordinal)).Content;
+        Assert.Contains("new FooterRowScriptSource(packageVariables)", package_);
+        Assert.Contains("using SyntheticScriptComponentSource.Script;", package_);
+    }
+    [Fact]
     public void Generate_WiresAnScdFlow_WithACompositeBusinessKey()
     {
         // SyntheticScdCompositeKey.dtsx (Phase 4 of the gap-audit plan,
@@ -2020,7 +2152,7 @@ public class PackageGeneratorTests
         // as every other SqlCommand-sourced flow's own test), the unresolved-auth-mode fallback
         // (this fixture's own connection manager carries no auth info), and Notification. None
         // of them is about the Sort itself, confirming it generated with zero gaps of its own.
-        Assert.Equal(4, result.Gaps.Count);
+        Assert.Equal(3, result.Gaps.Count);
         Assert.Contains(result.Gaps, g => g.Location == "SyntheticStandaloneSort.Notification");
     }
 
@@ -2053,7 +2185,7 @@ public class PackageGeneratorTests
         // Generate_WrapsBothSidesInConcatenatingRowSource_ForAGenuinelyMultiSourceUnionAll below)
         // the no-starter-test-coverage advisory every GenerateUnionFlow-shaped flow now gets.
         // None of them is about the Merge/interleave logic itself.
-        Assert.Equal(5, result.Gaps.Count);
+        Assert.Equal(4, result.Gaps.Count);
         Assert.Contains(result.Gaps, g => g.Location == "SyntheticMergeInterleaveProbe.Notification");
     }
 
@@ -2084,7 +2216,7 @@ public class PackageGeneratorTests
         // at all (its own UnionFlowSource matches neither the generic SQL/Excel source-test
         // loop's type checks nor csvSampleCandidates, and ComponentTestEmitter has no
         // Union-specific test method the way Merge Join gets its own mapper test).
-        Assert.Equal(5, result.Gaps.Count);
+        Assert.Equal(4, result.Gaps.Count);
         Assert.Contains(result.Gaps, g => g.Location == "SyntheticUnionTwoSources.Notification");
         var testOracleGap = Assert.Single(result.Gaps, g => g.Kind == GapKind.TestOracle);
         Assert.False(testOracleGap.IsBlocking);

@@ -105,6 +105,7 @@ public static class PackageClassEmitter
         SqlFlowSource sql => sql.SecondaryConnectionManagerName is null,
         MergeJoinFlowSource mj => SourceNeedsUow(mj.LeftSource) || SourceNeedsUow(mj.RightSource),
         UnionFlowSource union => union.Sides.Any(SourceNeedsUow),
+        NestedUnionSideFlowSource nested => SourceNeedsUow(nested.Inner),
         AggregateFlowSource agg => SourceNeedsUow(agg.InnerSource),
         LookupNoMatchFilteredFlowSource noMatch => SourceNeedsUow(noMatch.InnerSource),
         BatchedLookupPrefetchFlowSource prefetch => SourceNeedsUow(prefetch.InnerSource),
@@ -224,6 +225,7 @@ public static class PackageClassEmitter
         var usesCsv = allSources.Any(s => s is CsvFlowSource or FixedWidthFlowSource) || dataFlowLoops.Count > 0 || forLoops.Count > 0;
         var usesExcel = allSources.Any(s => s is ExcelFlowSource);
         var usesXml = allSources.Any(s => s is XmlFlowSource);
+        var usesScriptSource = allSources.Any(s => s is ScriptFlowSource);
         var usesSql = allSources.Any(s => s is SqlFlowSource or MergeJoinFlowSource or AggregateFlowSource or UnionFlowSource or LookupNoMatchFilteredFlowSource);
         // SqlBulkSink<T>/BulkCopyOptions (both Etl.Core.Data) are now constructed DIRECTLY inside
         // whatever method needs them -- unlike the old DI-registration-lambda design, where
@@ -484,6 +486,25 @@ public static class PackageClassEmitter
                     w.Line($"{assignPrefix}new XmlRowSource<{rowTypeName}>({Str(xmlSource.ComponentName)}, {opts}, {rowTypeName}Reader.Read, Files());");
                     break;
                 }
+                case NestedUnionSideFlowSource nestedSide:
+                {
+                    var sorted = nestedSide.Distinct
+                        ? $"new DistinctRowSource<{nestedSide.InnerRowTypeName}, {nestedSide.KeyClrType}>({Str(nestedSide.ComponentName)}, {NestedCall(nestedSide.Inner)}, row => row.{PackageGenerator.SanitizeIdentifier(nestedSide.KeyProperty)}, Comparer<{nestedSide.KeyClrType}>.Default)"
+                        : $"new SortingRowSource<{nestedSide.InnerRowTypeName}, {nestedSide.KeyClrType}>({Str(nestedSide.ComponentName)}, {NestedCall(nestedSide.Inner)}, row => row.{PackageGenerator.SanitizeIdentifier(nestedSide.KeyProperty)}, Comparer<{nestedSide.KeyClrType}>.Default)";
+                    var assignments = string.Join(", ", nestedSide.ColumnMap.Select(m =>
+                        $"{PackageGenerator.SanitizeIdentifier(m.OuterProperty)} = row.{PackageGenerator.SanitizeIdentifier(m.InnerProperty)}"));
+                    var mapped = $"new MappedRowSource<{nestedSide.InnerRowTypeName}, {nestedSide.OuterRowTypeName}>({Str(nestedSide.ComponentName)}, {sorted}, row => new {nestedSide.OuterRowTypeName} {{ {assignments} }})";
+                    var counted = nestedSide.CountVariableName is { } countVariable
+                        ? $"new CountingRowSource<{nestedSide.OuterRowTypeName}>({Str(nestedSide.ComponentName + ".RowCount")}, {mapped}, packageVariables, {Str(countVariable)})"
+                        : mapped;
+                    w.Line($"{assignPrefix}{counted};");
+                    break;
+                }
+                case ScriptFlowSource scriptSource:
+                {
+                    w.Line($"{assignPrefix}new {scriptSource.ClassName}(packageVariables);");
+                    break;
+                }
                 case MergeJoinFlowSource mj:
                 {
                     var joinHelper = mergeJoinHelperBase;
@@ -537,10 +558,13 @@ public static class PackageClassEmitter
                     // GroupBy column keeps the same name through the aggregation -- see
                     // AggregateGroupByFieldSpec's own construction). Both routes sanitize bare, at
                     // each use, per PackageGenerator.SanitizeIdentifier's own doc comment.
-                    var keyClrType = isCompositeKey
+                    // No GroupBy column (2026-12): the whole input is one group, keyed by a constant
+                    // int 0, and the source emits that one group even for an empty input.
+                    var noGroupBy = agg.GroupByColumns.Count == 0;
+                    var keyClrType = noGroupBy ? "int" : isCompositeKey
                         ? $"({string.Join(", ", agg.GroupByColumns.Select(g => $"{g.ClrType} {PackageGenerator.SanitizeIdentifier(g.OutputPropertyName)}"))})"
                         : agg.GroupByColumns[0].ClrType;
-                    var keySelector = agg.LookupKey is { } lk
+                    var keySelector = noGroupBy ? "0" : agg.LookupKey is { } lk
                         ? $"{lookupFieldNames[lk.LookupVariableName]}[row.{PackageGenerator.SanitizeIdentifier(lk.JoinInputPropertyName)}].{PackageGenerator.SanitizeIdentifier(lk.ReferenceColumnName)}"
                         : isCompositeKey
                             ? $"({string.Join(", ", agg.GroupByColumns.Select(g => $"row.{PackageGenerator.SanitizeIdentifier(g.OutputPropertyName)}"))})"
@@ -562,7 +586,8 @@ public static class PackageClassEmitter
                     }
                     w.Line($"() => new {accumulatorName}(),");
                     w.Line("(acc, r) => { acc.Add(r); return acc; },");
-                    w.Line("(key, acc) => acc.ToRow(key));");
+                    w.Line(noGroupBy ? "(key, acc) => acc.ToRow(key),"  : "(key, acc) => acc.ToRow(key));");
+                    if (noGroupBy) w.Line("emitWhenEmpty: true);");
                     w.Dedent();
                     break;
                 }
@@ -655,6 +680,9 @@ public static class PackageClassEmitter
                 case UnionFlowSource union:
                     foreach (var side in union.Sides)
                         EnsureNestedSourceMethod(side, union.RowTypeName);
+                    break;
+                case NestedUnionSideFlowSource nestedSide:
+                    EnsureNestedSourceMethod(nestedSide.Inner, nestedSide.InnerRowTypeName);
                     break;
                 case AggregateFlowSource agg:
                     EnsureNestedSourceMethod(agg.InnerSource, agg.SourceRowTypeName);
@@ -789,10 +817,11 @@ public static class PackageClassEmitter
             if (plainAggregate is not null)
             {
                 var isComposite = plainAggregate.GroupByColumns.Count > 1;
-                var keyClr = isComposite
+                var helperNoGroupBy = plainAggregate.GroupByColumns.Count == 0;
+                var keyClr = helperNoGroupBy ? "int" : isComposite
                     ? $"({string.Join(", ", plainAggregate.GroupByColumns.Select(g => $"{g.ClrType} {PackageGenerator.SanitizeIdentifier(g.OutputPropertyName)}"))})"
                     : plainAggregate.GroupByColumns[0].ClrType;
-                var keyExpr = isComposite
+                var keyExpr = helperNoGroupBy ? "0" : isComposite
                     ? $"({string.Join(", ", plainAggregate.GroupByColumns.Select(g => $"row.{PackageGenerator.SanitizeIdentifier(g.OutputPropertyName)}"))})"
                     : $"row.{PackageGenerator.SanitizeIdentifier(plainAggregate.GroupByColumns[0].OutputPropertyName)}";
                 componentMethods.OpenBlock($"internal static {keyClr} {name}_GroupKey({plainAggregate.SourceRowTypeName} row)");
@@ -847,7 +876,12 @@ public static class PackageClassEmitter
             }
 
             var isSqlSink = sink is SqlFlowSink;
-            if (isSqlSink && sqlSinkMethodByComponent.TryGetValue(sink.ComponentName, out var existingName)) return existingName;
+            // Keyed by component name AND entity: the same destination reached through several
+            // branches shares one method, but two different flows that each keep SSIS's default
+            // "OLE DB Destination" name write DIFFERENT tables and must not share one (2026-12 --
+            // the first flow's table would silently win and the second would not compile).
+            var sinkKey = sink.ComponentName + "\u0001" + entityName;
+            if (isSqlSink && sqlSinkMethodByComponent.TryGetValue(sinkKey, out var existingName)) return existingName;
             var name = Reserve(request.Naming is null ? PackageGenerator.SanitizeIdentifier(sink.ComponentName) : DomainDestinationName(sink.ComponentName, entityName));
             var signature = MethodSignatures.ForSink(name, entityName);
             EmitTrace(componentMethods, null, sink.ComponentName, SinkComponentKind(sink));
@@ -856,7 +890,7 @@ public static class PackageClassEmitter
             componentMethods.CloseBlock();
             componentMethods.Blank();
             inventory.Add(new ComponentMethodEntry("Sink", sink.ComponentName, name, signature, EntityName: entityName));
-            if (isSqlSink) sqlSinkMethodByComponent[sink.ComponentName] = name;
+            if (isSqlSink) sqlSinkMethodByComponent[sinkKey] = name;
             return name;
         }
 
@@ -1030,6 +1064,13 @@ public static class PackageClassEmitter
                     {
                         var branch = splitStep.Branches[i];
                         var comma = i < splitStep.Branches.Count - 1 ? "," : "";
+                        if (branch.Discarded)
+                        {
+                            // An unconnected split output: SSIS drops these rows. Kept in the list so
+                            // the router's branch index still lines up.
+                            splitBranches.Line($"new DiscardBranch<{splitStep.RowTypeName}>({Str(branch.OutputName)}){comma}");
+                            continue;
+                        }
                         // Constructed directly, not resolved by type -- two or more branches CAN
                         // share EntityName (a Union All remerge), in which case they'd all close
                         // over the same generic transform registration if this were DI-resolved;
@@ -1688,6 +1729,7 @@ public static class PackageClassEmitter
         if (usesSql) w2.Line($"using {ns}.Sql;");
         if (usesExcel) w2.Line($"using {ns}.Excel;");
         if (usesXml) w2.Line($"using {ns}.Xml;");
+        if (usesScriptSource) w2.Line($"using {ns}.Script;");
         if (usesMapping) w2.Line($"using {ns}.Mapping;");
         if (usesScriptTasks) w2.Line($"using {ns}.ScriptTasks;");
         w2.Line($"using {ns}.Model;");

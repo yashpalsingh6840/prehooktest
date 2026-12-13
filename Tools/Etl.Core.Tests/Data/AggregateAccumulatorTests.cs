@@ -243,4 +243,25 @@ public class AggregateAccumulatorTests
         Assert.Equal(3, projectCalls);
         Assert.Equal("agg", source.Name);
     }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 1)]
+    public async Task AccumulatingAggregate_EmitsOneSeededRowForEmptyInput_OnlyWhenAsked(bool emitWhenEmpty, int expectedRows)
+    {
+        // Measured against SSIS: an Aggregate with no GroupBy column still emits one row (CountAll = 0)
+        // for an empty input; a grouped Aggregate emits nothing.
+        var source = new AccumulatingAggregateRowSource<Item, int, CountAll, long>(
+            "agg", new ListSource<Item>([]), _ => 0,
+            () => new CountAll(),
+            (acc, _) => { acc.Add(); return acc; },
+            (_, acc) => acc.Value,
+            emitWhenEmpty: emitWhenEmpty);
+
+        var result = new List<long>();
+        await foreach (var row in source.ReadAsync(CancellationToken.None)) result.Add(row);
+
+        Assert.Equal(expectedRows, result.Count);
+        if (emitWhenEmpty) Assert.Equal(0L, Assert.Single(result));
+    }
 }

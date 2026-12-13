@@ -47,6 +47,27 @@ public sealed record ExcelFlowSource(string ComponentName, string FileSourceKey,
 /// <c>Etl.Core.Xml.XmlRowSource</c>'s own doc comment for exactly how that's matched.</summary>
 public sealed record XmlFlowSource(string ComponentName, string FileSourceKey, string RowElementName) : FlowSourceSpec(ComponentName);
 
+/// <summary>A Script Component acting as a source (no input) -- rows come from a hand-written seam on
+/// <see cref="ClassName"/> (see <c>ScriptSourceEmitter</c>). Constructed with the package's shared
+/// <c>PackageVariables</c>, so the script can read what an earlier step stored.</summary>
+public sealed record ScriptFlowSource(string ComponentName, string ClassName) : FlowSourceSpec(ComponentName);
+
+/// <summary>A Union side that is Sort over ANOTHER Union -- Union(Header, Sort-distinct(Union(A, B))).
+/// <see cref="Inner"/> yields <see cref="InnerRowTypeName"/> rows; they are sorted by
+/// <see cref="KeyProperty"/> (dropping duplicate keys when <see cref="Distinct"/>), reshaped into the
+/// OUTER union's row type via <see cref="ColumnMap"/>, and, when <see cref="CountVariableName"/> is
+/// set, counted into that package variable (the Row Count sitting after the Sort).</summary>
+public sealed record NestedUnionSideFlowSource(
+    string ComponentName,
+    FlowSourceSpec Inner,
+    string InnerRowTypeName,
+    string OuterRowTypeName,
+    bool Distinct,
+    string KeyClrType,
+    string KeyProperty,
+    IReadOnlyList<(string OuterProperty, string InnerProperty)> ColumnMap,
+    string? CountVariableName) : FlowSourceSpec(ComponentName);
+
 /// <summary>A Merge Join: two independent underlying sources (each itself a
 /// <see cref="CsvFlowSource"/>/<see cref="SqlFlowSource"/>, resolved exactly like a
 /// single-source flow's own), combined by a generated <c>Etl.Core.Data.MergeJoinRowSource</c>
@@ -292,7 +313,8 @@ public sealed record LookupPreload(
 /// <summary>One branch of a generated Conditional Split step -- its own (RowType, EntityName)
 /// transform pair, same naming convention EntityEmitter/TransformEmitter use for a
 /// single-destination flow, just once per branch instead of once per flow.</summary>
-public sealed record ProgramConditionalSplitBranch(string OutputName, string EntityName, string TransformClassName, string? DestinationComponentName = null);
+public sealed record ProgramConditionalSplitBranch(string OutputName, string EntityName, string TransformClassName, string? DestinationComponentName = null,
+    bool Discarded = false);
 
 /// <summary>One entry in a package's step sequence, in execution order -- a data flow, an
 /// Execute SQL Task or File System Task, or a Conditional Split (one source routed to N branches,

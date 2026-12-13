@@ -212,7 +212,8 @@ public static partial class DtsxPackageReader
 
     private static ExecutableSpec ReadExecutable(XElement exEl, Dictionary<string, string> cmDtsIdToName, Dictionary<string, string> cmRefIdToName, CoverageAccumulator coverage)
     {
-        var executableType = exEl.Attr(Dts + "ExecutableType") ?? exEl.Attr(Dts + "CreationName") ?? "Unknown";
+        var executableType = LegacyExecutableTypes.Normalize(
+            exEl.Attr(Dts + "ExecutableType") ?? exEl.Attr(Dts + "CreationName") ?? "Unknown");
         var refId = exEl.Attr(Dts + "refId") ?? "";
 
         var propertyExpressions = exEl.Elements(Dts + "PropertyExpression")
@@ -984,7 +985,7 @@ public static partial class DtsxPackageReader
     [GeneratedRegex(@"(Password|Pwd)\s*=\s*[^;]*", RegexOptions.IgnoreCase)]
     private static partial Regex PasswordPattern();
 
-    private static string RedactConnectionString(string raw) => PasswordPattern().Replace(raw, "$1=***");
+    internal static string RedactConnectionString(string raw) => PasswordPattern().Replace(raw, "$1=***");
 
     /// <summary><paramref name="isExcel"/>: an EXCEL connection manager's own "Data Source" key
     /// is always the workbook file path (confirmed real from RBC_Demo_ETL's own CM_EXCEL_Drip:
@@ -995,7 +996,7 @@ public static partial class DtsxPackageReader
     /// with <see cref="ParsedConnectionString.FilePath"/> additionally populated from the same
     /// "Data Source" value codegen's file-source machinery (<c>BuildFileSourceEntry</c>) already
     /// expects, so no separate Excel-specific path-resolution code was needed there.</summary>
-    private static ParsedConnectionString ParseConnectionString(string raw, bool isFlatFileLike, bool isExcel = false)
+    internal static ParsedConnectionString ParseConnectionString(string raw, bool isFlatFileLike, bool isExcel = false)
     {
         if (isFlatFileLike || !raw.Contains('='))
         {

@@ -1173,7 +1173,7 @@ public static partial class PackageGenerator
             {
                 if (!sourceMethodByRowType.TryGetValue(spec.RowTypeName, out var sourceMethodName)) continue;
                 var needsIntegration = RequiresIntegrationForDirectInvocation(spec.Source);
-                var branches = spec.Branches.Select(b => (b.OutputName, b.TransformClassName, b.EntityName)).ToList();
+                var branches = spec.Branches.Select(b => (b.OutputName, b.TransformClassName, b.EntityName, b.Discarded)).ToList();
                 var dataFlowTest = ComponentTestEmitter.EmitConditionalSplitDataFlowTest(
                     $"{package.ObjectName}.Tests", ns, flow.TaskName,
                     sourceMethodName, FlowSourceNeedsUow(spec.Source), RowTypeNamespaceFor(spec.Source, ns), spec.RowTypeName,
@@ -1186,9 +1186,29 @@ public static partial class PackageGenerator
                         : "reconstructs the flow's real source/router/branches (Tier-A sample data) and asserts at least one row was bulk-inserted across at least one branch -- proves the whole pipeline composes correctly, not just its isolated pieces.");
             }
 
+            // A package whose only sinks are files (e.g. an export to a flat file) has no SQL
+            // destination to read the auth mode from -- the connection it actually uses is its
+            // SQL SOURCE's. Fall back to that before giving up.
             if (ctx.AuthMode is null)
             {
-                gaps.Add(new GenerationGap(package.ObjectName, "could not resolve the target connection manager's auth mode -- defaulting to Windows auth in the generated appsettings.json; verify manually"));
+                foreach (var f in plan.Flows)
+                {
+                    foreach (var src in f.Pipeline.Components.Where(SourceInfo.IsSqlSource))
+                    {
+                        var srcCm = SourceInfo.ConnectionName(src);
+                        if (srcCm is null || FindConnectionManager(package, srcCm) is not { Parsed: { } p }) continue;
+                        (ctx.AuthMode, ctx.UserId, ctx.TargetServer, ctx.TargetDatabase) = p.AuthMode == "SqlLogin"
+                            ? ("SqlServer", p.UserId, p.Server, p.Database)
+                            : ("Windows", null, p.Server, p.Database);
+                        break;
+                    }
+                    if (ctx.AuthMode is not null) break;
+                }
+            }
+
+            if (ctx.AuthMode is null)
+            {
+                gaps.Add(new GenerationGap(package.ObjectName, "could not resolve the target connection manager's auth mode -- defaulting to Windows auth in the generated appsettings.json; set TargetDatabase:AuthMode/UserId and supply the password via user secrets or an environment variable", IsBlocking: false));
                 ctx.AuthMode = "Windows";
             }
 
@@ -1802,7 +1822,7 @@ public static partial class PackageGenerator
                     EmitSeams: ctx.EmitSeams,
                     MappingNamespace: $"{ctx.Namespace}.Mapping",
                     TransformClassName: transformClassName,
-                    RowTypeNamespace: programSource is CsvFlowSource or FixedWidthFlowSource ? $"{ctx.Namespace}.Csv" : programSource is ExcelFlowSource ? $"{ctx.Namespace}.Excel" : programSource is XmlFlowSource ? $"{ctx.Namespace}.Xml" : $"{ctx.Namespace}.Sql",
+                    RowTypeNamespace: programSource is CsvFlowSource or FixedWidthFlowSource ? $"{ctx.Namespace}.Csv" : programSource is ExcelFlowSource ? $"{ctx.Namespace}.Excel" : programSource is XmlFlowSource ? $"{ctx.Namespace}.Xml" : programSource is ScriptFlowSource ? $"{ctx.Namespace}.Script" : $"{ctx.Namespace}.Sql",
                     RowTypeName: rowTypeName,
                     EntityNamespace: $"{ctx.Namespace}.Model",
                     EntityName: entityName,
@@ -1841,7 +1861,7 @@ public static partial class PackageGenerator
                         TestNamespace: $"{ctx.Package.ObjectName}.Tests",
                         TransformClassName: transformClassName,
                         MappingNamespace: $"{ctx.Namespace}.Mapping",
-                        RowTypeNamespace: programSource is CsvFlowSource or FixedWidthFlowSource ? $"{ctx.Namespace}.Csv" : programSource is ExcelFlowSource ? $"{ctx.Namespace}.Excel" : programSource is XmlFlowSource ? $"{ctx.Namespace}.Xml" : $"{ctx.Namespace}.Sql",
+                        RowTypeNamespace: programSource is CsvFlowSource or FixedWidthFlowSource ? $"{ctx.Namespace}.Csv" : programSource is ExcelFlowSource ? $"{ctx.Namespace}.Excel" : programSource is XmlFlowSource ? $"{ctx.Namespace}.Xml" : programSource is ScriptFlowSource ? $"{ctx.Namespace}.Script" : $"{ctx.Namespace}.Sql",
                         RowTypeName: rowTypeName,
                         EntityNamespace: $"{ctx.Namespace}.Model",
                         EntityName: entityName,
@@ -1936,6 +1956,7 @@ public static partial class PackageGenerator
         XmlFlowSource => true,
         MergeJoinFlowSource mj => RequiresIntegrationForDirectInvocation(mj.LeftSource) || RequiresIntegrationForDirectInvocation(mj.RightSource),
         UnionFlowSource union => union.Sides.Any(RequiresIntegrationForDirectInvocation),
+        NestedUnionSideFlowSource nested => RequiresIntegrationForDirectInvocation(nested.Inner),
         AggregateFlowSource agg => RequiresIntegrationForDirectInvocation(agg.InnerSource),
         _ => false,
     };
@@ -1956,6 +1977,7 @@ public static partial class PackageGenerator
         CsvFlowSource or FixedWidthFlowSource => $"{ns}.Csv",
         ExcelFlowSource => $"{ns}.Excel",
         XmlFlowSource => $"{ns}.Xml",
+        ScriptFlowSource => $"{ns}.Script",
         _ => $"{ns}.Sql",
     };
 
@@ -2281,6 +2303,15 @@ public static partial class PackageGenerator
             return (rowTypeName, xmlFlowSource);
         }
 
+        if (flow.ScriptSource is { } scriptSource)
+        {
+            var rowTypeName = rowTypeBaseName + "ScriptRow";
+            var emitted = ScriptSourceEmitter.Emit($"{ns}.Script", rowTypeName, scriptSource);
+            Merge(files, gaps, emitted);
+            if (emitted.Files.Count == 0) return null; // ScriptSourceEmitter already added the reason
+            return (rowTypeName, new ScriptFlowSource(scriptSource.Name, ScriptSourceEmitter.ClassName(scriptSource.Name)));
+        }
+
         gaps.Add(new GenerationGap(flow.TaskName, "no Flat File Source, OLE DB Source, ADO NET Source, Excel Source, or XML Source (with a resolvable connection manager) found -- only [Flat File Source|OLE DB Source|ADO NET Source|Excel Source|XML Source] -> [Derived Column] -> [OLE DB Destination|ADO NET Destination] is supported yet"));
         return null;
     }
@@ -2536,6 +2567,78 @@ public static partial class PackageGenerator
     /// against that one shared row type (this round's own scope trim: SQL-sourced sides only,
     /// see <c>UnionPlan</c>'s own doc comment).
     /// </summary>
+    /// <summary>One side of a Merge/UnionAll: a plain SQL source, or -- when the side is Sort over another
+    /// Union -- the nested wrapper that sorts (dropping duplicate keys for "Remove rows with duplicate sort
+    /// values"), reshapes into this union's row type and counts. Recursive: the inner union's own sides are
+    /// built the same way, each emitting its own row type and reader.</summary>
+    private static FlowSourceSpec? BuildUnionSideSource(
+        PackageSpec package, string ns, PipelineComponentSpec destination, UnionSideSource side, string outerRowTypeName,
+        List<GeneratedFile> files, List<GenerationGap> gaps)
+    {
+        if (side.NestedUnion is not { } nested)
+            return BuildSqlFlowSource(package, side.SourceComponent.Name, side.SourceComponent, destination, gaps, side.ColumnAliases);
+
+        var sort = side.Sort!;
+        var innerRowType = SanitizeIdentifier(nested.Component.Name) + "Row";
+        var innerRowTypeResult = UnionEmitter.EmitRowType($"{ns}.Sql", innerRowType, nested.Component);
+        Merge(files, gaps, innerRowTypeResult);
+        if (innerRowTypeResult.Files.Count == 0) return null;
+        var innerReaderResult = UnionEmitter.EmitReader($"{ns}.Sql", innerRowType, nested.Component);
+        Merge(files, gaps, innerReaderResult);
+        if (innerReaderResult.Files.Count == 0) return null;
+
+        var innerSides = new List<FlowSourceSpec>();
+        foreach (var innerSide in nested.Sides)
+        {
+            var built = BuildUnionSideSource(package, ns, destination, innerSide, innerRowType, files, gaps);
+            if (built is null) return null;
+            innerSides.Add(built);
+        }
+
+        string? innerKeyProperty = null, innerKeyClr = null;
+        if (nested.IsSortedInterleave)
+        {
+            innerKeyProperty = nested.Sides[0].SortKey!.KeyColumnName;
+            innerKeyClr = nested.Sides[0].SortKey!.KeyClrType.ClrTypeName;
+        }
+        var innerSource = new UnionFlowSource(nested.Component.Name, nested.IsSortedInterleave, innerSides, innerRowType, innerKeyProperty, innerKeyClr);
+
+        // Sort output column -> the INPUT column it mirrors (its SortColumnId, a #{lineageId} reference):
+        // that input column's name is the inner union's own property.
+        string? InputNameFor(string outputColumnName)
+        {
+            var outCol = sort.Outputs.SelectMany(o => o.Columns).FirstOrDefault(c => c.Name == outputColumnName);
+            var raw = outCol?.Properties.FirstOrDefault(p => p.Name == "SortColumnId")?.Value;
+            if (raw is null) return null;
+            var lineage = raw.StartsWith("#{", StringComparison.Ordinal) && raw.EndsWith('}') ? raw[2..^1] : raw;
+            return sort.Inputs.SelectMany(i => i.Columns).FirstOrDefault(c => c.LineageId == lineage)?.CachedName;
+        }
+
+        var columnMap = new List<(string OuterProperty, string InnerProperty)>();
+        foreach (var (cachedName, outerName) in side.ColumnAliases)
+        {
+            var innerName = InputNameFor(cachedName);
+            if (innerName is null)
+            {
+                gaps.Add(new GenerationGap(side.SourceComponent.Name,
+                    $"Sort '{sort.Name}' output column '{cachedName}' could not be traced back to one of its own input columns -- not supported"));
+                return null;
+            }
+            columnMap.Add((outerName, innerName));
+        }
+
+        var keyInnerName = InputNameFor(side.SortKey!.KeyColumnName);
+        if (keyInnerName is null)
+        {
+            gaps.Add(new GenerationGap(side.SourceComponent.Name,
+                $"Sort '{sort.Name}' key column '{side.SortKey.KeyColumnName}' could not be traced back to one of its own input columns -- not supported"));
+            return null;
+        }
+
+        return new NestedUnionSideFlowSource(sort.Name, innerSource, innerRowType, outerRowTypeName, side.Distinct,
+            side.SortKey.KeyClrType.ClrTypeName, keyInnerName, columnMap, side.RowCount?.VariableName);
+    }
+
     private static ProgramFlowSpec? GenerateUnionFlow(
         PackageSpec package, string ns, DataFlowPlan flow, UnionPlan union,
         List<FileSourceEntryRequest> fileSourceEntries, List<GeneratedFile> files, List<DbContextEmitter.TableSpec> tables, HashSet<string> functionsUsed,
@@ -2572,9 +2675,9 @@ public static partial class PackageGenerator
         var sides = new List<FlowSourceSpec>();
         foreach (var side in union.Sides)
         {
-            var sqlSource = BuildSqlFlowSource(package, side.SourceComponent.Name, side.SourceComponent, flow.DestinationComponent, gaps, side.ColumnAliases);
-            if (sqlSource is null) return null; // BuildSqlFlowSource already added the reason
-            sides.Add(sqlSource);
+            var built = BuildUnionSideSource(package, ns, flow.DestinationComponent, side, rowTypeName, files, gaps);
+            if (built is null) return null; // already gapped
+            sides.Add(built);
         }
 
         Merge(files, gaps, EntityEmitter.Emit($"{ns}.Model", entityName, flow.DestinationComponent));
@@ -2675,10 +2778,11 @@ public static partial class PackageGenerator
         StorageMode storage = StorageMode.Local)
     {
         var flowBaseName = SanitizeIdentifier(flow.TaskName);
-        // Never null here: ConditionalSplitBranchPlan.Discarded is gated to Multicast only in
-        // ResolveBranch (a Conditional Split branch is always fatal-for-the-whole-flow if it
-        // can't resolve to a real destination -- that invariant is unchanged).
-        var defaultDestination = split.Branches[^1].Destination!;
+        // A Discarded branch (an unconnected split output, 2026-12) has no Destination and
+        // generates no entity/transform -- but it stays in the router's index space and in the
+        // step's branch list as a DiscardBranch, so SelectBranch's indices still line up.
+        // PlanConditionalSplit guarantees at least one live branch.
+        var defaultDestination = split.Branches.Last(b => !b.Discarded).Destination!;
 
         // Computed before ResolveFlowSource (unlike the single-destination path's own ordering
         // note doesn't apply here since there's no DerivedColumn-null gate before it in THIS
@@ -2689,10 +2793,25 @@ public static partial class PackageGenerator
         // SqlNullValueException on ID=2's NULL SignupDateText, not by a unit test.
         var nullableColumnNames = ResolveNullableColumnNames(flow);
 
+        // A Data Conversion on a split BRANCH (2026-12): its converted columns, and the raw columns
+        // feeding them, are nullable by construction exactly like the flow's shared upstream one
+        // (see ResolveNullableColumnNames) -- needed before the source row type is emitted.
+        var branchLineage = split.Branches.Any(b => b.DataConversions is { Count: > 0 }) ? LineageBuilder.Build(flow.Pipeline) : null;
+        foreach (var branchDc in split.Branches.SelectMany(b => b.DataConversions ?? []))
+        {
+            if (branchDc.DataConvert is not { } branchPayload) continue;
+            foreach (var col in branchPayload.Columns)
+            {
+                nullableColumnNames.Add(col.OutputColumnName);
+                var edge = branchLineage!.Edges.FirstOrDefault(e => e.Kind == "DataConversion" && e.ToColumnName == col.OutputColumnName);
+                if (edge is not null) nullableColumnNames.Add(edge.FromColumnName);
+            }
+        }
+
         var sourceResult = ResolveFlowSource(package, ns, naming, flowBaseName, flow, defaultDestination, fileSourceEntries, files, gaps, nullableColumnNames, csvSampleCandidates);
         if (sourceResult is null) return null;
         var (rowTypeName, programSource) = sourceResult.Value;
-        var rowTypeNamespace = programSource is CsvFlowSource or FixedWidthFlowSource ? $"{ns}.Csv" : programSource is ExcelFlowSource ? $"{ns}.Excel" : programSource is XmlFlowSource ? $"{ns}.Xml" : $"{ns}.Sql";
+        var rowTypeNamespace = programSource is CsvFlowSource or FixedWidthFlowSource ? $"{ns}.Csv" : programSource is ExcelFlowSource ? $"{ns}.Excel" : programSource is XmlFlowSource ? $"{ns}.Xml" : programSource is ScriptFlowSource ? $"{ns}.Script" : $"{ns}.Sql";
 
         // A split flow with neither a shared upstream Derived Column, a shared upstream Data
         // Conversion, nor any per-branch Derived Column (see ConditionalSplitBranchPlan.
@@ -2705,7 +2824,7 @@ public static partial class PackageGenerator
         // TransformEmitter already resolves that correctly via flow.DataConversion's own
         // convertedByName lookup (passed in below regardless of DerivedColumns.Count), this gate
         // just needs to stop rejecting the flow before that resolution ever runs.
-        if (flow.DerivedColumn is null && flow.DataConversion is null && split.Branches.All(b => b.DerivedColumns.Count == 0))
+        if (flow.DerivedColumn is null && flow.DataConversion is null && split.Branches.All(b => b.DerivedColumns.Count == 0 && b.DataConversions is not { Count: > 0 }))
         {
             // Wording matters here: the general "a direct-copy pipeline is not generated" gate was
             // REMOVED from the single-destination path (Excel Source round), so a message saying
@@ -2733,7 +2852,8 @@ public static partial class PackageGenerator
         var entityNames = new List<string>();
         foreach (var branch in split.Branches)
         {
-            var branchDestination = branch.Destination!; // never null -- see defaultDestination's own comment above
+            if (branch.Discarded) { entityNames.Add(""); continue; }
+            var branchDestination = branch.Destination!; // never null for a live branch
             if (!DestinationInfo.IsFastLoadConfigured(branchDestination))
             {
                 gaps.Add(new GenerationGap(flow.TaskName, $"Conditional Split branch '{branch.OutputName}': destination '{branchDestination.Name}' is not configured for fast load -- row-by-row insert generation is not supported yet"));
@@ -2756,7 +2876,12 @@ public static partial class PackageGenerator
         for (var i = 0; i < split.Branches.Count; i++)
         {
             var branch = split.Branches[i];
-            var branchDestination = branch.Destination!; // never null -- see defaultDestination's own comment above
+            if (branch.Discarded)
+            {
+                branches.Add(new ProgramConditionalSplitBranch(branch.OutputName, "", "", null, Discarded: true));
+                continue;
+            }
+            var branchDestination = branch.Destination!; // never null for a live branch
             var entityName = entityNames[i];
 
             // 1-to-1 component-to-function mapping round (2026-09), user-confirmed naming:
@@ -2778,6 +2903,10 @@ public static partial class PackageGenerator
             if (flow.DerivedColumn is not null) derivedColumns.Add(flow.DerivedColumn);
             derivedColumns.AddRange(branch.DerivedColumns);
 
+            var branchDataConversions = new List<PipelineComponentSpec>();
+            if (flow.DataConversion is not null) branchDataConversions.Add(flow.DataConversion);
+            if (branch.DataConversions is not null) branchDataConversions.AddRange(branch.DataConversions);
+
             var transformResult = TransformEmitter.Emit(new TransformRequest(
                 EmitSeams: emitSeams,
                 MappingNamespace: $"{ns}.Mapping",
@@ -2789,7 +2918,7 @@ public static partial class PackageGenerator
                 SsisFnNamespace: $"{ns}.Ssis",
                 Pipeline: flow.Pipeline,
                 DerivedColumns: derivedColumns,
-                DataConversions: flow.DataConversion is null ? [] : [flow.DataConversion],
+                DataConversions: branchDataConversions,
                 DestinationComponent: branchDestination,
                 NullableColumnNames: nullableColumnNames,
                 Holders: componentHolders));
@@ -2813,7 +2942,7 @@ public static partial class PackageGenerator
                 EntityName: entityName,
                 Pipeline: flow.Pipeline,
                 DerivedColumns: derivedColumns,
-                DataConversions: flow.DataConversion is null ? [] : [flow.DataConversion],
+                DataConversions: branchDataConversions,
                 DestinationComponent: branchDestination,
                 NullableColumnNames: nullableColumnNames));
             gaps.AddRange(branchTestResult.Gaps);
@@ -2910,7 +3039,7 @@ public static partial class PackageGenerator
             defaultIsFlatFile ? null : defaultDestination, fileSourceEntries, files, gaps, nullableColumnNames, csvSampleCandidates);
         if (sourceResult is null) return null;
         var (rowTypeName, programSource) = sourceResult.Value;
-        var rowTypeNamespace = programSource is CsvFlowSource or FixedWidthFlowSource ? $"{ns}.Csv" : programSource is ExcelFlowSource ? $"{ns}.Excel" : programSource is XmlFlowSource ? $"{ns}.Xml" : $"{ns}.Sql";
+        var rowTypeNamespace = programSource is CsvFlowSource or FixedWidthFlowSource ? $"{ns}.Csv" : programSource is ExcelFlowSource ? $"{ns}.Excel" : programSource is XmlFlowSource ? $"{ns}.Xml" : programSource is ScriptFlowSource ? $"{ns}.Script" : $"{ns}.Sql";
 
         // Phase A: validate every branch and resolve its entity name, without emitting anything
         // yet -- same convergence-detection shape as GenerateConditionalSplitFlow's own Phase A.
@@ -3128,7 +3257,7 @@ public static partial class PackageGenerator
         var sourceResult = ResolveFlowSource(package, ns, naming, flowBaseName, flow, defaultDestination, fileSourceEntries, files, gaps, nullableColumnNames, csvSampleCandidates);
         if (sourceResult is null) return null;
         var (rowTypeName, programSource) = sourceResult.Value;
-        var rowTypeNamespace = programSource is CsvFlowSource or FixedWidthFlowSource ? $"{ns}.Csv" : programSource is ExcelFlowSource ? $"{ns}.Excel" : programSource is XmlFlowSource ? $"{ns}.Xml" : $"{ns}.Sql";
+        var rowTypeNamespace = programSource is CsvFlowSource or FixedWidthFlowSource ? $"{ns}.Csv" : programSource is ExcelFlowSource ? $"{ns}.Excel" : programSource is XmlFlowSource ? $"{ns}.Xml" : programSource is ScriptFlowSource ? $"{ns}.Script" : $"{ns}.Sql";
 
         // P3.9a (F.6.7): under --naming domain the router takes the F.2 stripped name plus Router.
         var routerClassName = naming is null ? SanitizeIdentifier(pctSampling.Component.Name) + "SamplingRouter" : NamingService.SamplingRouterName(pctSampling.Component.Name);
@@ -3350,6 +3479,7 @@ public static partial class PackageGenerator
         var rowTypeNamespace = programSource is CsvFlowSource or FixedWidthFlowSource ? $"{ns}.Csv"
             : programSource is ExcelFlowSource ? $"{ns}.Excel"
             : programSource is XmlFlowSource ? $"{ns}.Xml"
+            : programSource is ScriptFlowSource ? $"{ns}.Script"
             : $"{ns}.Sql";
 
         // Every column the classifier reads -- the business key and each compared attribute -- has
@@ -5073,9 +5203,16 @@ public static partial class PackageGenerator
             return null;
         }
 
-        if (!string.IsNullOrEmpty(payload.Header))
+        // A literal Header (2026-12, measured against dtexec -- SyntheticFlatFileHeader.dtsx): SSIS
+        // writes the text, then the connection manager's row delimiter, ahead of everything else;
+        // when ColumnNamesInFirstDataRow is also set the column-names row follows it. With
+        // Overwrite=false the header is written again at the top of every appended run. Only
+        // measured for a Delimited format; a FixedWidth connection manager (whose row terminator is
+        // a synthetic trailing column) is left a gap rather than assumed to behave the same.
+        var hasLiteralHeader = !string.IsNullOrEmpty(payload.Header);
+        if (hasLiteralHeader && format.Format == "FixedWidth")
         {
-            gaps.Add(new GenerationGap(taskName, $"Flat File Destination '{destination.Name}' has a literal Header property set -- not supported yet, only the connection manager's own ColumnNamesInFirstDataRow header is generated"));
+            gaps.Add(new GenerationGap(taskName, $"Flat File Destination '{destination.Name}' has a literal Header property on a FixedWidth connection manager -- not supported yet (only a Delimited format was measured against SSIS)"));
             return null;
         }
 
@@ -5149,11 +5286,16 @@ public static partial class PackageGenerator
         // algorithm as a data row, just with column NAMES instead of values (FixedWidth is
         // already rejected above, so every column here is plain delimited).
         string? headerLine = null;
-        if (format.ColumnNamesInFirstDataRow == true)
+        if (hasLiteralHeader || format.ColumnNamesInFirstDataRow == true)
         {
             var header = new System.Text.StringBuilder();
-            foreach (var column in format.Columns)
-                header.Append(column.ObjectName).Append(column.ColumnDelimiterDecoded);
+            // The literal Header first, terminated by the row delimiter (the last column's own
+            // delimiter in a Delimited format).
+            if (hasLiteralHeader)
+                header.Append(payload.Header).Append(format.Columns.LastOrDefault()?.ColumnDelimiterDecoded ?? "\r\n");
+            if (format.ColumnNamesInFirstDataRow == true)
+                foreach (var column in format.Columns)
+                    header.Append(column.ObjectName).Append(column.ColumnDelimiterDecoded);
             headerLine = header.ToString();
         }
 

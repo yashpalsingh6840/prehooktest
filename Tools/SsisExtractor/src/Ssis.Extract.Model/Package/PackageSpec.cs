@@ -57,6 +57,10 @@ public sealed class PackageSpec
     public List<PackageConfigurationSpec> Configurations { get; init; } = [];
     public bool EnableConfigurations { get; init; }
 
+    /// <summary>Names of <see cref="Configurations"/> entries whose external file was found and applied by generate (not part of the extracted spec).</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public List<string> AppliedConfigurations { get; } = [];
+
     /// <summary>The package root's direct children -- the top of the control-flow tree (plan §4.5). Each node recurses via its own <see cref="ExecutableSpec.Children"/>.</summary>
     public List<ExecutableSpec> Executables { get; init; } = [];
 

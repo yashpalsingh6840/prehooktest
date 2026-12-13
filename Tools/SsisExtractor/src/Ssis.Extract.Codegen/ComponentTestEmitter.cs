@@ -129,6 +129,15 @@ public static class ComponentTestEmitter
     /// a second time here (which would only ever prove the two copies agree with each other, not
     /// that either is right). Asserts row/line count and non-emptiness -- exact byte content is
     /// what the dtexec-comparison fixtures already prove.</summary>
+    /// <summary>Lines a flat-file sink's header occupies: one per line break in the header text
+    /// (a literal Header plus a column-names row is two), at least one when a header exists.</summary>
+    private static int HeaderLineCount(bool hasHeader, string? headerLine)
+    {
+        if (!hasHeader) return 0;
+        var breaks = headerLine?.Count(c => c == '\n') ?? 0;
+        return Math.Max(1, breaks);
+    }
+
     public static EmitResult EmitFlatFileSinkTest(
         string testNamespace,
         string rootNamespace,
@@ -166,7 +175,7 @@ public static class ComponentTestEmitter
 
         var initializer1 = string.Join(", ", row1Inits);
         var initializer2 = string.Join(", ", row2Inits);
-        var expectedLines = hasHeader ? 3 : 2; // header (if any) + 2 synthesized rows
+        var expectedLines = HeaderLineCount(hasHeader, headerLine) + 2; // header line(s) (if any) + 2 synthesized rows
 
         var lines = new List<string>
         {
@@ -1157,7 +1166,7 @@ public static class ComponentTestEmitter
         var entityNamespaces = branches.Select(b => b.EntityNamespace).Distinct(StringComparer.Ordinal).ToList();
 
         var branchLines = new List<string>();
-        var flatFileTempVars = new List<(string TempVar, bool HasHeader)>();
+        var flatFileTempVars = new List<(string TempVar, int HeaderLineCount)>();
         for (var i = 0; i < branches.Count; i++)
         {
             var branch = branches[i];
@@ -1166,7 +1175,7 @@ public static class ComponentTestEmitter
             if (branch.Sink is FlatFileFlowSink ffs)
             {
                 var tempVar = $"tempFile{i}";
-                flatFileTempVars.Add((tempVar, ffs.HeaderLine is not null));
+                flatFileTempVars.Add((tempVar, HeaderLineCount(ffs.HeaderLine is not null, ffs.HeaderLine)));
                 var columns = string.Join(", ", ffs.Columns.Select(c =>
                     $"new FlatFileColumnFormat({ProgramEmitter.CSharpStringLiteral(c.PropertyName)}, {(c.FixedWidth is { } w ? w.ToString() : "null")}, {ProgramEmitter.CSharpStringLiteral(c.Delimiter)})"));
                 var header = ffs.HeaderLine is null ? "null" : ProgramEmitter.CSharpStringLiteral(ffs.HeaderLine);
@@ -1238,9 +1247,9 @@ public static class ComponentTestEmitter
             _ => $"            Assert.Equal({sqlBranchCount}, uow.BulkInserts.Count);",
         });
         lines.Add("            Assert.All(uow.BulkInserts, call => Assert.Equal(2, call.RowsWritten));");
-        foreach (var (tempVar, hasHeader) in flatFileTempVars)
+        foreach (var (tempVar, headerLineCount) in flatFileTempVars)
         {
-            var expectedLines = hasHeader ? 3 : 2;
+            var expectedLines = headerLineCount + 2;
             lines.Add($"            Assert.True(File.Exists({tempVar}));");
             lines.Add($"            Assert.Equal({expectedLines}, (await File.ReadAllLinesAsync({tempVar})).Length);");
         }
@@ -1903,7 +1912,7 @@ public static class ComponentTestEmitter
     public static GeneratedFile EmitConditionalSplitDataFlowTest(
         string testNamespace, string rootNamespace, string taskName,
         string sourceMethodName, bool sourceNeedsUow, string rowTypeNamespace, string rowTypeName,
-        string routerClassName, IReadOnlyList<(string OutputName, string TransformClassName, string EntityName)> branches,
+        string routerClassName, IReadOnlyList<(string OutputName, string TransformClassName, string EntityName, bool Discarded)> branches,
         string entityNamespace, bool needsIntegrationTag)
     {
         // See EmitDataFlowStepTest's own comment -- taskName is free text, sanitized for the
@@ -1954,14 +1963,28 @@ public static class ComponentTestEmitter
         {
             var b = branches[i];
             var comma = i < branches.Count - 1 ? "," : "";
+            if (b.Discarded)
+            {
+                lines.Add($"            new DiscardBranch<{rowTypeName}>(\"{b.OutputName}\"){comma}");
+                continue;
+            }
             lines.Add($"            new ConditionalSplitBranch<{rowTypeName}, {b.EntityName}>(\"{b.OutputName}\", new {b.TransformClassName}(), new SqlBulkSink<{b.EntityName}>(package.Opt<BulkCopyOptions>(), NullLogger<SqlBulkSink<{b.EntityName}>>.Instance)){comma}");
         }
         lines.Add("        };");
         lines.Add($"        var step = new ConditionalSplitStep<{rowTypeName}>(\"{taskName}\", source, new {routerClassName}(), branches, NullLogger<ConditionalSplitStep<{rowTypeName}>>.Instance);");
         lines.Add("");
-        lines.Add($"        await step.RunAsync(uow, new LoadContext(Guid.NewGuid(), DateTime.UtcNow, \"{taskName}\"), CancellationToken.None);");
+        lines.Add($"        var result = await step.RunAsync(uow, new LoadContext(Guid.NewGuid(), DateTime.UtcNow, \"{taskName}\"), CancellationToken.None);");
         lines.Add("");
-        lines.Add("        Assert.NotEmpty(uow.BulkInserts);");
+        if (branches.Any(b => b.Discarded))
+        {
+            // A representative row may be routed to a discarded (unconnected) output, which writes
+            // nothing -- so assert the source was read rather than that something was written.
+            lines.Add("        Assert.True(result.RowsRead > 0);");
+        }
+        else
+        {
+            lines.Add("        Assert.NotEmpty(uow.BulkInserts);");
+        }
         lines.Add("    }");
         lines.Add("}");
 
