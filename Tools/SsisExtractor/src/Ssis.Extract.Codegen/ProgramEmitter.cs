@@ -476,7 +476,8 @@ public sealed record ProgramConditionalSplitStep(
 /// own DFT_FixedWidthImport) fans to TWO DIFFERENT destination kinds from one component (a Flat
 /// File Destination and an OLE DB Destination) -- no evidenced Conditional Split ever needed
 /// this, so that record's own branches are still assumed uniformly SQL-sunk.</summary>
-public sealed record ProgramMulticastBranch(string OutputName, string EntityName, string TransformClassName, FlowSinkSpec Sink);
+public sealed record ProgramMulticastBranch(string OutputName, string EntityName, string TransformClassName, FlowSinkSpec Sink,
+    int RouteIndex = -1);
 
 /// <summary>One Multicast: one source, every row copied unconditionally to every branch -- no
 /// IRowRouter at all, unlike <see cref="ProgramConditionalSplitStep"/>.</summary>
@@ -484,7 +485,8 @@ public sealed record ProgramMulticastStep(
     string StepName,
     FlowSourceSpec Source,
     string RowTypeName,
-    List<ProgramMulticastBranch> Branches) : ProgramStep;
+    List<ProgramMulticastBranch> Branches,
+    string? RouterClassName = null) : ProgramStep;
 
 /// <summary>
 /// One <c>Microsoft.SCD</c> output's downstream chain, as generated. Exactly one of the three shapes

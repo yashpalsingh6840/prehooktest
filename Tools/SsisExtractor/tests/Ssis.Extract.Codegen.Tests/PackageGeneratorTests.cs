@@ -1220,6 +1220,27 @@ public class PackageGeneratorTests
     }
 
     [Fact]
+    public void Generate_WiresAConditionalSplitBehindAMulticastOutput_WithRoutedLeavesAndAPlainBranch()
+    {
+        // SyntheticMulticastSplit.dtsx: OLE DB Source -> Multicast -> { Output 1 -> Conditional Split
+        // (Amount > 1000 -> High, default -> Low), Output 2 -> a plain destination }. Run against real
+        // dtexec and the generated exe: All=4 rows, High={2,4}, Low={1,3} in both.
+        var package = LoadSyntheticFixture("SyntheticMulticastSplit.dtsx");
+
+        var result = PackageGenerator.Generate(package, namespacePrefix: null);
+
+        Assert.DoesNotContain(result.Gaps, g => g.IsBlocking);
+        Assert.Single(result.Files, f => f.RelativePath == "Mapping/ConditionalSplitRouter.cs");
+        var packageClass = Assert.Single(result.Files, f => f.RelativePath == "SyntheticMulticastSplit.cs").Content;
+        Assert.Contains("new MulticastStep<", packageClass);
+        // Two leaves are routed by the split's router (indices 0 = case, 1 = default); the plain
+        // Multicast output is not wrapped and receives every row.
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(packageClass, "new RoutedBranch<").Count);
+        Assert.Contains("new ConditionalSplitRouter(), 0)", packageClass);
+        Assert.Contains("new ConditionalSplitRouter(), 1)", packageClass);
+    }
+
+    [Fact]
     public void Generate_WiresAConditionalSplitFlowWithNoPerBranchTransform_ThroughSortAndMerge()
     {
         // SyntheticSortMergeRemerge.dtsx: Conditional Split -> Sort -> Sort -> Merge -> one

@@ -1105,11 +1105,18 @@ public static class PackageClassEmitter
                         var sinkExpr = branch.Sink is FlatFileFlowSink ffs
                             ? FlatFileSinkText(branch.EntityName, ffs, multicastBranches.IndentColumns)
                             : SqlSinkExpr(branch.EntityName, branch.Sink.ComponentName);
-                        multicastBranches.Line($"new ConditionalSplitBranch<{multicastStep.RowTypeName}, {branch.EntityName}>(");
+                        // A leaf of a Conditional Split behind this Multicast: wrapped so it only gets
+                        // the rows the split's router selects for it (RoutedBranch, Etl.Core).
+                        var routed = branch.RouteIndex >= 0 && multicastStep.RouterClassName is not null;
+                        multicastBranches.Line(routed
+                            ? $"new RoutedBranch<{multicastStep.RowTypeName}>(new ConditionalSplitBranch<{multicastStep.RowTypeName}, {branch.EntityName}>("
+                            : $"new ConditionalSplitBranch<{multicastStep.RowTypeName}, {branch.EntityName}>(");
                         multicastBranches.Indent();
                         multicastBranches.Line($"{Str(branch.OutputName)},");
                         multicastBranches.Line($"new {branch.TransformClassName}(),");
-                        multicastBranches.Line($"{sinkExpr}){comma}");
+                        multicastBranches.Line(routed
+                            ? $"{sinkExpr}), new {multicastStep.RouterClassName}(), {branch.RouteIndex}){comma}"
+                            : $"{sinkExpr}){comma}");
                         multicastBranches.Dedent();
                     }
                     multicastBranches.Dedent();

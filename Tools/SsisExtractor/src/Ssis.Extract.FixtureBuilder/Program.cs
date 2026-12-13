@@ -268,6 +268,10 @@ internal static class Program
         {
             return BuildMulticastFixture(args[0]);
         }
+        if (fixtureName == "multicast-split")
+        {
+            return BuildMulticastSplitFixture(args[0]);
+        }
         if (fixtureName == "numeric-coercion")
         {
             return BuildNumericCoercionFixture(args[0]);
@@ -7003,6 +7007,87 @@ internal static class Program
     /// <c>tests/Ssis.Extract.Tests/Fixtures/synthetic-multicast-tables.sql</c> already created on
     /// <c>.\SQLFORPOC_2022</c>/<c>SsisPoC</c>.
     /// </summary>
+    /// <summary>
+    /// OLE DB Source -> Multicast -> { Output 1 -> Conditional Split (Amount &gt; 1000 -> HighValue,
+    /// default -> LowValue), Output 2 -> a plain destination receiving every row }. The shape of a
+    /// real client package (a Conditional Split nested behind one Multicast output). Built as a real
+    /// dtexec probe and as the end-to-end fixture. Backing tables:
+    /// synthetic-multicast-split-tables.sql.
+    /// </summary>
+    private static int BuildMulticastSplitFixture(string outputPath)
+    {
+        var pkg = new RtPackage { Name = "SyntheticMulticastSplit" };
+        pkg.ProtectionLevel = Microsoft.SqlServer.Dts.Runtime.DTSProtectionLevel.DontSaveSensitive;
+
+        var sqlCm = pkg.Connections.Add("OLEDB");
+        sqlCm.Name = "CM_Sql";
+        sqlCm.ConnectionString = SqlConnectionString;
+
+        var dftHost = (RtTaskHost)pkg.Executables.Add("Microsoft.Pipeline");
+        dftHost.Name = "DFT_MulticastSplit";
+        var pipe = (MainPipe)dftHost.InnerObject;
+
+        var srcMeta = AddOleDbComponent(pipe, "OLE DB Source", "Microsoft.OLEDBSource", sqlCm,
+            accessMode: 2, openRowset: null, sqlCommand: "SELECT ID, Amount FROM dbo.SyntheticMulticastSplitInput");
+        ResolveOleDbMetadata(srcMeta, isDestination: false);
+
+        var mcMeta = pipe.ComponentMetaDataCollection.New();
+        mcMeta.ComponentClassID = "Microsoft.Multicast";
+        var mcInst = mcMeta.Instantiate();
+        mcInst.ProvideComponentProperties();
+        mcMeta.Name = "Multicast";
+        var srcOutput = srcMeta.OutputCollection.Cast<IDTSOutput100>().First(o => !o.IsErrorOut);
+        AttachPath(pipe, srcOutput, mcMeta.InputCollection[0]);
+        mcInst.AcquireConnections(null);
+        mcInst.ReinitializeMetaData();
+        mcInst.ReleaseConnections();
+
+        // Multicast auto-provisions a new spare output once the existing one gets a path (see
+        // BuildMulticastFixture), so attach Output 1 first and read the second afterwards.
+        var firstOutput = mcMeta.OutputCollection.Cast<IDTSOutput100>().Single();
+
+        var splitMeta = pipe.ComponentMetaDataCollection.New();
+        splitMeta.ComponentClassID = "Microsoft.ConditionalSplit";
+        var splitInst = splitMeta.Instantiate();
+        splitInst.ProvideComponentProperties();
+        splitMeta.Name = "Conditional Split";
+        AttachPath(pipe, firstOutput, splitMeta.InputCollection[0]);
+        splitInst.AcquireConnections(null);
+        splitInst.ReinitializeMetaData();
+        splitInst.ReleaseConnections();
+        var splitInput = splitMeta.InputCollection[0];
+        var splitVirtualInput = splitInput.GetVirtualInput();
+        foreach (IDTSVirtualInputColumn100 vcol in splitVirtualInput.VirtualInputColumnCollection)
+            splitInst.SetUsageType(splitInput.ID, splitVirtualInput, vcol.LineageID, DTSUsageType.UT_READONLY);
+        var defaultOutput = splitMeta.OutputCollection.Cast<IDTSOutput100>().First(o => !o.IsErrorOut);
+        defaultOutput.Name = "LowValue";
+        var caseOutput = splitInst.InsertOutput(DTSInsertPlacement.IP_AFTER, 0);
+        caseOutput.Name = "HighValue";
+        splitInst.SetOutputProperty(caseOutput.ID, "FriendlyExpression", "Amount > 1000");
+        splitInst.SetOutputProperty(caseOutput.ID, "Expression", "Amount > 1000");
+        splitInst.SetOutputProperty(caseOutput.ID, "EvaluationOrder", 0);
+
+        var highMeta = AddOleDbComponent(pipe, "OLE DB Destination High", "Microsoft.OLEDBDestination", sqlCm,
+            accessMode: 3, openRowset: "[dbo].[SyntheticMulticastSplitHigh]");
+        AttachPath(pipe, caseOutput, highMeta.InputCollection[0]);
+        ResolveOleDbMetadata(highMeta, isDestination: true);
+        var lowMeta = AddOleDbComponent(pipe, "OLE DB Destination Low", "Microsoft.OLEDBDestination", sqlCm,
+            accessMode: 3, openRowset: "[dbo].[SyntheticMulticastSplitLow]");
+        AttachPath(pipe, defaultOutput, lowMeta.InputCollection[0]);
+        ResolveOleDbMetadata(lowMeta, isDestination: true);
+
+        var secondOutput = mcMeta.OutputCollection.Cast<IDTSOutput100>().Single(o => o.ID != firstOutput.ID);
+        var allMeta = AddOleDbComponent(pipe, "OLE DB Destination All", "Microsoft.OLEDBDestination", sqlCm,
+            accessMode: 3, openRowset: "[dbo].[SyntheticMulticastSplitAll]");
+        AttachPath(pipe, secondOutput, allMeta.InputCollection[0]);
+        ResolveOleDbMetadata(allMeta, isDestination: true);
+
+        pkg.SaveToXML(out var xml, null);
+        File.WriteAllText(outputPath, xml, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        Console.WriteLine($"wrote {outputPath}");
+        return 0;
+    }
+
     private static int BuildMulticastFixture(string outputPath)
     {
         var pkg = new RtPackage { Name = "SyntheticMulticast" };

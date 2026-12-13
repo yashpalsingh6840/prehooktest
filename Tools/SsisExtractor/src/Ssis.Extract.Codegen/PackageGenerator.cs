@@ -3080,6 +3080,23 @@ public static partial class PackageGenerator
         var branchTables = new List<DbContextEmitter.TableSpec>();
         var branchFunctionsUsed = new HashSet<string>();
         var branches = new List<ProgramMulticastBranch>();
+
+        // A Conditional Split behind one Multicast output (see ConditionalSplitBranchPlan.NestedSplit):
+        // its router is emitted once, here, from the split's own plan; each leaf branch below then
+        // carries its index so the generated step wraps it in a RoutedBranch.
+        var nestedSplit = liveBranches.Select(b => b.NestedSplit).FirstOrDefault(s => s is not null);
+        string? nestedRouterClassName = null;
+        RouterEmitter.RouterEmitResult? nestedRouter = null;
+        if (nestedSplit is not null)
+        {
+            nestedRouterClassName = naming is null ? SanitizeIdentifier(nestedSplit.Component.Name) + "Router" : NamingService.RouterName(nestedSplit.Component.Name);
+            nestedRouter = RouterEmitter.Emit($"{ns}.Mapping", nestedRouterClassName, rowTypeNamespace, rowTypeName, $"{ns}.Ssis", nestedSplit, flow.Pipeline, flow.DataConversion, flow.CopyMap, componentHolders);
+            if (nestedRouter.Result.Files.Count == 0)
+            {
+                gaps.AddRange(nestedRouter.Result.Gaps);
+                return null;
+            }
+        }
         var branchTestFiles = new List<GeneratedFile>();
         var emittedDestinationRefIds = new HashSet<string>(StringComparer.Ordinal);
         (string AuthMode, string? UserId, string? Server, string? Database)? resolvedAuth = null;
@@ -3173,7 +3190,8 @@ public static partial class PackageGenerator
                 ? new FlatFileFlowSink(branchDestination.Name, entityName, false, null, [])
                 : new SqlFlowSink(branchDestination.Name, BulkCopySettings.Parse(branchDestination.OleDbDestination));
 
-            branches.Add(new ProgramMulticastBranch(branch.OutputName, entityName, branchTransformClassName, sink));
+            branches.Add(new ProgramMulticastBranch(branch.OutputName, entityName, branchTransformClassName, sink,
+                RouteIndex: branch.NestedSplit is null ? -1 : branch.NestedIndex));
 
             if (!isFlatFile && resolvedAuth is null && ResolveDatabaseAuth(package, branchDestination) is { } auth)
                 resolvedAuth = auth;
@@ -3183,6 +3201,20 @@ public static partial class PackageGenerator
         files.AddRange(branchFiles);
         tables.AddRange(branchTables);
         foreach (var fn in branchFunctionsUsed) functionsUsed.Add(fn);
+        if (nestedRouter is not null)
+        {
+            files.AddRange(nestedRouter.Result.Files);
+            foreach (var fn in nestedRouter.SsisFunctionsUsed) functionsUsed.Add(fn);
+            var nestedRouterTest = RouterTestEmitter.Emit($"{package.ObjectName}.Tests", $"{ns}.Mapping", nestedRouterClassName!, rowTypeNamespace, rowTypeName, nestedSplit!, flow.DerivedColumn, flow.DataConversion, flow.CopyMap);
+            foreach (var f in nestedRouterTest.Files)
+            {
+                var routerTestFinal = f with { RelativePath = $"{package.ObjectName}.Tests/{f.RelativePath}" };
+                testFiles.Add(routerTestFinal);
+                NoteTest(testCoverageNotes, routerTestFinal, "Router",
+                    "asserts one case per branch plus the default, using a representative literal per condition; a condition that can't be resolved to a literal degrades to a test-oracle packet instead of a guess.");
+            }
+            gaps.AddRange(nestedRouterTest.Gaps);
+        }
         foreach (var f in branchTestFiles)
         {
             var branchTestFinal = f with { RelativePath = $"{package.ObjectName}.Tests/{f.RelativePath}" };
@@ -3208,7 +3240,7 @@ public static partial class PackageGenerator
         var hasConvergedBranch = branches.Select(b => b.EntityName).Distinct(StringComparer.Ordinal).Count() != branches.Count;
         var multicastSourceComponent = flow.OleDbSource ?? flow.ExcelSource ?? flow.FlatFileSource;
         var multicastSourceOutput = multicastSourceComponent?.Outputs.FirstOrDefault(o => o.IsErrorOut != true);
-        if (multicastSourceOutput is not null && !hasConvergedBranch)
+        if (multicastSourceOutput is not null && !hasConvergedBranch && nestedSplit is null)
         {
             var resolvedMulticastSource = PipelineResolver.Resolve(multicastSourceOutput);
             var testBranches = branches.Select(b => new ComponentTestEmitter.MulticastTestBranch(
@@ -3216,7 +3248,7 @@ public static partial class PackageGenerator
             testCandidates?.Add(new MulticastTestCandidate(flow.TaskName, rowTypeName, rowTypeNamespace, resolvedMulticastSource.Columns, testBranches));
         }
 
-        return new ProgramMulticastStep(flow.TaskName, programSource, rowTypeName, branches);
+        return new ProgramMulticastStep(flow.TaskName, programSource, rowTypeName, branches, nestedRouterClassName);
     }
 
     /// <summary>Phase 4 of the unsupported-component-types plan. Resolves a Percentage Sampling

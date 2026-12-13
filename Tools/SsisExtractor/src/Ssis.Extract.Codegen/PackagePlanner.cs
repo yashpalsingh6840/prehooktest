@@ -345,7 +345,16 @@ public sealed record ConditionalSplitBranchPlan(string OutputName, string? Frien
     /// real client packages). Resolved by the branch's own transform exactly like the flow's shared
     /// upstream Data Conversion.</para></summary>
     List<PipelineComponentSpec>? Commands = null,
-    List<PipelineComponentSpec>? DataConversions = null);
+    List<PipelineComponentSpec>? DataConversions = null,
+    /// <summary>A leaf of a Conditional Split that sits BEHIND one Multicast output (2026-12, a real
+    /// client package: Multicast -> {Conditional Split -> destination, plain destination}). Set only
+    /// by <see cref="PackagePlanner.PlanMulticast"/>, which expands the nested split into one branch
+    /// per split output; <see cref="NestedIndex"/> is that output's index in the split's own branch
+    /// list (cases in evaluation order, default last), i.e. the value the split's router returns.
+    /// The Multicast sends every row to every branch, so a leaf only receives the rows the router
+    /// selects for it.</summary>
+    ConditionalSplitPlan? NestedSplit = null,
+    int NestedIndex = -1);
 
 /// <summary>One Conditional Split, fully resolved: every case in EvaluationOrder, THEN the
 /// default branch last (<see cref="Branches"/>[^1]) -- this ordering is what RouterEmitter and
@@ -2738,7 +2747,8 @@ public static class PackagePlanner
         }
 
         ConditionalSplitPlan? conditionalSplit = null;
-        if (conditionalSplitComponent is not null)
+        // A split fed straight from a Multicast output is planned by PlanMulticast as a nested split.
+        if (conditionalSplitComponent is not null && !IsSplitBehindMulticast(pipeline, conditionalSplitComponent))
         {
             conditionalSplit = PlanConditionalSplit(taskName, pipeline, conditionalSplitComponent, gaps);
             if (conditionalSplit is null) return null; // PlanConditionalSplit already added the gap
@@ -3944,6 +3954,23 @@ public static class PackagePlanner
         return new ConditionalSplitPlan(splitComponent, branches);
     }
 
+    /// <summary>The Conditional Split whose input is fed directly by <paramref name="output"/>, or null.</summary>
+    internal static PipelineComponentSpec? FindDirectSplit(PipelineSpec pipeline, PipelineOutputSpec output)
+    {
+        var path = pipeline.Paths.FirstOrDefault(p => p.StartId == output.RefId);
+        if (path is null) return null;
+        return pipeline.Components.FirstOrDefault(c =>
+            c.ComponentClassId == "Microsoft.ConditionalSplit" && c.Inputs.Any(i => i.RefId == path.EndId));
+    }
+
+    /// <summary>True when <paramref name="split"/> is fed directly by one of the Multicast's outputs.</summary>
+    private static bool IsSplitBehindMulticast(PipelineSpec pipeline, PipelineComponentSpec split)
+    {
+        var multicast = pipeline.Components.FirstOrDefault(c => c.ComponentClassId == "Microsoft.Multicast");
+        return multicast is not null
+            && multicast.Outputs.Any(o => FindDirectSplit(pipeline, o)?.RefId == split.RefId);
+    }
+
     /// <summary>Resolves a Multicast: every non-error output is its own unconditional branch (no
     /// evaluation order, no default -- reuses the exact same forward chain-walk
     /// <see cref="ResolveBranch"/> already uses for Conditional Split, just called once per
@@ -3963,8 +3990,33 @@ public static class PackagePlanner
         }
 
         var branches = new List<ConditionalSplitBranchPlan>();
+        ConditionalSplitPlan? nestedSplit = null;
         foreach (var output in outputs)
         {
+            // A Conditional Split directly behind this output: plan it as a split and expand its
+            // outputs into leaf branches (see ConditionalSplitBranchPlan.NestedSplit).
+            var splitBehind = FindDirectSplit(pipeline, output);
+            if (splitBehind is not null)
+            {
+                if (nestedSplit is not null)
+                {
+                    gaps.Add(new GenerationGap(taskName,
+                        $"Multicast '{multicastComponent.Name}' has more than one Conditional Split behind its outputs -- only one is supported"));
+                    return null;
+                }
+
+                nestedSplit = PlanConditionalSplit(taskName, pipeline, splitBehind, gaps);
+                if (nestedSplit is null) return null; // PlanConditionalSplit already added the gap
+                for (var j = 0; j < nestedSplit.Branches.Count; j++)
+                    branches.Add(nestedSplit.Branches[j] with
+                    {
+                        OutputName = $"{splitBehind.Name} {nestedSplit.Branches[j].OutputName}",
+                        NestedSplit = nestedSplit,
+                        NestedIndex = j,
+                    });
+                continue;
+            }
+
             var branch = ResolveBranch(pipeline, multicastComponent, output.Name, friendlyExpression: null, taskName, gaps, componentKind: "Multicast");
             if (branch is null) return null; // ResolveBranch already added the gap
             branches.Add(branch);
