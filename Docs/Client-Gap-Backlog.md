@@ -206,5 +206,34 @@ Several screenshots showed messages the current source no longer produces. Re-ru
     packages (search for `componentClassID="{`).
 26. **CPC2N600, encrypted connection manager secret 'wbDataManager'** (Missing Datum): already a handled decision gap, not a tool gap.
 
+## Evidence collected with Get-GapDetails.ps1 (2026-12-13), by package
+- **Row Count variables ARE READ** (all of them) by a Script Task: MarginReport (User::CurrentCount, InvalidRow, PreviousCount; InvalidRow also
+  by a PropertyExpression on the Data Flow Task), PN6OPTDN (InvalidCallPutRowNum, InvalidOtherRowNum), MODCashFlow (CashFlowRowCount, read by a
+  PROPERTY on the next Data Flow Task and used in a Derived Column: `(DT_I4)@[User::CashFlowRowCount]`). So Row Count MUST write its variable;
+  a Derived Column must be able to read a package variable (`@[User::X]`).
+- **Sorts in MarginReport: EliminateDuplicates=true on 5 of them** (dedupe on the sort key; semantics to be measured with dtexec).
+- **Split conditions seen (functions needed): LEN only**, plus ==, !=, >, &&, ||: BPSABalances `LEN(branch_num) > 3`, DS_SecurityClassification
+  `LEN(TRIM(SecurityClassRow)) > 20`, N600CashFlow `LEN([Column 0]) == 57` and `SUBSTRING([Column 0],1,3) != "***"`, MarginReport the LEN(...)
+  cases. Plain-name conditions (PN6BRRSP `Client_ID == "REC"`, ImportTradeCount `Type == "A"`, PN6OPTDN `CallOrPut != "C" && CallOrPut != "P"`) already work.
+  So the footer/empty-row family = LEN + bracketed `[Column 0]` names. LEFT/RIGHT/LOWER/LTRIM/RTRIM/REPLACE are NOT evidenced for conditions.
+- **Derived Column functions seen:** RIGHT (N600CashFlow, MODCashFlow footers: `"**** FOOTER ****" + RIGHT("0000000000" + (DT_STR,10,1252)RowCount, 10)`),
+  casts `(DT_STR,10,1252)`, `(DT_I4)`, `(DT_STR,3,1252)` (SFReport `((DT_STR,3,1252)ApplicationRcvd) == "0" ? "N" : "Y"`, on a ui1 column), and
+  `RowCount` as a column name. SFReport headers literal "C1|C2|...".
+- **DT_DATE patterns (3 packages, all text -> date by rebuilding a string):** ImportTradeCount `yyyy-MM-dd` from YYYYMMDD; PN6OPTDN `"20"+yy-MM-dd`
+  from YYMMDD; PN6BRRSP `MM-dd-yyyy` from MMDDYYYY (two columns). All the Derived Column outputs are typed `date` (DT_DATE). Bad-value behaviour
+  and destination SQL types still unknown.
+- **Destinations: all plain OLE DB with a table name** (AccessMode 0 or 3) in these packages, so item 23 (no OpenRowset) is NOT these; MODReportDaily_DI
+  printed NO destination at all: its Script Components are 'Script Component' (adds 38 output columns Column 1..38, i.e. a parsing step),
+  'storing the rows in staging table' (adds 0 outputs: a script DESTINATION) and an ADO NET Source. So that package's "destination" is a script.
+  STILL NEED: its wiring (run with -Wiring) to see what the planner mistook for a destination.
+- **SecurityClassification (DS_SecurityClassification):** Script Component on the split branch adds 5 columns: AssetClassCode, RegionCode, CountryCode,
+  AssetCategory, ADPSecurityCode (a column-adding transform: fits the existing Script Component column seam). Destination
+  [dbo].[hc_DS_adpSecurityClassMapping_NEW].
+- **CPC2N600 legacy GUIDs:** Flat File Source {D23FD76B...} (already mapped), OLE DB Destination {4ADA7EAA-136C-4215-8098-D7A7C27FC0D1} and Script Component
+  {874F7595-FB5F-40FF-96AF-FBFF8250E3EF} (both unmapped). Likely the SSIS 2008 ids for OLE DB Destination / Script Component; VERIFY by the components'
+  properties (OpenRowset/AccessMode for the destination, SourceCode for the script) before mapping.
+- **Still missing:** MODCashFlow/N600CashFlow wiring (Multicast + Aggregate topology), SFReport C1/C2 (not among the printed expressions), AccountInfoExport
+  SourceSql, PerformanceStaging decimal samples, date destination SQL types.
+
 ## Not tool gaps
 - Tier-3 gaps have no fill mechanism by design. The Gaps page lists them; Apply Fills only covers fillable gaps.
