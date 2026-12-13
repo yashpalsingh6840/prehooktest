@@ -8,6 +8,7 @@ public class GapIdentityTests
     [InlineData(GapKind.LookupJoinKey, true, GapTier.MissingDatum)]
     [InlineData(GapKind.ScriptTask, true, GapTier.MissingLogic)]
     [InlineData(GapKind.ScriptComponentColumn, true, GapTier.MissingLogic)]
+    [InlineData(GapKind.ComponentPort, true, GapTier.MissingLogic)]
     // Both new phase-3 kinds reuse MissingDatum -- deliberately, per Docs/Generated-Tests-Plan.md's
     // own "Two new gap kinds -- no new tier" design: both need only IsBlocking=false plus a work
     // packet, which MissingDatum already grants with zero changes to GapTier itself. Reported
@@ -38,6 +39,16 @@ public class GapIdentityTests
         // Tier 3 and advisories get no packet -- see AiPacketEmitter's own doc comment.
         Assert.False(GapIdentity.HasWorkPacket(new GenerationGap("x", "r")));
         Assert.False(GapIdentity.HasWorkPacket(new GenerationGap("x", "r", false)));
+    }
+
+    [Fact]
+    public void ComponentPort_HasItsOwnToken_HasAWorkPacket_AndAStableId()
+    {
+        var gap = new GenerationGap("Flow.Comp", "reason", true, GapKind.ComponentPort);
+
+        Assert.Equal("COMPONENT-PORT", GapIdentity.KindToken(GapKind.ComponentPort));
+        Assert.True(GapIdentity.HasWorkPacket(gap));
+        Assert.Equal("COMPONENT-PORT:Pkg:Flow.Comp", GapIdentity.ComputeId("Pkg", GapKind.ComponentPort, "Flow.Comp"));
     }
 
     [Fact]

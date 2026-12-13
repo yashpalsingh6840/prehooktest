@@ -32,6 +32,7 @@ public static class GapIdentity
         GapKind.EncryptedConnectionManagerSecret => "ENCRYPTED-SECRET",
         GapKind.TestOracle => "TEST-ORACLE",
         GapKind.LocalFileSourceData => "LOCAL-DATA",
+        GapKind.ComponentPort => "COMPONENT-PORT",
         _ => "GAP",
     };
 
@@ -45,7 +46,7 @@ public static class GapIdentity
     {
         GapKind.LookupJoinKey or GapKind.EncryptedConnectionManagerSecret
             or GapKind.TestOracle or GapKind.LocalFileSourceData => GapTier.MissingDatum,
-        GapKind.ScriptTask or GapKind.ScriptComponentColumn => GapTier.MissingLogic,
+        GapKind.ScriptTask or GapKind.ScriptComponentColumn or GapKind.ComponentPort => GapTier.MissingLogic,
         _ => gap.IsBlocking ? GapTier.MissingToolSupport : GapTier.Advisory,
     };
 

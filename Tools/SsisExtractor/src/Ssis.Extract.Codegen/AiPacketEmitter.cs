@@ -82,7 +82,7 @@ public static class AiPacketEmitter
                 continue;
             }
 
-            if (gap.Kind is GapKind.ScriptTask or GapKind.ScriptComponentColumn
+            if (gap.Kind is GapKind.ScriptTask or GapKind.ScriptComponentColumn or GapKind.ComponentPort
                 && testOracleCompanionByLocation.TryGetValue(gap.Location, out var companion))
             {
                 var (testGapId, testGap) = companion;
@@ -211,6 +211,11 @@ public static class AiPacketEmitter
         sb.Append($"- **Package:** `{package.ObjectName}`\n");
         sb.Append($"- **Location:** `{gap.Location}`\n");
         sb.Append($"- **Tier:** {TierDescription(tier, gap.Kind)}\n");
+        if (gap.Kind == GapKind.ComponentPort)
+        {
+            var (model, reason) = SuggestedModel(package, gap);
+            sb.Append($"- **Suggested-Model:** {model} ({reason})\n");
+        }
         sb.Append($"- **Evidence SHA-256:** `{GapIdentity.Sha256(evidence)}`\n\n");
         sb.Append("## Why `ssisx generate` stopped here\n\n");
         sb.Append(gap.Reason);
@@ -232,7 +237,7 @@ public static class AiPacketEmitter
         // said as much ("these rules apply to SSIS expression logic being reproduced, not to C#
         // that was already C#"), but still printed the whole thing regardless. Omit it entirely
         // for a C# script instead of trusting the reader to notice that one caveat sentence.
-        if (tier == GapTier.MissingLogic && !IsCSharpScript(package, gap)) sb.Append(SsisSemanticsAppendix);
+        if (tier == GapTier.MissingLogic && !IsCSharpScript(package, gap) && gap.Kind != GapKind.ComponentPort) sb.Append(SsisSemanticsAppendix);
 
         sb.Append(ResponseFormat(gap));
         return sb.ToString();
@@ -251,7 +256,12 @@ public static class AiPacketEmitter
     private static string BuildMergedPacket(PackageSpec package, string seamGapId, GenerationGap seamGap, GapTier seamTier, string seamEvidence,
         string testGapId, GenerationGap testGap, string testEvidenceHash, IReadOnlyList<GeneratedFile> generatedFiles)
     {
-        var seamKindLabel = seamGap.Kind == GapKind.ScriptTask ? "Script Task" : "Script Component";
+        var seamKindLabel = seamGap.Kind switch
+        {
+            GapKind.ScriptTask => "Script Task",
+            GapKind.ComponentPort => "unrecognized component",
+            _ => "Script Component",
+        };
         var seamEvidenceHash = GapIdentity.Sha256(seamEvidence);
 
         var sb = new StringBuilder();
@@ -260,7 +270,13 @@ public static class AiPacketEmitter
         sb.Append("companion test. They share the identical evidence below (a test for a filled seam exercises\n");
         sb.Append("the PORTED C#, not the original script directly), so it is shown once._\n\n");
         sb.Append($"- **Package:** `{package.ObjectName}`\n");
-        sb.Append($"- **Location:** `{seamGap.Location}`\n\n");
+        sb.Append($"- **Location:** `{seamGap.Location}`\n");
+        if (seamGap.Kind == GapKind.ComponentPort)
+        {
+            var (model, reason) = SuggestedModel(package, seamGap);
+            sb.Append($"- **Suggested-Model:** {model} ({reason})\n");
+        }
+        sb.Append('\n');
 
         sb.Append("## Why `ssisx generate` stopped here\n\n");
         sb.Append(seamGap.Reason);
@@ -271,7 +287,7 @@ public static class AiPacketEmitter
         sb.Append('\n');
         // Phase 5.5 (P4/G3): same C#-script omission as BuildPacket -- a seam whose own source
         // is already C# has no SSIS expression logic to reproduce.
-        if (!IsCSharpScript(package, seamGap)) sb.Append(SsisSemanticsAppendix);
+        if (!IsCSharpScript(package, seamGap) && seamGap.Kind != GapKind.ComponentPort) sb.Append(SsisSemanticsAppendix);
 
         sb.Append($"\n## Answer 1 -- port the {seamKindLabel} (`{seamGapId}`, {TierDescription(seamTier, seamGap.Kind)})\n\n");
         sb.Append($"- **Evidence SHA-256 for this answer's own provenance comment:** `{seamEvidenceHash}`\n\n");
@@ -279,11 +295,22 @@ public static class AiPacketEmitter
         sb.Append(ResponseFormat(seamGap));
 
         sb.Append($"\n## Answer 2 -- write the companion test (`{testGapId}`, {TierDescription(GapTier.MissingDatum, GapKind.TestOracle)})\n\n");
-        sb.Append("_Exercises the PORTED C# from Answer 1 once it exists (a real `PackageHarness`/call into the\n");
-        sb.Append("seam's own method) -- never the original SSIS script text directly._\n\n");
-        sb.Append($"- **Evidence SHA-256 for THIS answer's own provenance comment:** `{testEvidenceHash}`\n\n");
-        sb.Append(Contract(package, testGap, generatedFiles, testGapId, testEvidenceHash));
-        sb.Append(ResponseFormat(testGap));
+        if (seamGap.Kind == GapKind.ComponentPort || ResolveTestOracleShape(package, testGap) == TestOracleShape.ComponentPort)
+        {
+            // Token budget: an unrecognized component has no ported source to point at and no
+            // shape-specific guidance to add, so its companion answer is just the specific call,
+            // the provenance line, and the pointer to the shared harness reference -- not the
+            // generic whole-test-file template and its full response-format block.
+            sb.Append(ComponentPortCompanionAnswer(seamGap.TransformClassName, testGapId, testEvidenceHash));
+        }
+        else
+        {
+            sb.Append("_Exercises the PORTED C# from Answer 1 once it exists (a real `PackageHarness`/call into the\n");
+            sb.Append("seam's own method) -- never the original SSIS script text directly._\n\n");
+            sb.Append($"- **Evidence SHA-256 for THIS answer's own provenance comment:** `{testEvidenceHash}`\n\n");
+            sb.Append(Contract(package, testGap, generatedFiles, testGapId, testEvidenceHash));
+            sb.Append(ResponseFormat(testGap));
+        }
 
         return sb.ToString();
     }
@@ -299,6 +326,7 @@ public static class AiPacketEmitter
         (GapTier.MissingDatum, GapKind.TestOracle) => "1 -- missing datum (test coverage). Supply a whole test FILE; nothing here generates it for you.",
         (GapTier.MissingDatum, GapKind.LocalFileSourceData) => "1 -- missing datum (sample data). Supply a data FILE matching the schema below; nothing here invents realistic values for you.",
         (GapTier.MissingDatum, _) => "1 -- missing datum. Supply one FACT; the generator writes all the code. Do not write code for this.",
+        (GapTier.MissingLogic, GapKind.ComponentPort) => "2 -- missing logic, UNVERIFIED. No source exists; implement only what you actually know.",
         (GapTier.MissingLogic, _) => "2 -- missing logic. The real source IS below; port it. Reviewed by a human, then verified by gate 3.",
         _ => tier.ToString(),
     };
@@ -308,6 +336,7 @@ public static class AiPacketEmitter
         GapKind.LookupJoinKey => LookupContract,
         GapKind.ScriptTask => BuildScriptSeamContract(gap, generatedFiles, isScriptTask: true, gapId, evidenceHash),
         GapKind.ScriptComponentColumn => BuildScriptSeamContract(gap, generatedFiles, isScriptTask: false, gapId, evidenceHash),
+        GapKind.ComponentPort => ComponentPortContract(package, gap, gapId, evidenceHash, ResolveSeamSkeleton(gap, generatedFiles)),
         GapKind.EncryptedConnectionManagerSecret => EncryptedSecretContract,
         GapKind.TestOracle => TestOracleContractFor(package, gap),
         GapKind.LocalFileSourceData => LocalFileSourceDataContract,
@@ -334,6 +363,11 @@ public static class AiPacketEmitter
             // the LAST dotted segment; the namespace is read straight off the file below instead
             // of parsed out of this same string, so the two can never disagree.
             GapKind.ScriptTask => Regex.Match(gap.Reason, "seam on '([^']+)'") is { Success: true } m ? m.Groups[1].Value.Split('.')[^1] : null,
+            // A ComponentPort is emitted either as a transform seam ("second part of '{Class}'")
+            // or as a source seam ("seam on '{ns}.{Class}'") -- try both.
+            GapKind.ComponentPort =>
+                Regex.Match(gap.Reason, "second part of '([^']+)'") is { Success: true } m1 ? m1.Groups[1].Value
+                : Regex.Match(gap.Reason, "seam on '([^']+)'") is { Success: true } m2 ? m2.Groups[1].Value.Split('.')[^1] : null,
             _ => null,
         };
         if (className is null) return null;
@@ -684,8 +718,59 @@ public static class AiPacketEmitter
         bottom.
         """;
 
+    /// <summary>ComponentPort: the contract above already carries the whole response format, so
+    /// nothing is repeated here (token budget).</summary>
+    private static string ComponentPortContract(PackageSpec package, GenerationGap gap, string gapId, string evidenceHash, SeamSkeleton? skeleton)
+    {
+        var classId = FindComponent(package, gap.EvidenceRefId)?.Component.ComponentClassId ?? "(unknown)";
+        // The generated part's usings do NOT carry over to a second part of a partial class, and
+        // a Haiku pilot omitted them (CS0246). Quote them, the namespace and the exact signature.
+        var skel = skeleton is null ? "" :
+            "Skeleton (copy these usings; they do not carry over from the generated part):\n```csharp\n" +
+            string.Join("\n", skeleton.Usings.Select(u => u.Trim())) +
+            $"\nnamespace {skeleton.Namespace};\npublic sealed partial class {skeleton.ClassName}\n{{\n    {skeleton.Signature} {{ ... }}\n}}\n```\n";
+        return skel +
+            $"No source exists for this component: you only have its class id (`{classId}`), properties and output columns above.\n" +
+            "1. If you do NOT actually know this component's behaviour, reply with ONE line saying so and write nothing.\n" +
+            "2. Otherwise implement the `private partial` seam named in the reason above, as a second part of the generated class, yielding rows of the type shown.\n" +
+            $"3. First line of your file must be: `// ssisx-fill: GapId={gapId} Author=<you> Date=<yyyy-mm-dd> EvidenceSha256={evidenceHash} Basis=<documented|vendor-doc|inferred>`\n" +
+            "4. Add a `// Assumptions:` comment block listing every assumption. Never invent behaviour. This fill is recorded as UNVERIFIED.\n" +
+            "5. Reply with the C# file only, no prose.\n";
+    }
+
+    /// <summary>ComponentPort only: the companion TEST-ORACLE answer inside a merged packet, kept
+    /// deliberately short (token budget). Names the seam's own generated class so the test calls it
+    /// correctly, and carries the provenance line the fill must start with.</summary>
+    private static string ComponentPortCompanionAnswer(string? seamClassName, string testGapId, string testEvidenceHash)
+    {
+        var cls = seamClassName ?? "(the seam's generated class)";
+        return
+            $"Write a whole xUnit test FILE (copied to `<Package>.Tests/Fills/` by `ssisx apply-fills`) that calls the seam through `new {cls}(variables)` " +
+            "and asserts only values you can justify from the columns above. If you cannot, say so instead of guessing. " +
+            "Harness API: `gaps/TESTING-API.md`.\n\n" +
+            $"- **Evidence SHA-256 for THIS answer's own provenance comment:** `{testEvidenceHash}`\n\n" +
+            $"First line of the file must be: `// ssisx-fill: GapId={testGapId} Author=<you> Date=<yyyy-mm-dd> EvidenceSha256={testEvidenceHash}`\n" +
+            "Reply with the C# file only, no prose.\n";
+    }
+
+    /// <summary>ComponentPort only: a cheap model hint for the packet header. A stock Microsoft
+    /// component with few output columns is mechanical enough for a small model; anything
+    /// third-party or wide gets the stronger one.</summary>
+    private static (string Model, string Reason) SuggestedModel(PackageSpec package, GenerationGap gap)
+    {
+        var component = FindComponent(package, gap.EvidenceRefId)?.Component;
+        var classId = component?.ComponentClassId ?? "";
+        var columnCount = component?.Outputs.FirstOrDefault(o => o.IsErrorOut != true)?.Columns.Count() ?? 0;
+        if (classId.StartsWith("Microsoft.", StringComparison.Ordinal) && columnCount <= 12)
+            return ("haiku", "stock Microsoft component, <=12 columns");
+        if (columnCount > 12)
+            return ("sonnet", "more than 12 columns");
+        return ("sonnet", "third-party or unknown component");
+    }
+
     private static string ResponseFormat(GenerationGap gap) => gap.Kind switch
     {
+        GapKind.ComponentPort => "",
         GapKind.LookupJoinKey => LookupResponseFormat,
         GapKind.EncryptedConnectionManagerSecret => EncryptedSecretResponseFormat,
         GapKind.TestOracle => TestOracleResponseFormat,
@@ -779,6 +864,11 @@ public static class AiPacketEmitter
                 state your reasoning for what "correct" means for each, since nothing here computes it for
                 you the way `TransformTestEmitter`'s own oracle-verified assertions do.
                 """,
+            TestOracleShape.ComponentPort => """
+                This is the companion test for an unrecognized source component's ported seam, once it is
+                filled. Call the seam through the generated partial class and assert the rows it yields
+                (state what you know the component produces; do not invent expected values).
+                """,
             TestOracleShape.Aggregate => """
                 This is an Aggregate GroupBy/count source, whose own starter test could not be generated
                 because its GroupBy key resolves through a Lookup cache rather than a plain row property.
@@ -817,7 +907,12 @@ public static class AiPacketEmitter
     /// applicable bullet instead of listing all five. Must stay in the exact same dispatch order
     /// as <see cref="TestOracleEvidence"/> or the contract and the evidence could name different
     /// shapes for the same gap.</summary>
-    private enum TestOracleShape { ScriptTask, ScriptComponent, ConditionalSplit, ForEachDataFlowLoop, Aggregate, Unknown }
+    private enum TestOracleShape { ScriptTask, ScriptComponent, ComponentPort, ConditionalSplit, ForEachDataFlowLoop, Aggregate, Unknown }
+
+    /// <summary>An UNRECOGNIZED source component ported via a ComponentPort seam (see
+    /// <see cref="SourceInfo.IsPortableUnknownSource"/>) -- no ScriptComponent payload at all.</summary>
+    private static bool IsComponentPort(PipelineComponentSpec component) =>
+        component.ScriptComponent is null && SourceInfo.IsPortableUnknownSource(component);
 
     private static TestOracleShape ResolveTestOracleShape(PackageSpec package, GenerationGap gap)
     {
@@ -832,6 +927,7 @@ public static class AiPacketEmitter
         if (found?.Component.ConditionalSplit is not null) return TestOracleShape.ConditionalSplit;
         if (FindForEachDataFlowLoop(package, gap.EvidenceRefId) is not null) return TestOracleShape.ForEachDataFlowLoop;
         if (found?.Component.Aggregate is not null) return TestOracleShape.Aggregate;
+        if (found is { } portFound && IsComponentPort(portFound.Component)) return TestOracleShape.ComponentPort;
         return TestOracleShape.Unknown;
     }
 
@@ -965,6 +1061,7 @@ public static class AiPacketEmitter
     {
         GapKind.ScriptTask => ScriptTaskEvidence(package, gap),
         GapKind.ScriptComponentColumn => ScriptComponentEvidence(package, gap),
+        GapKind.ComponentPort => ComponentPortEvidence(package, gap),
         GapKind.LookupJoinKey => LookupEvidence(package, gap),
         GapKind.EncryptedConnectionManagerSecret => EncryptedSecretEvidence(package, gap),
         GapKind.TestOracle => TestOracleEvidence(package, gap),
@@ -1005,6 +1102,12 @@ public static class AiPacketEmitter
             return "_This is the companion test for the column ported in its own SCRIPT-COLUMN work packet --" +
                    " the source below is that SAME Script Component; write a test that exercises the PORTED C#" +
                    " once it exists, not the original SSIS script itself._\n\n" + ScriptComponentEvidence(package, gap);
+        }
+
+        if (found is { } portFound && IsComponentPort(portFound.Component))
+        {
+            return $"Companion test for the ported component `{portFound.Component.Name}`: call the filled seam" +
+                   " through the generated partial class and assert the rows it yields.\n";
         }
 
         if (found?.Component.ConditionalSplit is { } split)
@@ -1283,6 +1386,77 @@ public static class AiPacketEmitter
         if (skipped.Count > 0)
             sb.Append($"_Other VSTA project files, not shown: {string.Join(", ", skipped.Select(s => $"`{s}`"))}._\n");
 
+        return sb.ToString();
+    }
+
+    /// <summary>ComponentPort: an UNRECOGNIZED source component has no source to port -- only its
+    /// class id, its non-empty scalar properties, and the output columns its seam must yield.
+    /// Deliberately small (token budget): no generated-file contents, no SSIS semantics appendix.</summary>
+    private static string ComponentPortEvidence(PackageSpec package, GenerationGap gap)
+    {
+        var found = FindComponent(package, gap.EvidenceRefId);
+        if (found is null)
+            return $"_Could not resolve the component for refId `{gap.EvidenceRefId}` -- report this, it is a bug in AiPacketEmitter._\n";
+
+        var component = found.Value.Component;
+        var sb = new StringBuilder();
+        sb.Append($"- **Component class id:** `{component.ComponentClassId}`\n");
+        sb.Append($"- **Component name:** `{component.Name}`\n\n");
+
+        var kept = component.Properties
+            .Where(p => !p.IsArray && !string.IsNullOrWhiteSpace(p.Value))
+            .ToList();
+        var skipped = component.Properties.Count - kept.Count;
+        if (kept.Count > 0)
+        {
+            sb.Append("### Properties\n\n");
+            foreach (var p in kept)
+            {
+                var value = p.Value!;
+                if (value.Length > 160) value = value[..160] + "…";
+                sb.Append($"- `{p.Name}` = `{value}`\n");
+            }
+            sb.Append('\n');
+        }
+        if (skipped > 0) sb.Append($"_({skipped} empty/array properties omitted)_\n\n");
+
+        sb.Append("### Output columns (the rows your seam must yield)\n\n");
+        var output = component.Outputs.FirstOrDefault(o => o.IsErrorOut != true);
+        var columns = output?.Columns.Select(c => (c.Name, c.DataType, c.Length))
+            ?? Enumerable.Empty<(string Name, string? DataType, int? Length)>();
+        sb.Append(ColumnTable(columns));
+
+        // An IN-PLACE component (Character Map, Derived Column "replace") declares no output
+        // column: it rewrites input columns marked readWrite, and THOSE are what the seam yields.
+        var inPlace = component.Inputs.SelectMany(i => i.Columns)
+            .Where(c => string.Equals(c.UsageType, "readWrite", StringComparison.OrdinalIgnoreCase))
+            .Select(c => c.CachedName ?? "?").Distinct().ToList();
+        if (inPlace.Count > 0)
+            sb.Append($"\n_Rewritten in place (readWrite input columns; the seam yields these): {string.Join(", ", inPlace.Select(n => $"`{n}`"))}_\n");
+
+        // A component's per-row BEHAVIOUR very often lives on its column-level properties, not
+        // its component-level ones (Character Map's MapFlags, a vendor "JsonPath" per column).
+        // Without these an AI cannot tell WHAT the component does -- found by the pilot, where
+        // a Character Map packet could not say upper-case from lower-case. Compact: non-empty,
+        // non-array, no lineage references, value capped.
+        var colProps = new List<string>();
+        void AddColumnProps(string role, string column, IEnumerable<PipelinePropertySpec>? props)
+        {
+            foreach (var p in props ?? [])
+            {
+                if (p.IsArray || string.IsNullOrWhiteSpace(p.Value) || p.Value.StartsWith("#{", StringComparison.Ordinal)) continue;
+                var v = p.Value.Length > 120 ? p.Value[..120] + "…" : p.Value;
+                colProps.Add($"- {role} `{column}`: `{p.Name}` = `{v}`");
+            }
+        }
+        foreach (var c in output?.Columns ?? []) AddColumnProps("output", c.Name, c.Properties);
+        foreach (var c in component.Inputs.SelectMany(i => i.Columns)) AddColumnProps("input", c.CachedName ?? "?", c.Properties);
+        if (colProps.Count > 0)
+        {
+            sb.Append("\n### Column properties\n\n");
+            foreach (var line in colProps.Take(40)) sb.Append(line).Append('\n');
+            if (colProps.Count > 40) sb.Append($"_({colProps.Count - 40} more omitted)_\n");
+        }
         return sb.ToString();
     }
 

@@ -95,4 +95,21 @@ public sealed class FillRecordSpec
     /// which use the <c>// ssisx-fill:</c> comment convention instead.
     /// </summary>
     public bool Synthetic { get; init; }
+
+    /// <summary>
+    /// The <c>Basis</c> a human recorded on this fill's own <c>// ssisx-fill:</c> comment --
+    /// <c>documented</c>, <c>vendor-doc</c>, or <c>inferred</c>. Only meaningful for a
+    /// <see cref="GapKind.ComponentPort"/> fill (a component with no source script at all, so the
+    /// translation has nothing to be checked against except what the port author could establish);
+    /// null for every other gap kind, and for a ComponentPort fill that omits it.
+    /// </summary>
+    public string? Basis { get; init; }
+
+    /// <summary>
+    /// True when this record answers a <see cref="GapKind.ComponentPort"/> gap -- a seam with no
+    /// original script to compare against, so the port is not verified against a source. Surfaced
+    /// in <c>fills-applied.json</c> and the console report so an unverified port cannot pass unnoticed.
+    /// Always false for every other gap kind.
+    /// </summary>
+    public bool Unverified { get; init; }
 }

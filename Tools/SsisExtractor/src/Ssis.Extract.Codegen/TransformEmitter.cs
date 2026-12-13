@@ -493,7 +493,13 @@ public static class TransformEmitter
                         request.RowTypeNamespace, request.RowTypeName, request.SsisFnNamespace) is { } dcPlan
                     && dcPlan.Methods.FirstOrDefault(m => m.OutputColumnName == column.PipelineColumnName) is { } dcMethod)
                 {
-                    if (dcPlan.NewFile is { } newDcFile) pendingDataConvertFiles.Add(newDcFile);
+                    if (dcPlan.NewFile is { } newDcFile)
+                    {
+                        pendingDataConvertFiles.Add(newDcFile);
+                        // The holder file calls EVERY one of its methods, used by this flow or not, so every
+                        // SsisFn helper any of them needs must be emitted -- not only the one this flow calls.
+                        foreach (var holderMethod in dcPlan.Methods) CollectSsisFunctions(holderMethod.Expression, functionsUsed);
+                    }
                     CollectSsisFunctions(dcMethod.Expression, functionsUsed);
                     assignments.Add($"        {destId} = {dcPlan.ClassName}.{dcMethod.MethodName}(row),");
                     continue;
@@ -666,7 +672,7 @@ public static class TransformEmitter
             }
             else if (unrecognizedComponentColumns.TryGetValue(column.PipelineColumnName, out var producer))
             {
-                if (producer.ScriptComponent is null)
+                if (producer.ScriptComponent is null && !SourceInfo.IsPortableUnknownTransform(producer))
                 {
                     // Any OTHER unrecognized producer (not a Script Component) stays Unclassified,
                     // per-column, unchanged -- that is missing TOOL support, and grouping/hand-
@@ -701,8 +707,8 @@ public static class TransformEmitter
                 if (seamType is null)
                 {
                     gaps.Add(new GenerationGap($"{request.EntityName}.{column.ExternalColumnName}",
-                        $"column '{column.PipelineColumnName}' is produced by Script Component '{producer.Name}' but its own destination type could not be resolved -- cannot generate a seam for it.",
-                        Kind: GapKind.ScriptComponentColumn, EvidenceRefId: producer.RefId));
+                        $"column '{column.PipelineColumnName}' is produced by {(producer.ScriptComponent is null ? "unrecognized component" : "Script Component")} '{producer.Name}' but its own destination type could not be resolved -- cannot generate a seam for it.",
+                        Kind: producer.ScriptComponent is null ? GapKind.Unclassified : GapKind.ScriptComponentColumn, EvidenceRefId: producer.RefId));
                     continue;
                 }
 
@@ -752,6 +758,15 @@ public static class TransformEmitter
             // it is sufficient and needs no new uniqueness machinery of its own.
             var resultTypeName = $"{request.TransformClassName}{sanitizedName}Result";
             var columnList = string.Join(", ", group.Columns.Select(c => c.ExternalColumnName));
+            // An UNRECOGNIZED synchronous component (SourceInfo.IsPortableUnknownTransform) rides
+            // the exact same seam mechanism as a Script Component, but there is no script to port:
+            // its gap is a ComponentPort (Tier-2 mechanics, always unverified) and the wording says
+            // so instead of claiming a script exists.
+            var isPort = group.Producer.ScriptComponent is null;
+            var portKind = isPort ? GapKind.ComponentPort : GapKind.ScriptComponentColumn;
+            var portWhat = isPort
+                ? $"unrecognized component '{group.Producer.Name}' ({group.Producer.ComponentClassId})"
+                : $"Script Component '{group.Producer.Name}'";
 
             if (request.EmitSeams)
             {
@@ -769,16 +784,16 @@ public static class TransformEmitter
                     : $"internal readonly record struct {resultTypeName}(\n" + string.Join(",\n", recordParams.Select(p => "    " + p)) + "\n);");
 
                 if (seams.Count > 0) seams.Add("");
-                seams.Add($"    /// <summary>Script Component '{group.Producer.Name}', producing {group.Columns.Count} column(s)");
-                seams.Add($"    /// together: {columnList}. Work packet: SCRIPT-COLUMN {request.EntityName}.{sanitizedName}.</summary>");
+                seams.Add($"    /// <summary>{portWhat}, producing {group.Columns.Count} column(s)");
+                seams.Add($"    /// together: {columnList}. Work packet: {(isPort ? "COMPONENT-PORT" : "SCRIPT-COLUMN")} {request.EntityName}.{sanitizedName}.</summary>");
                 seams.Add($"    private partial {resultTypeName} {sanitizedName}({request.RowTypeName} row, in RowContext ctx);");
 
                 // Still a BLOCKING gap, and still reported: a seam is outstanding work, not a
                 // resolution. generation-readiness.md must keep saying this package is not
                 // generatable until the fill exists -- which is literally true, it won't build.
                 gaps.Add(new GenerationGap($"{request.EntityName}.{sanitizedName}",
-                    $"Script Component '{group.Producer.Name}' produces {group.Columns.Count} column(s) ({columnList}) -- emitted as a single `private partial {resultTypeName} {sanitizedName}({request.RowTypeName} row, in RowContext ctx)` seam. The project will not compile (CS8795) until a second part of '{request.TransformClassName}' implements it; apply one with `ssisx apply-fills`.",
-                    Kind: GapKind.ScriptComponentColumn,
+                    $"{portWhat} produces {group.Columns.Count} column(s) ({columnList}) -- emitted as a single `private partial {resultTypeName} {sanitizedName}({request.RowTypeName} row, in RowContext ctx)` seam. The project will not compile (CS8795) until a second part of '{request.TransformClassName}' implements it; apply one with `ssisx apply-fills`.",
+                    Kind: portKind,
                     EvidenceRefId: group.Producer.RefId,
                     TransformClassName: request.TransformClassName));
 
@@ -788,7 +803,7 @@ public static class TransformEmitter
                 // a separate, non-blocking work item from the port itself, sharing its own
                 // Location so both land under the same component in `gaps.json`.
                 gaps.Add(new GenerationGap($"{request.EntityName}.{sanitizedName}",
-                    $"Script Component '{group.Producer.Name}' ({sanitizedName}) has no generated test at all (a filled seam is human logic -- " +
+                    $"{portWhat} ({sanitizedName}) has no generated test at all (a filled seam is human logic -- " +
                     $"write one exercising the ported {sanitizedName} once its seam is filled, e.g. " +
                     $"`new {request.TransformClassName}().Map(row, ctx)` on a representative `{request.RowTypeName}`).",
                     IsBlocking: false, Kind: GapKind.TestOracle, EvidenceRefId: group.Producer.RefId));
@@ -796,8 +811,8 @@ public static class TransformEmitter
             else
             {
                 gaps.Add(new GenerationGap($"{request.EntityName}.{sanitizedName}",
-                    $"Script Component '{group.Producer.Name}' produces {group.Columns.Count} column(s) ({columnList}) -- cannot safely generate a passthrough reference; its transform logic must be ported by hand, the same limitation as a Script Task. Re-run with --seams for a fillable partial-method seam instead of this plain gap.",
-                    Kind: GapKind.ScriptComponentColumn,
+                    $"{portWhat} produces {group.Columns.Count} column(s) ({columnList}) -- cannot safely generate a passthrough reference; its transform logic must be ported by hand, the same limitation as a Script Task. Re-run with --seams for a fillable partial-method seam instead of this plain gap.",
+                    Kind: portKind,
                     EvidenceRefId: group.Producer.RefId,
                     TransformClassName: request.TransformClassName));
             }
@@ -927,7 +942,8 @@ public static class TransformEmitter
         if (seams.Count > 0)
         {
             var seamCount = seams.Count(s => s.Contains("private partial "));
-            lines.Add($"/// <summary>Has {seamCount} unimplemented Tier-2 seam(s): each is a Script Component, computing");
+            var seamOwner = seams.Any(s => s.Contains("COMPONENT-PORT")) ? "an unrecognized component (unverified port)" : "a Script Component";
+            lines.Add($"/// <summary>Has {seamCount} unimplemented Tier-2 seam(s): each is {seamOwner}, computing");
             lines.Add("/// one or more columns together, whose logic this tool does not translate. Implement each");
             lines.Add("/// one in a SECOND PART of this partial class -- a class part, not just a method body, so");
             lines.Add("/// the port can declare its own fields (a compiled Regex, a lookup table). Until then this");
@@ -939,6 +955,15 @@ public static class TransformEmitter
             : $"public sealed {partial}class {request.TransformClassName} : IRowTransform<{request.RowTypeName}, {request.EntityName}>";
         lines.Add(declaration);
         lines.Add("{");
+        // A Lookup whose copied columns this flow never writes leaves the primary-constructor parameter
+        // unread (CS9113, an error under TreatWarningsAsErrors). Keep the constructor shape the caller uses.
+        if (request.LookupJoin is { } unusedCheck
+            && !assignments.Concat(computeMethods).Any(a => a.Contains(unusedCheck.CacheParameterName, StringComparison.Ordinal)))
+        {
+            lines.Add($"    // No column this flow writes comes from the Lookup, so nothing reads it here.");
+            lines.Add($"    internal {unusedCheck.UnitClassName} UnusedLookup => {unusedCheck.CacheParameterName};");
+            lines.Add("");
+        }
         // Block-bodied only when at least one Script-Component seam feeds this Map() -- one local
         // variable per component, computed exactly once per row, then referenced by every one of
         // that component's own properties in the object initializer below (indented one level
@@ -1193,11 +1218,19 @@ public static class TransformEmitter
                 foreach (var col in output.Columns.Where(c => c.Expression is not null))
                     computedNames.Add(col.Name);
 
+        // A column produced by a component this tool does not translate (a Script Component, say) is not a
+        // property of the flow's row type, so a holder method reading `row.X` for it would not compile.
+        var untranslatedProducerNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var component in pipeline.Components.Where(c => !IsRecognizedPassthroughComponent(c)
+                     && c.ComponentClassId is not ("Microsoft.DerivedColumn" or "Microsoft.DataConvert" or "Microsoft.CopyMap")))
+            foreach (var output in component.Outputs.Where(o => o.IsErrorOut != true))
+                foreach (var col in output.Columns) untranslatedProducerNames.Add(col.Name);
+
         var methods = new List<DataConvertMethod>();
         foreach (var col in dataConversion.DataConvert?.Columns ?? [])
         {
             var edge = lineage.Edges.FirstOrDefault(e => e.Kind == "DataConversion" && e.ToColumnName == col.OutputColumnName);
-            if (edge is null || computedNames.Contains(edge.FromColumnName)) continue;
+            if (edge is null || computedNames.Contains(edge.FromColumnName) || untranslatedProducerNames.Contains(edge.FromColumnName)) continue;
             if (DataConvertReturnClrType(col.TargetDataType) is not { } returnType) continue;
             if (WrapDataConversion(col, $"row.{PackageGenerator.SanitizeIdentifier(edge.FromColumnName)}") is not TranslatedOk wrapped) continue;
             methods.Add(new DataConvertMethod(col.OutputColumnName, PackageGenerator.SanitizeIdentifier(col.OutputColumnName),
@@ -1321,6 +1354,14 @@ public static class TransformEmitter
     /// independent-review fix plan) can reuse the identical recognition list -- one set, not
     /// two that could drift apart.</summary>
     internal static bool IsRecognizedPassthroughComponent(PipelineComponentSpec component) =>
+        IsRecognizedBeforePorts(component)
+        || SourceInfo.IsScriptSource(component);
+
+    /// <summary>Recognition by class id/payload only, EXCLUDING script and portable-unknown
+    /// sources. Split out so <see cref="SourceInfo.IsPortableUnknownSource"/> can ask "is this
+    /// already understood?" without recursing through <see cref="SourceInfo.IsScriptSource"/>,
+    /// which itself calls it.</summary>
+    internal static bool IsRecognizedBeforePorts(PipelineComponentSpec component) =>
         RecognizedPassthroughComponentClassIds.Contains(component.ComponentClassId)
         || SourceInfo.IsSqlSource(component)
         || component.AdoNetDestination is not null

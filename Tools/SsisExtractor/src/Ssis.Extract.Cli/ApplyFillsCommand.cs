@@ -72,7 +72,7 @@ internal static class ApplyFillsCommand
     private static readonly Regex ProvenanceCommentPattern =
         new(@"^\s*//\s*ssisx-fill:\s*(?<fields>.+)$", RegexOptions.Compiled);
 
-    private sealed record FillProvenance(string? GapId, string? Author, string? Date, string? EvidenceSha256);
+    private sealed record FillProvenance(string? GapId, string? Author, string? Date, string? EvidenceSha256, string? Basis = null);
 
     /// <summary>Matches an implementing part of a Script-Component combined seam, e.g.
     /// <c>private partial SCR_CleanseCustomerRowResult SCR_CleanseCustomerRow(Row row, in RowContext ctx) =&gt; ...</c>.
@@ -184,7 +184,9 @@ internal static class ApplyFillsCommand
         // match available is reported explicitly rather than silently guessing (see below).
         var expected = new Dictionary<string, Dictionary<string, List<GapSpec>>>(StringComparer.Ordinal);
         var expectedPrecise = new Dictionary<string, Dictionary<(string ClassName, string Method), GapSpec>>(StringComparer.Ordinal);
-        foreach (var gap in gaps.Where(g => g.Kind == GapKind.ScriptComponentColumn))
+        // ComponentPort (a seam for an UNRECOGNIZED component, no script exists) is shaped exactly
+        // like a ScriptComponentColumn seam, so it shares this map and every seam-matching path below.
+        foreach (var gap in gaps.Where(g => g.Kind is GapKind.ScriptComponentColumn or GapKind.ComponentPort))
         {
             var seamName = gap.Location[(gap.Location.LastIndexOf('.') + 1)..];
             if (seamName.Length == 0) continue;
@@ -281,6 +283,7 @@ internal static class ApplyFillsCommand
         var collidingFiles = new List<string>();
         var orphanedMethods = new List<string>();
         var staleSeams = new List<string>();
+        var unverifiedApplied = 0; // ComponentPort seams actually copied into generate/ this run
         var unknownPackages = new List<string>();
         // Keyed by GapId, NOT by the bare seam/method name -- a real, confirmed bug: two or more
         // Script Components left at SSIS's own unrenamed default display name ("Script Component")
@@ -478,6 +481,7 @@ internal static class ApplyFillsCommand
                                 Status = FillStatus.Stale, Author = provenance.Author, Date = provenance.Date,
                                 RecordedEvidenceSha256 = recorded, CurrentEvidenceSha256 = current,
                                 ConformanceRuleId = ConformanceRuleId(gap),
+                                Unverified = gap.Kind == GapKind.ComponentPort, Basis = gap.Kind == GapKind.ComponentPort ? provenance.Basis : null,
                             });
                             if (!staleMethods.TryGetValue(packageName, out var staleSet))
                                 staleMethods[packageName] = staleSet = new HashSet<string>(StringComparer.Ordinal);
@@ -496,6 +500,7 @@ internal static class ApplyFillsCommand
                             Author = provenance?.Author, Date = provenance?.Date,
                             RecordedEvidenceSha256 = provenance?.EvidenceSha256, CurrentEvidenceSha256 = gap.EvidenceSha256,
                             ConformanceRuleId = ConformanceRuleId(gap),
+                            Unverified = gap.Kind == GapKind.ComponentPort, Basis = gap.Kind == GapKind.ComponentPort ? provenance?.Basis : null,
                         });
                     }
 
@@ -530,6 +535,7 @@ internal static class ApplyFillsCommand
                     File.Copy(fillFile, Path.Combine(targetDir, fileName), overwrite: true);
                     Console.WriteLine($"      -> copied to {targetDir}\\{fileName}");
                     applied.Add($"{packageName}/Fills/{fileName} ({string.Join(", ", recognized)})");
+                    unverifiedApplied += seams.Count(s => s.Gap is { Kind: GapKind.ComponentPort } && recognized.Contains(s.Seam));
 
                     if (!filledMethods.TryGetValue(packageName, out var set))
                         filledMethods[packageName] = set = new HashSet<string>(StringComparer.Ordinal);
@@ -802,7 +808,7 @@ internal static class ApplyFillsCommand
         Report(
             fillsDir, manifestPath, applied, stillUnfilled, staleSeams, orphanedFiles, noSeamFiles, collidingFiles, orphanedMethods, unknownPackages, conformanceLinks,
             testOracleApplied, testOracleOpen, testOracleStale, testOracleOrphaned,
-            localDataApplied, localDataOpen, localDataOrphaned);
+            localDataApplied, localDataOpen, localDataOrphaned, unverifiedApplied);
 
         if (orphanedFiles.Count > 0 || noSeamFiles.Count > 0 || collidingFiles.Count > 0 || orphanedMethods.Count > 0 || unknownPackages.Count > 0
             || testOracleOrphaned.Count > 0 || localDataOrphaned.Count > 0) return 1;
@@ -912,7 +918,7 @@ internal static class ApplyFillsCommand
 
     private static FillProvenance ParseProvenance(string fields)
     {
-        string? gapId = null, author = null, date = null, hash = null;
+        string? gapId = null, author = null, date = null, hash = null, basis = null;
         foreach (var token in fields.Split(' ', StringSplitOptions.RemoveEmptyEntries))
         {
             var eq = token.IndexOf('=');
@@ -924,9 +930,10 @@ internal static class ApplyFillsCommand
                 case "Author": author = value; break;
                 case "Date": date = value; break;
                 case "EvidenceSha256": hash = value; break;
+                case "Basis": basis = value; break; // ComponentPort only; unknown keys are ignored
             }
         }
-        return new FillProvenance(gapId, author, date, hash);
+        return new FillProvenance(gapId, author, date, hash, basis);
     }
 
     private static void Report(
@@ -934,11 +941,13 @@ internal static class ApplyFillsCommand
         List<string> staleSeams, List<string> orphanedFiles, List<string> noSeamFiles, List<string> collidingFiles, List<string> orphanedMethods,
         List<string> unknownPackages, List<string> conformanceLinks,
         List<string> testOracleApplied, List<string> testOracleOpen, List<string> testOracleStale, List<string> testOracleOrphaned,
-        List<string> localDataApplied, List<string> localDataOpen, List<string> localDataOrphaned)
+        List<string> localDataApplied, List<string> localDataOpen, List<string> localDataOrphaned, int unverifiedApplied)
     {
         var sb = new StringBuilder();
         sb.AppendLine($"apply-fills: {applied.Count} fill file(s) applied from {fillsDir}");
         foreach (var line in applied) sb.AppendLine($"  + {line}");
+        if (unverifiedApplied > 0)
+            sb.AppendLine($"  ! UNVERIFIED component port(s) applied: {unverifiedApplied} (no source existed; Basis recorded in fills-applied.json)");
 
         if (staleSeams.Count > 0)
         {

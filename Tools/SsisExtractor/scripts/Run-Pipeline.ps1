@@ -376,6 +376,12 @@ if (Test-Path $gapsJsonPath) {
         $gaps = @($parsedGaps | ForEach-Object { $_ })
         $byTier = $gaps | Group-Object Tier | Sort-Object Name
         Write-Host "  gaps by tier  : $(($byTier | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', ') (total $($gaps.Count))"
+        # COMPONENT-PORT gaps: AI-authored behaviour for unrecognized components, never verified
+        # against a source. Printed only when there are some, so a clean run's output is unchanged.
+        $unverifiedPorts = @($gaps | Where-Object { $_.Kind -eq 'ComponentPort' }).Count
+        if ($unverifiedPorts -gt 0) {
+            Write-Host "  unverified component ports: $unverifiedPorts"
+        }
     }
     catch {
         Write-Warning "Could not parse $gapsJsonPath for a gap-tier summary: $_"

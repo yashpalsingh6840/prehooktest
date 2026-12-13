@@ -602,6 +602,23 @@ the client's `.dtsx` files, and `<out>` with wherever you want output written (e
 > file has no provenance convention). Then run `ssisx apply-fills --out <out> --fills
 > fills-library` and confirm it reports `Applied`.
 
+### COMPONENT-PORT gaps (unrecognized components)
+
+`generate` emits a compile-blocking seam (CS8795 until filled) for an unrecognized source with no
+input, or an unrecognized synchronous 1-in/1-out transform. There is no source to port: the packet
+holds only the class id, properties and output columns. If the behaviour is not actually known,
+the answer is one line saying so, with no file written. Ports are recorded UNVERIFIED (Basis
+recorded; `apply-fills` prints `! UNVERIFIED component port(s) applied`), so never call such a
+package plainly "verified". A class id that recurs across packages is the signal to request a real
+deterministic emitter rather than more fills.
+
+> This is a COMPONENT-PORT gap (unrecognized component). Open `<out>\gaps\<PackageName>\<GapId>.md`.
+> If you do not know this component's behaviour, reply with one line saying so and write nothing.
+> Otherwise write the seam implementation under `fills-library\<PackageName>\<Class>.Fills.cs`,
+> first line `// ssisx-fill: GapId=... Author=... Date=... EvidenceSha256=... Basis=documented|vendor-doc|inferred`,
+> with a `// Assumptions:` block. Then run `ssisx apply-fills --out <out> --fills fills-library` and
+> report the UNVERIFIED line it prints.
+
 **A Tier-3 gap (tool doesn't support this shape):**
 > This gap is Tier 3 (`MissingToolSupport`). Don't try to work around it -- summarize what SSIS
 > feature it is (from the gap's reason text) so I can decide whether it's worth asking for a

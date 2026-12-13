@@ -658,6 +658,31 @@ public class TransformEmitterTests
 
 
     [Fact]
+    public void Emit_KeepsTheLookupConstructorParameterRead_WhenNoWrittenColumnComesFromTheLookup()
+    {
+        // A Lookup whose copied columns this flow never writes used to leave the transform's primary-
+        // constructor parameter unread -- CS9113, an error under TreatWarningsAsErrors (hit on a real
+        // client package, PerformanceStagingTransform).
+        var package = TestFixtures.LoadPackage("LoadReferenceData.dtsx");
+        var pipeline = TestFixtures.FindPipeline(package, "DFT_LoadDepartment");
+        var derivedColumn = TestFixtures.FindComponent(package, "Microsoft.DerivedColumn", "DER_DepartmentKey");
+        var destination = TestFixtures.FindComponent(package, "Microsoft.OLEDBDestination", "OLEDST_Department");
+
+        var request = new TransformRequest(
+            "LoadReferenceData.Mapping", "DepartmentTransform",
+            "LoadReferenceData.Csv", "DepartmentCsvRow",
+            "LoadReferenceData.Model", "Department",
+            "LoadReferenceData.Ssis",
+            pipeline, [derivedColumn], destination,
+            LookupJoin: new LookupJoinSpec("LKP_CountryCache", "lookup", "CountryId", "int",
+                new Dictionary<string, string> { ["NotADestinationColumn"] = "RegionName" }, "LKP_Country"));
+
+        var file = Assert.Single(TransformEmitter.Emit(request).Result.Files);
+
+        Assert.Contains("DepartmentTransform(LKP_Country lookup)", file.Content);
+        Assert.Contains("UnusedLookup => lookup;", file.Content);
+    }
+    [Fact]
     public void Emit_EmitsASeam_ForAScriptComponentColumn_WhenSeamsAreEnabled()
     {
         // The same real shape as the test above -- but with --seams, the component's own 2
@@ -790,6 +815,8 @@ public class TransformEmitterTests
             // A real Script Component carries this payload; an unrecognized producer that is NOT
             // one leaves it null, which is what keeps a Tier-3 gap out of the seam path.
             ScriptComponent = withScriptComponentPayload ? new ScriptComponentPayload { Language = "CSharp" } : null,
+            // A real Script Component TRANSFORM always has an input (a source has none).
+            Inputs = [new PipelineInputSpec { RefId = "SCR_Test.Inputs[Input 0]", Name = "Input 0" }],
             Outputs =
             [
                 new PipelineOutputSpec

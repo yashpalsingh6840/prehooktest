@@ -300,6 +300,88 @@ public class ApplyFillsCommandTests : IDisposable
         Assert.Equal(CurrentHash, record.CurrentEvidenceSha256);
     }
 
+    // ComponentPort: a seam for an UNRECOGNIZED component with no script at all. Shaped exactly like
+    // a ScriptComponentColumn seam, so it goes through the same matching path -- but its fill carries
+    // a Basis= field and the record is flagged Unverified (no source existed to check the port against).
+    private const string ComponentPortGapId = "COMPONENT-PORT:Pkg:Foo.SCR_Bar";
+    private static GapSpec ComponentPortGap(string evidenceHash) => new()
+    {
+        GapId = ComponentPortGapId, Package = Package, Kind = GapKind.ComponentPort, Tier = GapTier.MissingLogic,
+        Location = "Foo.SCR_Bar", Reason = "unrecognized component -- no script to port", IsBlocking = true,
+        EvidenceSha256 = evidenceHash, TransformClassName = "FooTransform",
+    };
+
+    [Fact]
+    public void Run_AppliesAComponentPortFill_AndRecordsItAsUnverifiedWithItsBasis()
+    {
+        WriteGaps(ComponentPortGap(CurrentHash));
+        WriteFill("FooTransform.Fills.cs", $$"""
+            namespace Pkg.Mapping;
+
+            public sealed partial class FooTransform
+            {
+                // ssisx-fill: GapId={{ComponentPortGapId}} Author=tester Date=2026-12-13 EvidenceSha256={{CurrentHash}} Basis=inferred
+                private partial SCR_BarResult SCR_Bar(FooRow row, in RowContext ctx) => new("x");
+            }
+            """);
+
+        var output = CaptureConsole(() => ApplyFillsCommand.Run(["--out", _root]));
+
+        Assert.True(File.Exists(Path.Combine(_root, "generate", Package, "Fills", "FooTransform.Fills.cs")));
+        Assert.Contains("UNVERIFIED component port(s) applied: 1", output);
+        var record = Assert.Single(ReadManifest());
+        Assert.Equal(FillStatus.Applied, record.Status);
+        Assert.Equal(ComponentPortGapId, record.GapId);
+        Assert.True(record.Unverified);
+        Assert.Equal("inferred", record.Basis);
+    }
+
+    [Fact]
+    public void Run_RefusesAStaleComponentPortFill_AndDoesNotCopyIt()
+    {
+        WriteGaps(ComponentPortGap(CurrentHash));
+        WriteFill("FooTransform.Fills.cs", $$"""
+            namespace Pkg.Mapping;
+
+            public sealed partial class FooTransform
+            {
+                // ssisx-fill: GapId={{ComponentPortGapId}} Author=tester Date=2026-12-01 EvidenceSha256={{OldHash}} Basis=inferred
+                private partial SCR_BarResult SCR_Bar(FooRow row, in RowContext ctx) => new("x");
+            }
+            """);
+
+        var exitCode = ApplyFillsCommand.Run(["--out", _root]);
+
+        Assert.Equal(3, exitCode);
+        Assert.False(Directory.Exists(Path.Combine(_root, "generate", Package, "Fills")));
+        var record = Assert.Single(ReadManifest());
+        Assert.Equal(FillStatus.Stale, record.Status);
+        Assert.True(record.Unverified);
+    }
+
+    [Fact]
+    public void Run_ReportsAComponentPortFillForAnUnaskedSeamAsOrphaned()
+    {
+        WriteGaps(ComponentPortGap(CurrentHash));
+        WriteFill("FooTransform.Fills.cs", $$"""
+            namespace Pkg.Mapping;
+
+            public sealed partial class FooTransform
+            {
+                // ssisx-fill: GapId={{ComponentPortGapId}} Author=tester Date=2026-12-13 EvidenceSha256={{CurrentHash}} Basis=documented
+                private partial SCR_OtherResult SCR_Other(FooRow row, in RowContext ctx) => new("x");
+            }
+            """);
+
+        var exitCode = ApplyFillsCommand.Run(["--out", _root]);
+
+        Assert.Equal(1, exitCode);
+        Assert.False(Directory.Exists(Path.Combine(_root, "generate", Package, "Fills")));
+        var record = Assert.Single(ReadManifest());
+        Assert.Equal(FillStatus.Orphaned, record.Status);
+        Assert.Equal("SCR_Other", record.Seam);
+    }
+
     [Fact]
     public void Run_ReportsAnOrphan_ForASeamNoGapAskedFor_AndDoesNotCopyIt()
     {

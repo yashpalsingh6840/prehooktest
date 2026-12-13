@@ -10139,3 +10139,13 @@ generated-test pass counts above).
 
 ## Emitter improvement plan (2026-12)
 Plan: `Docs/Emitter-Improvement-Plan.md`. Progress ledger and wave-gate results (including the Wave 5 gate / FINAL summary and still-open STOPs): `Docs/Emitter-Improvement-Progress.md`.
+
+
+### COMPONENT-PORT seams for unrecognized components (2026-12-13)
+- What: `ssisx generate` now emits a compile-blocking `private partial` seam for two unrecognized shapes only: (a) a source with no input (e.g. a third-party JSON/CDC source), seam `private partial IEnumerable<Row> X(PackageVariables variables)`; (b) an unrecognized synchronous 1-input/1-output transform (e.g. Character Map in-place, an audit-style component), seam `private partial XResult X(Row row, in RowContext ctx)`.
+- Rails: the seam is a compile block (CS8795) until filled; every port is recorded UNVERIFIED (fills-applied.json Unverified=true plus Basis=documented|vendor-doc|inferred; apply-fills prints a `! UNVERIFIED component port(s) applied` line; generate-report shows `Unverified component ports: N`); each gets a companion test-oracle packet; fills carry the staleness hash like every other Tier-2 fill.
+- There is no source to port: the packet holds only the class id, non-empty properties and output columns. The AI rule is to reply with one line and write nothing when the behaviour is not actually known; otherwise implement with an Assumptions block and never invent behaviour.
+- Packet header carries `Suggested-Model` (haiku only for a stock `Microsoft.*` component with <= 12 columns, else sonnet).
+- Stays Tier 3 with NO packet, by design: multiple inputs or outputs, asynchronous, row-count-changing, or blocking components. Those are topology/runtime gaps for tool work, never AI-patched per package. The flat-map (row-count-changing) shape is deferred.
+- Promotion rule: a COMPONENT-PORT class id that recurs across packages is the signal to ask for a real deterministic emitter instead of more fills.
+- Verification so far: regeneration of the 85 extractor fixtures and the RBC portfolio is byte-identical to before this change; full suites green; one derived fixture filled end to end (generate, apply-fills, build). No live run against a real third-party component.

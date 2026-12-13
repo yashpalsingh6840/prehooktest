@@ -66,6 +66,15 @@ that folder's own `HOW-TO-FILL-GAPS.md`. This file assumes `Tools\` itself is op
    do not pass `--naming ssis` unless the user asks for SSIS names. A fill keyed by GapId or by seam
    signature keeps working; only calls to renamed methods or classes need the new name.
 
+17. **COMPONENT-PORT gaps (unrecognized components) have NO source to port.** The packet carries only
+   the component class id, its properties and output columns. If you do not actually know the
+   component's behaviour, reply with ONE line saying so and write nothing. Otherwise implement it,
+   put `Basis=documented|vendor-doc|inferred` on the `// ssisx-fill:` line, add a `// Assumptions:`
+   block, and never invent behaviour. Every such port is recorded UNVERIFIED -- never describe a
+   package with applied-but-unverified ports as plainly "verified". Route by `Suggested-Model`
+   (haiku for a stock `Microsoft.*` component with <= 12 columns, else sonnet); pass the packet
+   FILE PATH to an agent, one packet per run.
+
 ## Also
 
 - Exit 98/99 = a genuine tool bug, not yours to fix -- point me at the written

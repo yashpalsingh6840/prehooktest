@@ -210,7 +210,7 @@ internal static class Program
               ssisx generate --input <dir|file.dtsx|file.dtproj|file.ispac> --out <dir>
                               [--recursive] [--package <name>] [--namespace-prefix <prefix>]
                               [--unsafe-skip-seams] [--skip-tests] [--notifications]
-                              [--fills <dir>] [--etl-core <path>] [--framework net8.0|net10.0]
+                              [--fills <dir>] [--config-dir <dir>] [--etl-core <path>] [--framework net8.0|net10.0]
                               [--storage local|s3] [--naming domain|ssis] [--settings <file>]
 
             generate options: turns a package into a runnable C# ETL project -- entity,
@@ -226,6 +226,9 @@ internal static class Program
             a bad value, or any password-like key is exit 2 with the JSON path named. Secrets are
             never accepted there. An explicit --storage or --notifications wins over the file; the
             file wins over the built-in defaults. The file is read-only input, never written.
+            --config-dir <dir> is where to look for a legacy package configuration file (.dtsConfig)
+            besides the folder of the .dtsx itself. When found, its connection-string and variable
+            overrides are applied before generating; a file that is not found leaves a warning gap.
             --etl-core <path> copies that folder into <out>/generate/Etl.Core/ as part of
             THIS command (e.g. --etl-core Tools/Etl.Core, or a relative ../Etl.Core if you're
             already inside Tools/SsisExtractor) -- do this every time unless you have a
@@ -329,6 +332,11 @@ internal static class Program
             same way `extract`'s own gate-1 claims are: --fills points at that directory
             (default <out>/fills/), which ssisx only ever READS -- both the seam parts
             applied by 'apply-fills' and <Package>.decisions.json.
+            COMPONENT-PORT (unrecognized components): an unrecognized source with no input, or an
+            unrecognized synchronous 1-in/1-out transform, gets a compile-blocking private partial
+            seam (CS8795 until filled) and a work packet with NO source to port -- only the class
+            id, properties and output columns. Ports are recorded UNVERIFIED with a Basis field
+            (documented|vendor-doc|inferred). Other unknown shapes stay plain Tier-3 gaps.
 
               ssisx apply-fills --out <dir> [--fills <dir>] [--claims <dir>]
 
@@ -361,6 +369,8 @@ internal static class Program
             method/class at all -- the exact shape a missing 'partial' keyword or a renamed
             seam produces), and every resulting Applied/Stale/Orphaned/Unattributed decision,
             for exactly this kind of "ran apply-fills, nothing happened, no idea why" case.
+            COMPONENT-PORT fills are recorded UNVERIFIED (fills-applied.json: Unverified=true, Basis);
+            apply-fills prints '! UNVERIFIED component port(s) applied' when any are applied.
             Exits 1 on an orphan, 3 while any seam is unfilled or stale.
 
               ssisx apply-tests --out <dir> [--fills <dir>] [--strict]

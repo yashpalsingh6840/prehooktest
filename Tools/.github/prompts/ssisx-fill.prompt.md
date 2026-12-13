@@ -102,6 +102,15 @@ would, so treat this as settled, not a guess needing a human check); `FireInform
 If a task's real logic cannot be reproduced against these abstractions, **say so plainly
 instead of inventing a substitute.**
 
+### COMPONENT-PORT packets (unrecognized components)
+
+These packets have no source, only the class id, properties and output columns. Early exit: if you
+do not actually know the component's behaviour, reply with ONE line saying so and write nothing.
+Otherwise write the seam, put `Basis=documented|vendor-doc|inferred` at the end of the
+`// ssisx-fill:` first line, add a `// Assumptions:` block, and never invent behaviour. Use the
+packet's `Suggested-Model` (haiku or sonnet); pass the packet file path, one packet per run. Every
+such fill is UNVERIFIED, so report it as unverified.
+
 ## Step 3 — apply and build
 
 Resolve `$ssisx` / `$dotnet` via the bootstrap block in `ssisx-extract.prompt.md` (Step 1) —

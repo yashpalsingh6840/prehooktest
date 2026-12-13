@@ -44,6 +44,51 @@ internal static class SourceInfo
 
     public static string? ConnectionName(PipelineComponentSpec source) =>
         source.OleDbSource?.ConnectionName ?? source.AdoNetSource?.ConnectionName;
+
+    /// <summary>A Script Component used as a SOURCE: it has no input at all and produces rows
+    /// from its own script (the "Footer Row" of an export package, say). Its logic is a Tier-2
+    /// seam, never translated. ALSO true for a <see cref="IsPortableUnknownSource"/> -- an
+    /// unrecognized (typically third-party) source with no script at all: the identical
+    /// partial-method seam shape, so every flow shape that already handles a script source handles
+    /// it unchanged. <see cref="ScriptSourceEmitter"/> tells the two apart (gap kind and wording)
+    /// by <c>ScriptComponent is null</c>.</summary>
+    public static bool IsScriptSource(PipelineComponentSpec component) =>
+        (component.ScriptComponent is not null && component.Inputs.Count == 0)
+        || IsPortableUnknownSource(component);
+
+    /// <summary>
+    /// A component this tool does not recognize at all (not a modelled transform, not a known
+    /// source/destination/pass-through, not a Script Component) that has NO input and at least one
+    /// typed non-error output column -- e.g. a ZappySys JSON source or an Attunity CDC source. Its
+    /// row shape is fully known from the extracted metadata; only its behaviour is not, which is
+    /// exactly what a <c>ComponentPort</c> seam asks an AI to supply (UNVERIFIED -- no source exists
+    /// to port). A component with an input, or with no typed output column, is deliberately NOT
+    /// portable here and keeps its ordinary gap.
+    /// </summary>
+    /// <summary>
+    /// The transform counterpart of <see cref="IsPortableUnknownSource"/>: an unrecognized
+    /// component with exactly one input and exactly one non-error output that is SYNCHRONOUS (its
+    /// output rides the input buffer, so every input column passes through and the component only
+    /// adds/rewrites a few). That is precisely the shape the existing Script Component column seam
+    /// already handles -- one 1:1 result record per row for the columns the destination needs --
+    /// so it is routed through the same mechanism as a <c>ComponentPort</c> (unverified: no source
+    /// exists). Asynchronous components (row-count-changing, e.g. Unpivot) and multi-output ones are
+    /// deliberately NOT portable here and keep their ordinary gap.
+    /// </summary>
+    public static bool IsPortableUnknownTransform(PipelineComponentSpec component) =>
+        component.ScriptComponent is null
+        && component.Inputs.Count == 1
+        && !TransformEmitter.IsRecognizedBeforePorts(component)
+        && !PackagePlanner.ModelledTransformComponentClassIds.Contains(component.ComponentClassId)
+        && component.Outputs.Count(o => o.IsErrorOut != true) == 1
+        && component.Outputs.First(o => o.IsErrorOut != true).SynchronousInputId is not null;
+
+    public static bool IsPortableUnknownSource(PipelineComponentSpec component) =>
+        component.ScriptComponent is null
+        && component.Inputs.Count == 0
+        && !TransformEmitter.IsRecognizedBeforePorts(component)
+        && !PackagePlanner.ModelledTransformComponentClassIds.Contains(component.ComponentClassId)
+        && component.Outputs.Any(o => o.IsErrorOut != true && o.Columns.Any(c => c.DataType is not null));
 }
 
 internal static class AdoNetSupport

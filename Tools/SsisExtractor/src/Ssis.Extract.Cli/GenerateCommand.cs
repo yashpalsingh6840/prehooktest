@@ -51,6 +51,7 @@ internal static class GenerateCommand
         // settings actually exist to configure.
         var includeNotifications = false;
         string? fillsDir = null;
+        string? configDir = null;
         string? etlCorePath = null;
         var packageNames = new List<string>();
         // net10.0 stays the default -- omitting --framework changes nothing for an existing
@@ -106,6 +107,7 @@ internal static class GenerateCommand
                     case "--notifications": includeNotifications = true; break;
                     case "--settings": settingsPath = RequireValue(args, ref i, "--settings"); break;
                     case "--fills": fillsDir = RequireValue(args, ref i, "--fills"); break;
+                    case "--config-dir": configDir = RequireValue(args, ref i, "--config-dir"); break;
                     // Folds the "copy Etl.Core alongside the generated output" step into this
                     // command instead of leaving it as a separate manual step someone (a human,
                     // or an AI assistant with limited budget/attention) can forget -- exactly
@@ -257,6 +259,13 @@ internal static class GenerateCommand
 
             Console.WriteLine($"generating {package.ObjectName} ({packageOrdinal} of {loaded.Packages.Count})...");
             var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+
+            // Apply any legacy .dtsConfig found next to the .dtsx (or in --config-dir) before generating.
+            foreach (var o in Ssis.Extract.Dtsx.ConfigurationOverlay.Apply(package, configDir is null ? [] : [Path.GetFullPath(configDir)]))
+            {
+                Console.WriteLine($"  configuration {o.ConfigName}: applied {o.AppliedCount} override(s) from {o.FilePath}");
+                foreach (var n in o.Notes) Console.WriteLine($"    {n}");
+            }
 
             PackageGenerateResult result;
             try
@@ -940,6 +949,19 @@ private static List<GenerationGap> WriteFixedFiles(string generateDir, List<Pack
             sb.AppendLine($"| {r.PackageName} | {r.Files.Count} | {r.SiblingFiles.Count} | {r.Gaps.Count} |");
         sb.AppendLine();
 
+        // COMPONENT-PORT: one extra bullet per package that has at least one unverified component
+        // port. Nothing at all is written for a package without one, so output is unchanged for them.
+        var portBullets = results.OrderBy(r => r.PackageName, StringComparer.Ordinal)
+            .Select(r => (r.PackageName, Line: FormatUnverifiedPortLine(r.Gaps.Count(g => g.Kind == GapKind.ComponentPort))))
+            .Where(x => x.Line is not null)
+            .ToList();
+        if (portBullets.Count > 0)
+        {
+            foreach (var (pkg, line) in portBullets)
+                sb.AppendLine($"- {pkg}: {line}");
+            sb.AppendLine();
+        }
+
         // Phase 7.3 (L1/L2): component disposition -- what happened to every pipeline component
         // in every package, not just whether the flow it belongs to wired. Four buckets, see
         // ComponentDisposition's own doc comment: Translated (real generated logic), Passthrough
@@ -1359,6 +1381,8 @@ private static List<GenerationGap> WriteFixedFiles(string generateDir, List<Pack
             sb.AppendLine("// ssisx-fill: GapId=<exact GapId from the table above> Author=<you> Date=<yyyy-mm-dd> EvidenceSha256=<from the packet>");
             sb.AppendLine("```");
             sb.AppendLine();
+            sb.AppendLine("- **`ComponentPort`** (Tier 2, always UNVERIFIED): an unrecognized component with no source. Fill it only if you actually know its behaviour, otherwise say so; it is always recorded UNVERIFIED.");
+            sb.AppendLine();
             sb.AppendLine("## After writing a fill");
             sb.AppendLine();
             sb.AppendLine($"Run `{applyFillsCommand}` -- the `--fills` value MUST match the path printed above");
@@ -1393,6 +1417,15 @@ private static List<GenerationGap> WriteFixedFiles(string generateDir, List<Pack
 
         File.WriteAllText(path, sb.ToString());
     }
+
+    /// <summary>
+    /// The per-package generate-report line for unverified component ports (GapKind.ComponentPort).
+    /// Returns null for zero, so a package without any gets no line at all.
+    /// </summary>
+    internal static string? FormatUnverifiedPortLine(int count) =>
+        count <= 0
+            ? null
+            : $"Unverified component ports: {count} (AI-authored behaviour with no source to check against; apply-fills records Basis)";
 
     /// <summary>Tier 1/2 read as actionable work items; tier 3 reads as an emitter feature request. The packet marker is what a reader scans for.</summary>
     private static string TierLabel(GapSpec gap) => gap.Tier switch

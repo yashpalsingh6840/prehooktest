@@ -128,6 +128,9 @@ public sealed record DataFlowPlan(
     /// query involved at all) and so its own dispatch in
     /// <see cref="PackageGenerator.ResolveFlowSource"/>.</summary>
     PipelineComponentSpec? XmlSource = null,
+    /// <summary>A Script Component acting as the flow's source (no input) -- see
+    /// <see cref="SourceInfo.IsScriptSource"/>.</summary>
+    PipelineComponentSpec? ScriptSource = null,
     /// <summary>Added for Phase 7 of the unsupported-component-types plan --
     /// <c>Microsoft.SCD</c> ("Slowly Changing Dimension"), see <see cref="ScdPlan"/>'s own doc
     /// comment. Mutually exclusive with <see cref="ConditionalSplit"/>/<see cref="Multicast"/>/
@@ -271,7 +274,14 @@ public sealed record UnionSideSource(
     PipelineComponentSpec? Sort,
     PipelineComponentSpec? DataConversion,
     SortKeyPlan? SortKey,
-    IReadOnlyDictionary<string, string> ColumnAliases);
+    IReadOnlyDictionary<string, string> ColumnAliases,
+    // A side that is itself Sort(Distinct) over ANOTHER Union -- e.g. Union(Header, Sort-distinct(Union(A, B))).
+    // When set, SourceComponent is that inner Union component (a placeholder, never a real source).
+    UnionPlan? NestedUnion = null,
+    // The nested Sort's "Remove rows with duplicate sort values" setting.
+    bool Distinct = false,
+    // A Row Count sitting directly between the nested Sort and this Union input.
+    RowCountPlan? RowCount = null);
 
 /// <summary>A genuinely multi-independent-source <c>Microsoft.Merge</c> or <c>Microsoft.UnionAll</c>
 /// flow -- gap-audit Phase 3.6 (2026-09-02), distinct from the "diverge-then-reconverge from one
@@ -328,8 +338,14 @@ public sealed record ConditionalSplitBranchPlan(string OutputName, string? Frien
     /// terminates in one (a Type 1 in-place <c>UPDATE</c>, <see cref="Destination"/> null), and
     /// <c>Historical Attribute Inserts Output</c> passes THROUGH one (closing the outgoing
     /// dimension row) before reaching the shared destination its <c>New Output</c> sibling also
-    /// feeds.</para></summary>
-    List<PipelineComponentSpec>? Commands = null);
+    /// feeds.</para>
+    ///
+    /// <para><paramref name="DataConversions"/> (2026-12): every <c>Microsoft.DataConvert</c> found
+    /// on this branch's own chain (a split branch that converts types before its destination, ~3
+    /// real client packages). Resolved by the branch's own transform exactly like the flow's shared
+    /// upstream Data Conversion.</para></summary>
+    List<PipelineComponentSpec>? Commands = null,
+    List<PipelineComponentSpec>? DataConversions = null);
 
 /// <summary>One Conditional Split, fully resolved: every case in EvaluationOrder, THEN the
 /// default branch last (<see cref="Branches"/>[^1]) -- this ordering is what RouterEmitter and
@@ -816,9 +832,18 @@ public static class PackagePlanner
         // instead of a guess.
         foreach (var config in package.Configurations)
         {
+            if (package.AppliedConfigurations.Contains(config.ObjectName ?? "(unnamed)"))
+            {
+                gaps.Add(new GenerationGap(
+                    $"Package.Configuration.{config.ObjectName ?? "(unnamed)"}",
+                    $"package configuration '{config.ObjectName}' ('{config.ConfigurationString}') was read and its connection-string/variable overrides applied at generate time; if the file changes, regenerate (values not covered by a supported override type were listed in the generate output)",
+                    IsBlocking: false));
+                continue;
+            }
             gaps.Add(new GenerationGap(
                 $"Package.Configuration.{config.ObjectName ?? "(unnamed)"}",
-                $"package configuration override ('{config.ObjectName ?? "(unnamed)"}', type {config.ConfigurationType ?? "?"}, source '{config.ConfigurationString ?? config.ConnectionString ?? "?"}') is not applied by generated code -- its target property/connection-string value is whatever this .dtsx's own design-time default says, not what the configuration source would set at runtime"));
+                $"package configuration override ('{config.ObjectName ?? "(unnamed)"}', type {config.ConfigurationType ?? "?"}, source '{config.ConfigurationString ?? config.ConnectionString ?? "?"}') is not applied by generated code -- its target property/connection-string value is whatever this .dtsx's own design-time default says, not what the configuration source would set at runtime. Generated code reads its settings from appsettings.json, so set any overridden values there. For a .dtsConfig file: place it next to the .dtsx or pass --config-dir <folder> and regenerate",
+                IsBlocking: config.ConfigurationType != "1"));
         }
 
         // Resolved BEFORE the walk so each step can be created already carrying its guard --
@@ -1053,7 +1078,8 @@ public static class PackagePlanner
                     if (exprOnly is GuardOk exprOnlyOk)
                     {
                         var guard = new StepGuard(constraint.Expression ?? "", exprOnlyOk.CSharpPredicate, exprOnlyOk.Seeds);
-                        var handler = ResolveFailureHandler(package, constraint, from, to, location, failureHandlers, gaps,
+                        var rejected = new List<GenerationGap>();
+                        var handler = ResolveFailureHandler(package, constraint, from, to, location, failureHandlers, rejected,
                             firesWhen: $"whenever its expression is true (`{constraint.Expression}`), regardless of " +
                                        "the preceding executable's outcome",
                             dualPosition: true, failureGuard: guard);
@@ -1061,6 +1087,18 @@ public static class PackagePlanner
                         {
                             guards[constraint.To] = guard;
                             failureHandlers[constraint.To] = handler;
+                        }
+                        else
+                        {
+                            // The failure-path counterpart needs a terminal single Execute SQL Task, which
+                            // this target is not. The success path (predecessor passed AND expression true)
+                            // is the case that matters: apply the guard there, and say plainly what differs.
+                            guards[constraint.To] = guard;
+                            gaps.Add(new GenerationGap(location,
+                                $"the precedence constraint '{from}' to '{to}' is expression-only (`{constraint.Expression}`): SSIS runs '{to}' " +
+                                $"whenever the expression is true, EVEN IF '{from}' failed. Generated code runs it only when '{from}' succeeded " +
+                                "and the expression is true; a failure of the predecessor aborts the package instead (this rewrite's whole-package rollback).",
+                                IsBlocking: false, Kind: GapKind.ConditionalConstraint));
                         }
                         continue;
                     }
@@ -1965,7 +2003,30 @@ public static class PackagePlanner
 
             if (executable.DataFlowTask is { } dataFlowTask)
             {
-                var flow = PlanDataFlow(executable.ObjectName ?? refId, dataFlowTask.Pipeline, gaps);
+                var dataFlowTaskName = executable.ObjectName ?? refId;
+
+                // A Data Flow Task holding several INDEPENDENT source -> ... -> destination chains
+                // (2026-12, a real client pattern: "OLE DB Source" and "OLE DB Source 1" each feeding
+                // their own Flat File Destination) is planned as one flow per chain. SSIS runs the
+                // chains concurrently inside the task and none reads another's output, so each is an
+                // ordinary single-chain flow sharing this task's position.
+                var parts = SplitIndependentChains(dataFlowTask.Pipeline);
+                if (parts is not null)
+                {
+                    gaps.Add(new GenerationGap(dataFlowTaskName,
+                        $"Data Flow Task '{dataFlowTaskName}' holds {parts.Count} independent source-to-destination chains ({string.Join(", ", parts.Select(p => p.Name))}) -- generated as {parts.Count} separate flows, one per chain",
+                        IsBlocking: false));
+                    foreach (var (partName, partPipeline) in parts)
+                    {
+                        var partFlow = PlanDataFlow($"{dataFlowTaskName}_{partName}", partPipeline, gaps);
+                        if (partFlow is null) continue;
+                        flows.Add(partFlow);
+                        steps.Add(Gated(refId, new FlowStep(partFlow)));
+                    }
+                    continue;
+                }
+
+                var flow = PlanDataFlow(dataFlowTaskName, dataFlowTask.Pipeline, gaps);
                 if (flow is not null)
                 {
                     flows.Add(flow);
@@ -2415,7 +2476,7 @@ public static class PackagePlanner
     /// -- Phase 2.3 (C2/C4) of the independent-review fix plan needs the FULL recognized set,
     /// which is this list plus <see cref="TransformEmitter.IsRecognizedPassthroughComponent"/>'s
     /// own (sources/destinations/structural pass-throughs).</summary>
-    private static readonly HashSet<string> ModelledTransformComponentClassIds =
+    internal static readonly HashSet<string> ModelledTransformComponentClassIds =
     [
         "Microsoft.DerivedColumn",
         "Microsoft.DataConvert",
@@ -2469,6 +2530,61 @@ public static class PackagePlanner
         }
     }
 
+    /// <summary>
+    /// Splits a pipeline into its weakly-connected chains (components linked by any path, error
+    /// outputs included). Returns null -- leaving the pipeline whole -- unless there are at least two
+    /// chains AND every chain contains a source component: a chain with no source (an orphan
+    /// component) would otherwise be dropped silently, so that case stays with the existing gates.
+    /// A single chain holding several sources (Union, Merge Join, Lookup) is one connected part and
+    /// is never split. The name is the chain's first source component, used to keep flow names unique.
+    /// </summary>
+    private static List<(string Name, PipelineSpec Pipeline)>? SplitIndependentChains(PipelineSpec pipeline)
+    {
+        if (pipeline.Components.Count < 2) return null;
+
+        var componentOfRef = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var i = 0; i < pipeline.Components.Count; i++)
+        {
+            foreach (var input in pipeline.Components[i].Inputs) componentOfRef[input.RefId] = i;
+            foreach (var output in pipeline.Components[i].Outputs) componentOfRef[output.RefId] = i;
+        }
+
+        var parent = Enumerable.Range(0, pipeline.Components.Count).ToArray();
+        int Find(int x) => parent[x] == x ? x : parent[x] = Find(parent[x]);
+        foreach (var path in pipeline.Paths)
+        {
+            if (componentOfRef.TryGetValue(path.StartId, out var a) && componentOfRef.TryGetValue(path.EndId, out var b))
+                parent[Find(a)] = Find(b);
+        }
+
+        var groups = Enumerable.Range(0, pipeline.Components.Count)
+            .GroupBy(Find)
+            .OrderBy(g => g.Min())
+            .ToList();
+        if (groups.Count < 2) return null;
+
+        bool IsSource(PipelineComponentSpec c) => c.ComponentClassId == "Microsoft.FlatFileSource" || c.ComponentClassId == "Microsoft.ExcelSource"
+            || c.XmlSource is not null || SourceInfo.IsSqlSource(c) || SourceInfo.IsScriptSource(c);
+
+        var parts = new List<(string, PipelineSpec)>();
+        foreach (var group in groups)
+        {
+            var members = group.OrderBy(i => i).Select(i => pipeline.Components[i]).ToList();
+            var source = members.FirstOrDefault(IsSource);
+            if (source is null) return null;
+
+            var refIds = new HashSet<string>(members.SelectMany(c => c.Inputs.Select(i => i.RefId).Concat(c.Outputs.Select(o => o.RefId))), StringComparer.Ordinal);
+            parts.Add((source.Name, new PipelineSpec
+            {
+                Version = pipeline.Version,
+                Components = members,
+                Paths = pipeline.Paths.Where(p => refIds.Contains(p.StartId)).ToList(),
+            }));
+        }
+
+        return parts;
+    }
+
     private static DataFlowPlan? PlanDataFlow(string taskName, PipelineSpec pipeline, List<GenerationGap> gaps)
     {
         ReportInvisibleUnrecognizedComponents(taskName, pipeline, gaps);
@@ -2487,7 +2603,7 @@ public static class PackagePlanner
         // the extra pair never appeared anywhere, not even in gaps.json.
         var sourceComponents = pipeline.Components
             .Where(c => c.ComponentClassId == "Microsoft.FlatFileSource" || c.ComponentClassId == "Microsoft.ExcelSource"
-                || c.XmlSource is not null || SourceInfo.IsSqlSource(c))
+                || c.XmlSource is not null || SourceInfo.IsSqlSource(c) || SourceInfo.IsScriptSource(c))
             .ToList();
 
         // Checked before the multi-source gate below -- a Merge Join is EXACTLY the "something
@@ -2528,7 +2644,11 @@ public static class PackagePlanner
         // expects a real source/Sort/Data-Conversion feeding each input, not a Conditional
         // Split's own per-branch output, and would report a confusing, wrong gap instead of
         // falling through to the already-working resolution.
-        var unionComponent = pipeline.Components.FirstOrDefault(c => c.ComponentClassId is "Microsoft.Merge" or "Microsoft.UnionAll");
+        // The OUTERMOST union: with a Union feeding (via Sort) another Union, only the last one is the
+        // flow's own; the inner one is resolved as a nested side by ResolveUnionSide.
+        var allUnions = pipeline.Components.Where(c => c.ComponentClassId is "Microsoft.Merge" or "Microsoft.UnionAll").ToList();
+        var unionComponent = allUnions.FirstOrDefault(u => !allUnions.Any(o => o.RefId != u.RefId && ComponentReachesForward(pipeline, u, o)))
+            ?? allUnions.FirstOrDefault();
         var hasSplitOrMulticastUpstream = pipeline.Components.Any(c => c.ComponentClassId is "Microsoft.ConditionalSplit" or "Microsoft.Multicast" or "Microsoft.SCD");
         if (unionComponent is not null && !hasSplitOrMulticastUpstream)
         {
@@ -2538,11 +2658,12 @@ public static class PackagePlanner
             // resolved a backward walk to -- if the pipeline has MORE source components than
             // that, at least one is unrelated to this Union entirely and would otherwise vanish
             // silently, exactly like the disposable fixture built to prove this.
-            if (sourceComponents.Count > unionPlan.Union.Sides.Count)
+            var accountedSources = CountLeafSources(unionPlan.Union);
+            if (sourceComponents.Count > accountedSources)
             {
                 var names = string.Join(", ", sourceComponents.Select(c => c.Name));
                 gaps.Add(new GenerationGap(taskName,
-                    $"this Data Flow Task has {sourceComponents.Count} source components ({names}) but Merge/UnionAll '{unionComponent.Name}' only accounts for {unionPlan.Union.Sides.Count} of them -- the extra source(s) would otherwise be silently dropped with no file and no gap of their own"));
+                    $"this Data Flow Task has {sourceComponents.Count} source components ({names}) but Merge/UnionAll '{unionComponent.Name}' only accounts for {accountedSources} of them -- the extra source(s) would otherwise be silently dropped with no file and no gap of their own"));
                 return null;
             }
             return unionPlan;
@@ -2683,7 +2804,9 @@ public static class PackagePlanner
             ? scd.LiveBranches().Select(b => b.Branch.Destination).FirstOrDefault(d => d is not null) ?? scd.Component
 
             : conditionalSplit is not null
-            ? conditionalSplit.Branches[^1].Destination // the default branch, resolved last
+            // The default branch (resolved last) unless it is discarded (an unconnected split
+            // output) -- then the last branch that actually has a destination.
+            ? conditionalSplit.Branches.LastOrDefault(b => b.Destination is not null)?.Destination
             : multicast is not null
                 // Not simply [^1] any more -- a discarded (RowCount-dead-end) branch's own
                 // Destination is null, and for the one real evidenced shape (LKP_Country's own
@@ -2818,7 +2941,7 @@ public static class PackagePlanner
             }
         }
 
-        return new DataFlowPlan(taskName, pipeline, flatFileSource, oleDbSource, derivedColumn, lookup, conditionalSplit, destination, dataConversion, CopyMap: copyMap, ExcelSource: excelSource, Multicast: multicast, Aggregate: aggregate, RowCounts: rowCounts, SortKey: sortKey, ErrorRedirect: errorRedirect, PctSampling: pctSampling, XmlSource: xmlSourceComponent, Scd: scd, FlatFileErrorOutput: flatFileErrorOutput);
+        return new DataFlowPlan(taskName, pipeline, flatFileSource, oleDbSource, derivedColumn, lookup, conditionalSplit, destination, dataConversion, CopyMap: copyMap, ExcelSource: excelSource, Multicast: multicast, Aggregate: aggregate, RowCounts: rowCounts, SortKey: sortKey, ErrorRedirect: errorRedirect, PctSampling: pctSampling, XmlSource: xmlSourceComponent, Scd: scd, FlatFileErrorOutput: flatFileErrorOutput, ScriptSource: pipeline.Components.FirstOrDefault(SourceInfo.IsScriptSource));
     }
 
     /// <summary>Walks backward from an "unaccounted for" destination's own first input, through
@@ -3174,13 +3297,9 @@ public static class PackagePlanner
             return null;
         }
 
-        if (groupByColumns.Count == 0)
-        {
-            gaps.Add(new GenerationGap(taskName,
-                $"Aggregate '{component.Name}' has no GroupBy column -- not supported"));
-            return null;
-        }
-
+        // Zero GroupBy columns (2026-12, measured against dtexec -- SyntheticAggregateNoGroupBy.dtsx):
+        // the whole input is ONE group, so exactly one row is emitted -- including on EMPTY input
+        // (CountAll/Count = 0), unlike a grouped Aggregate which emits nothing for no input.
         if (functionColumns.Count == 0)
         {
             gaps.Add(new GenerationGap(taskName,
@@ -3368,7 +3487,11 @@ public static class PackagePlanner
     /// genuinely connected-but-empty input could theoretically also have) is what distinguishes a
     /// permanently-unused slot from a real, malformed side.</para>
     /// </summary>
-    private static DataFlowPlan? PlanUnion(string taskName, PipelineSpec pipeline, PipelineComponentSpec unionComponent, List<GenerationGap> gaps)
+    /// <summary>How many real source components a Union accounts for, counting through nested Unions.</summary>
+    private static int CountLeafSources(UnionPlan union) =>
+        union.Sides.Sum(s => s.NestedUnion is { } nested ? CountLeafSources(nested) : 1);
+
+    private static (UnionPlan Plan, PipelineOutputSpec MainOutput)? PlanUnionCore(string taskName, PipelineSpec pipeline, PipelineComponentSpec unionComponent, List<GenerationGap> gaps)
     {
         var isMerge = unionComponent.ComponentClassId == "Microsoft.Merge";
         var connectedInputIds = new HashSet<string>(pipeline.Paths.Select(p => p.EndId), StringComparer.Ordinal);
@@ -3450,6 +3573,15 @@ public static class PackagePlanner
             sides[i] = sides[i] with { ColumnAliases = aliases };
         }
 
+        return (new UnionPlan(unionComponent, isMerge, sides), mainOutput);
+    }
+
+    private static DataFlowPlan? PlanUnion(string taskName, PipelineSpec pipeline, PipelineComponentSpec unionComponent, List<GenerationGap> gaps)
+    {
+        var core = PlanUnionCore(taskName, pipeline, unionComponent, gaps);
+        if (core is null) return null; // PlanUnionCore already added the gap
+        var (unionPlan, mainOutput) = core.Value;
+
         var outPath = pipeline.Paths.FirstOrDefault(p => p.StartId == mainOutput.RefId);
         var destination = outPath is null ? null : pipeline.Components.FirstOrDefault(c => c.Inputs.Any(i => i.RefId == outPath.EndId));
         if (destination is null ||
@@ -3462,7 +3594,7 @@ public static class PackagePlanner
 
         return new DataFlowPlan(taskName, pipeline, FlatFileSource: null, OleDbSource: null, DerivedColumn: null, Lookup: null,
             ConditionalSplit: null, DestinationComponent: destination, DataConversion: null,
-            Union: new UnionPlan(unionComponent, isMerge, sides));
+            Union: unionPlan);
     }
 
     /// <summary>Walks backward from one input of a genuinely multi-independent-source Merge/
@@ -3513,6 +3645,7 @@ public static class PackagePlanner
         // the buffer, not necessarily first.
         PipelineComponentSpec? trueSource = null;
         PipelineComponentSpec? dataConversion = null;
+        PipelineComponentSpec? nestedUnionComponent = null;
         foreach (var col in afterSortInput.Columns)
         {
             var colProducer = FindProducerComponent(pipeline, col.LineageId);
@@ -3521,6 +3654,8 @@ public static class PackagePlanner
                 trueSource ??= colProducer;
             else if (colProducer.ComponentClassId == "Microsoft.DataConvert")
                 dataConversion ??= colProducer;
+            else if (colProducer.ComponentClassId is "Microsoft.UnionAll" or "Microsoft.Merge")
+                nestedUnionComponent ??= colProducer;
         }
 
         // Data Conversion is detected (so a Merge/UnionAll side fed by one gets a precise gap
@@ -3534,6 +3669,28 @@ public static class PackagePlanner
             gaps.Add(new GenerationGap(taskName,
                 $"'{unionComponent.Name}''s input '{sideName}' is fed by a Data Conversion ('{dataConversion.Name}') -- not supported yet for a multi-independent-source Merge/UnionAll"));
             return null;
+        }
+
+        // Sort(Distinct) over ANOTHER Union -- e.g. Union(Header, Sort-distinct(Union(A, B))).
+        // Resolved by recursion: the inner Union becomes its own plan, and this side wraps it.
+        if (nestedUnionComponent is not null && sort is not null && trueSource is null)
+        {
+            var nested = PlanUnionCore(taskName, pipeline, nestedUnionComponent, gaps);
+            if (nested is null) return null; // PlanUnionCore already added the gap
+            var (nestedKeyGap, nestedKey) = ResolveSortKeyForComponent(taskName, sort, gaps);
+            if (nestedKeyGap) return null;
+
+            // A Row Count directly between the Sort and this Union input: the count of what survives Distinct.
+            RowCountPlan? rowCount = null;
+            var feedingPath = pipeline.Paths.FirstOrDefault(p => p.EndId == input.RefId);
+            var feeder = feedingPath is null ? null : pipeline.Components.FirstOrDefault(c => c.Outputs.Any(o => o.RefId == feedingPath.StartId));
+            if (feeder?.ComponentClassId == "Microsoft.RowCount" && !string.IsNullOrEmpty(feeder.RowCount?.VariableName))
+                rowCount = new RowCountPlan(feeder, feeder.RowCount!.VariableName!);
+
+            var distinct = sort.Properties.Any(pr => pr.Name == "EliminateDuplicates"
+                && string.Equals(pr.Value, "true", StringComparison.OrdinalIgnoreCase));
+            return new UnionSideSource(nestedUnionComponent, sort, null, nestedKey, new Dictionary<string, string>(StringComparer.Ordinal),
+                NestedUnion: nested.Value.Plan, Distinct: distinct, RowCount: rowCount);
         }
 
         if (trueSource is null || !SourceInfo.IsSqlSource(trueSource))
@@ -3776,6 +3933,13 @@ public static class PackagePlanner
         var defaultBranch = ResolveBranch(pipeline, splitComponent, payload.DefaultOutputName, friendlyExpression: null, taskName, gaps);
         if (defaultBranch is null) return null;
         branches.Add(defaultBranch);
+
+        if (branches.All(b => b.Discarded))
+        {
+            gaps.Add(new GenerationGap(taskName,
+                $"Conditional Split '{splitComponent.Name}' has no connected output -- every branch is discarded, so there is nothing to generate"));
+            return null;
+        }
 
         return new ConditionalSplitPlan(splitComponent, branches);
     }
@@ -4081,6 +4245,7 @@ public static class PackagePlanner
         // whichever branch's path ends at either one still resolves `next` to that same instance.
         var derivedColumns = new List<PipelineComponentSpec>();
         var commands = new List<PipelineComponentSpec>();
+        var branchDataConversions = new List<PipelineComponentSpec>();
         var currentOutputRefId = output.RefId;
 
         for (var hop = 0; hop < MaxBranchChainHops; hop++)
@@ -4098,7 +4263,10 @@ public static class PackagePlanner
                 // Discarded branch the generator then skips. Deliberately NOT extended to
                 // Conditional Split/Multicast/PctSampling, where an unconnected output genuinely is
                 // a flow this tool cannot reproduce.
-                if (componentKind == "SCD" && hop == 0)
+                // Conditional Split joined it (2026-12): ~10 real client packages leave a split
+                // output ("Remove Footer value", "Discard when Empty Rows", "Default Output")
+                // unconnected on purpose to drop those rows. Multicast/PctSampling stay gaps.
+                if (componentKind is "SCD" or "Conditional Split" && hop == 0)
                 {
                     gaps.Add(new GenerationGap(taskName,
                         $"{componentKind} '{splitComponent.Name}' output '{outputName}' is not connected to anything -- SSIS discards the rows routed there, and so does the generated code",
@@ -4145,7 +4313,8 @@ public static class PackagePlanner
             // Conditional Split fixture ever needed this branch target before, but the check is a
             // strict widening (adds an acceptance case, restricts nothing), so it's safe here too.
             if (next.ComponentClassId is "Microsoft.OLEDBDestination" or "Microsoft.FlatFileDestination" || next.AdoNetDestination is not null)
-                return new ConditionalSplitBranchPlan(outputName, friendlyExpression, derivedColumns, next, Commands: commands);
+                return new ConditionalSplitBranchPlan(outputName, friendlyExpression, derivedColumns, next, Commands: commands,
+                    DataConversions: branchDataConversions.Count > 0 ? branchDataConversions : null);
 
             // Gated to SCD only (Phase 7). An OLE DB Command is a per-row parameterized statement,
             // and a dimension load routinely needs one on a branch: the real evidenced package's
@@ -4179,11 +4348,17 @@ public static class PackagePlanner
             // Lookup/Aggregate composition consumes this Multicast -- see DataFlowPlan.Lookup's
             // own doc comment), not reimplemented here. Safe to widen to Conditional Split too by
             // the same reasoning, but kept Multicast-only since it is unevidenced there.
+            // "Microsoft.DataConvert" joined the walk for Conditional Split (2026-12): ~3 real client
+            // packages convert types on a split branch before its destination. Recorded (like a
+            // Derived Column) so the branch's own transform resolves the converted columns.
             if (next.ComponentClassId is "Microsoft.DerivedColumn" or "Microsoft.UnionAll" or "Microsoft.Sort" or "Microsoft.Merge"
-                || (componentKind == "Multicast" && next.ComponentClassId == "Microsoft.Aggregate"))
+                || (componentKind == "Multicast" && next.ComponentClassId == "Microsoft.Aggregate")
+                || (componentKind == "Conditional Split" && next.ComponentClassId == "Microsoft.DataConvert"))
             {
                 if (next.ComponentClassId == "Microsoft.DerivedColumn")
                     derivedColumns.Add(next);
+                else if (next.ComponentClassId == "Microsoft.DataConvert")
+                    branchDataConversions.Add(next);
 
                 var nextOutput = next.Outputs.FirstOrDefault(o => o.IsErrorOut != true);
                 if (nextOutput is null)

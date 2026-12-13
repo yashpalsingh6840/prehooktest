@@ -28,7 +28,7 @@ public class PackagePlannerTests
     }
 
     [Fact]
-    public void Plan_ReportsABlockingGap_ForAPackageLevelLegacyConfiguration()
+    public void Plan_ReportsANonBlockingGap_ForAnXmlFileConfiguration_WhoseFileIsNotAvailable()
     {
         // Phase 2.4 (C3) of the independent-review fix plan. SyntheticPackageConfiguration.dtsx
         // is a byte-preserving derivative of SyntheticPostFlowSql.dtsx with a real-shaped
@@ -42,7 +42,7 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
-        Assert.Contains(plan.Gaps, g => g.IsBlocking
+        Assert.Contains(plan.Gaps, g => !g.IsBlocking
             && g.Location == "Package.Configuration.LegacyXmlConfig"
             && g.Reason.Contains("not applied by generated code", StringComparison.Ordinal));
     }
@@ -333,9 +333,13 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
+        // 2026-12: two independent chains in one task are now planned as one flow per chain
+        // (previously this was a blocking "2 source components" gap), with a non-blocking note.
         Assert.DoesNotContain(plan.Flows, f => f.TaskName == "DFT_DirectCopy");
-        var gap = Assert.Single(plan.Gaps, g => g.Location == "DFT_DirectCopy");
-        Assert.Contains("2 source components", gap.Reason);
+        Assert.Equal(2, plan.Flows.Count(f => f.TaskName.StartsWith("DFT_DirectCopy_")));
+        var gap = Assert.Single(plan.Gaps, g => g.Location == "DFT_DirectCopy" && g.Reason.Contains("2 independent"));
+        Assert.False(gap.IsBlocking);
+        Assert.DoesNotContain(plan.Gaps, g => g.Reason.Contains("2 source components"));
     }
 
     [Fact]
@@ -1399,11 +1403,13 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
-        Assert.Empty(plan.Flows);
-        var gap = Assert.Single(plan.Gaps, g => g.Location == "DFT_UnionPlusExtraSource");
-        Assert.True(gap.IsBlocking);
-        Assert.Contains("3 source components", gap.Reason);
-        Assert.Contains("only accounts for 2 of them", gap.Reason);
+        // 2026-12: the unrelated pair is no longer silently dropped OR blocking -- the task is
+        // split into its two independent chains (the Union chain and the extra pair), each
+        // planned on its own, so the extra pair now gets its own flow.
+        Assert.Equal(2, plan.Flows.Count);
+        Assert.Contains(plan.Flows, f => f.TaskName.StartsWith("DFT_UnionPlusExtraSource_") && f.TaskName.Contains("Extra"));
+        Assert.Contains(plan.Gaps, g => g.Location == "DFT_UnionPlusExtraSource" && !g.IsBlocking && g.Reason.Contains("2 independent"));
+        Assert.DoesNotContain(plan.Gaps, g => g.Reason.Contains("only accounts for"));
     }
 
     [Fact]

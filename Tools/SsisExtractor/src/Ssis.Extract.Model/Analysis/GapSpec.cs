@@ -73,6 +73,14 @@ public enum GapKind
     /// unconditionally, gap or not.
     /// </summary>
     LocalFileSourceData,
+
+    /// <summary>
+    /// A pipeline component this tool does not translate (unknown semantics, e.g. a third-party source
+    /// or a 1-in/1-out transform), emitted as a compile-enforced <c>private partial</c> seam. Tier-2
+    /// mechanics (seam + fill + review), but ALWAYS UNVERIFIED: no source exists to port, only the
+    /// component class id, its properties and column metadata.
+    /// </summary>
+    ComponentPort,
 }
 
 /// <summary>
@@ -92,7 +100,7 @@ public enum GapTier
     /// <summary>Tier 2 -- the real logic exists in the .dtsx as script source, just not mechanically translatable. Closed by a reviewed, provenance-stamped translation into a defined seam.</summary>
     MissingLogic,
 
-    /// <summary>Tier 3 -- this tool cannot model the shape at all. Deliberately NOT closeable by an AI fill: patching it per-package would hide one systemic gap behind N one-off patches. Belongs in the emitter, with a fixture and a test.</summary>
+    /// <summary>Tier 3 -- this tool cannot model the shape at all. Deliberately NOT closeable by an AI fill: patching it per-package would hide one systemic gap behind N one-off patches. Belongs in the emitter, with a fixture and a test. Split into 3a (unknown component semantics, closeable via GapKind.ComponentPort) and 3b (unsupported topology or runtime shape, never AI-fillable).</summary>
     MissingToolSupport,
 }
 
