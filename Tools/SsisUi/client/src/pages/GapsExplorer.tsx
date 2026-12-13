@@ -1,7 +1,7 @@
 import { Fragment, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { getGaps, getGapPacket, type GapSpec, type Workspace } from "../api/client";
+import { getGaps, getGapPacket, getAiDocs, type GapSpec, type Workspace } from "../api/client";
 import GapBadge from "../components/GapBadge";
 import TabNav from "../components/TabNav";
 import MarkdownView from "../components/MarkdownView";
@@ -56,6 +56,13 @@ export default function GapsExplorer({ workspace }: { workspace: Workspace }) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [packetFor, setPacketFor] = useState<GapSpec | null>(null);
   const [fillFor, setFillFor] = useState<GapSpec | null>(null);
+  const [showDocs, setShowDocs] = useState(false);
+  const [docKey, setDocKey] = useState<string | null>(null);
+  const docsQuery = useQuery({
+    queryKey: ["artifacts", workspace.id, "ai-docs"],
+    queryFn: () => getAiDocs(workspace.id),
+    enabled: showDocs,
+  });
   // Local UI state, not URL-driven like `filter` -- the package list is only
   // known once `data` loads, and there's no need to make this bookmarkable.
   // Pre-seeded from navigation state when a caller (e.g. the Generate
@@ -139,7 +146,16 @@ export default function GapsExplorer({ workspace }: { workspace: Workspace }) {
 
   return (
     <div>
-      <h2 className="mb-1 text-base font-semibold">Gaps</h2>
+      <div className="mb-1 flex items-center justify-between">
+        <h2 className="text-base font-semibold">Gaps</h2>
+        <button
+          className="rounded border border-gray-300 px-2 py-0.5 text-xs hover:bg-gray-50"
+          title="The shared prompt and rule documents the AI work packets point to"
+          onClick={() => setShowDocs(true)}
+        >
+          Prompts &amp; rules
+        </button>
+      </div>
       <GapsPageInfo />
       {toolbar}
 
@@ -241,6 +257,49 @@ export default function GapsExplorer({ workspace }: { workspace: Workspace }) {
           ))}
         </div>
       ))}
+
+      {showDocs && (
+        <div className="fixed bottom-0 right-0 top-0 z-10 w-[min(720px,95vw)] overflow-y-auto border-l border-gray-200 bg-white p-6 shadow-2xl">
+          <div className="mb-3 flex justify-between">
+            <strong>Prompts &amp; rules</strong>
+            <button
+              className="rounded border border-gray-300 px-2 py-0.5 text-xs hover:bg-gray-50"
+              onClick={() => setShowDocs(false)}
+            >
+              Close
+            </button>
+          </div>
+          <p className="mb-3 text-xs text-gray-500">
+            What the AI is given. Each gap's own packet is on the gap row (View packet); these are the
+            shared documents every packet points to. Tier-3 tool gaps have no packet by design.
+          </p>
+          {docsQuery.isLoading && <LoadingState />}
+          {docsQuery.error && <ErrorState error={docsQuery.error} />}
+          {docsQuery.data && docsQuery.data.docs.length === 0 && (
+            <EmptyState message="No shared documents were written by the last Generate run." />
+          )}
+          {docsQuery.data && docsQuery.data.docs.length > 0 && (() => {
+            const docs = docsQuery.data.docs;
+            const current = docs.find((d) => d.key === docKey) ?? docs[0];
+            return (
+              <>
+                <div className="mb-3 flex flex-wrap gap-2">
+                  {docs.map((d) => (
+                    <button
+                      key={d.key}
+                      className={`rounded border px-2 py-0.5 text-xs ${d.key === current.key ? "border-blue-500 bg-blue-50" : "border-gray-300 hover:bg-gray-50"}`}
+                      onClick={() => setDocKey(d.key)}
+                    >
+                      {d.title}
+                    </button>
+                  ))}
+                </div>
+                <MarkdownView markdown={current.markdown} />
+              </>
+            );
+          })()}
+        </div>
+      )}
 
       {packetFor && (
         <div className="fixed bottom-0 right-0 top-0 w-[min(640px,90vw)] overflow-y-auto border-l border-gray-200 bg-white p-6 shadow-2xl">

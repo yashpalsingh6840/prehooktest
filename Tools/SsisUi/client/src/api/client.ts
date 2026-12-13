@@ -268,6 +268,14 @@ export function getGapPacket(
   );
 }
 
+export function getAiDocs(
+  workspaceId: string,
+): Promise<{ docs: { key: string; title: string; markdown: string }[] }> {
+  return fetch(artifactUrl(workspaceId, "/ai-docs")).then((r) =>
+    handle<{ docs: { key: string; title: string; markdown: string }[] }>(r),
+  );
+}
+
 export function getFillsStatus(workspaceId: string): Promise<FillsAppliedResult> {
   return fetch(artifactUrl(workspaceId, "/fills-status")).then((r) =>
     handle<FillsAppliedResult>(r),

@@ -206,6 +206,30 @@ router.get("/gaps", (req, res) => {
   res.json(readGaps(genOut(ws.outputPath)));
 });
 
+// The shared prompt/rules documents `ssisx generate` writes next to the per-gap work packets, so the UI
+// can show them without anyone opening the output folder. Fixed whitelist: the name never reaches the
+// filesystem as a path, and a document that was not written (older run, no such gaps) is just omitted.
+const AI_DOCS: { key: string; title: string; rel: string[] }[] = [
+  { key: "how-to-fill", title: "How to fill gaps", rel: ["HOW-TO-FILL-GAPS.md"] },
+  { key: "testing-api", title: "Testing API (for test packets)", rel: ["gaps", "TESTING-API.md"] },
+  { key: "secrets-checklist", title: "Secrets checklist", rel: ["secrets-checklist.md"] },
+];
+
+router.get("/ai-docs", (req, res) => {
+  const ws = requireWorkspace(req, res);
+  if (!ws) return;
+  const base = genOut(ws.outputPath);
+  const docs: { key: string; title: string; markdown: string }[] = [];
+  for (const d of AI_DOCS) {
+    try {
+      docs.push({ key: d.key, title: d.title, markdown: fs.readFileSync(path.join(base, ...d.rel), "utf8") });
+    } catch {
+      /* not written by this run */
+    }
+  }
+  res.json({ docs });
+});
+
 router.get("/gaps/:gapId/packet", (req, res) => {
   const ws = requireWorkspace(req, res);
   if (!ws) return;
