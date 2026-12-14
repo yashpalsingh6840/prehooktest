@@ -354,7 +354,12 @@ public sealed record ConditionalSplitBranchPlan(string OutputName, string? Frien
     /// The Multicast sends every row to every branch, so a leaf only receives the rows the router
     /// selects for it.</summary>
     ConditionalSplitPlan? NestedSplit = null,
-    int NestedIndex = -1);
+    int NestedIndex = -1,
+    /// <summary>Package variables written by every <c>Microsoft.RowCount</c> on this branch's chain
+    /// (mid-chain, or the dead end of a count-only branch). The generated branch is wrapped in
+    /// Etl.Core's <c>CountingBranch</c> so the count is reproduced -- Script Tasks / Derived Columns
+    /// read these variables later (confirmed in several client packages).</summary>
+    List<string>? RowCountVariables = null);
 
 /// <summary>One Conditional Split, fully resolved: every case in EvaluationOrder, THEN the
 /// default branch last (<see cref="Branches"/>[^1]) -- this ordering is what RouterEmitter and
@@ -904,10 +909,17 @@ public static class PackagePlanner
                 .Where(kv => es.CSharpValueExpression.Contains(GuardVariableAccess(kv.Key, kv.Value), StringComparison.Ordinal))
                 .Select(kv => new PackageVariableSeed(kv.Key, kv.Value.ClrTypeName, kv.Value.CSharpLiteral)));
 
+        // A Derived Column reading @[User::X] gets it from ctx.Variables, so X needs its design-time seed too.
+        var derivedColumnSeeds = CollectDerivedColumnVariableRefs(package.Executables)
+            .Distinct(StringComparer.Ordinal)
+            .Where(variableTable.ContainsKey)
+            .Select(n => new PackageVariableSeed(n, variableTable[n].ClrTypeName, variableTable[n].CSharpLiteral));
+
         var seeds = steps
             .Where(step => step.Guard is not null)
             .SelectMany(step => step.Guard!.Seeds)
             .Concat(expressionStepSeeds)
+            .Concat(derivedColumnSeeds)
             .DistinctBy(seed => seed.SsisName)
             .OrderBy(seed => seed.SsisName, StringComparer.Ordinal)
             .ToList();
@@ -1506,6 +1518,36 @@ public static class PackagePlanner
         $"packageVariables.GetRequired<{variable.ClrTypeName}>(\"{ssisName}\")";
 
     private sealed record GuardVariable(SsisType Type, string ClrTypeName, string CSharpLiteral);
+
+    /// <summary>A package <c>User::</c> variable's expression type and CLR type, as a Derived Column
+    /// reads it through <c>ctx.Variables</c>. Same mapping table a guard uses.</summary>
+    public readonly record struct PackageVariableType(SsisType Type, string ClrTypeName, string CSharpLiteral);
+
+    internal static Dictionary<string, PackageVariableType> BuildPackageVariableTypes(PackageSpec package) =>
+        BuildGuardVariableTable(package).ToDictionary(kv => kv.Key, kv => new PackageVariableType(kv.Value.Type, kv.Value.ClrTypeName, kv.Value.CSharpLiteral), StringComparer.Ordinal);
+
+    private static readonly System.Text.RegularExpressions.Regex DerivedColumnVariableRef =
+        new(@"@\[(User::[^\]]+)\]", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>Every <c>@[User::X]</c> named by a Derived Column output expression anywhere in the
+    /// package, so each can be seeded with its design-time default before any row is read.</summary>
+    private static IEnumerable<string> CollectDerivedColumnVariableRefs(IEnumerable<ExecutableSpec> executables)
+    {
+        foreach (var exe in executables)
+        {
+            foreach (var child in CollectDerivedColumnVariableRefs(exe.Children)) yield return child;
+            if (exe.Disabled == true) continue;
+            var pipeline = exe.DataFlowTask?.Pipeline;
+            if (pipeline is null) continue;
+            foreach (var column in pipeline.Components.SelectMany(c => c.Outputs).SelectMany(o => o.Columns))
+            {
+                var text = column.FriendlyExpression ?? column.Expression;
+                if (text is null) continue;
+                foreach (System.Text.RegularExpressions.Match m in DerivedColumnVariableRef.Matches(text))
+                    yield return m.Groups[1].Value;
+            }
+        }
+    }
 
     /// <summary>
     /// Every package-scoped <c>User::</c> variable a guard could reference, keyed by the qualified
@@ -2759,7 +2801,11 @@ public static class PackagePlanner
         MulticastPlan? multicast = null;
         if (conditionalSplit is null)
         {
-            var multicastComponent = pipeline.Components.FirstOrDefault(c => c.ComponentClassId == "Microsoft.Multicast");
+            // The ROOT Multicast: one not fed by another Multicast's output (chained ones are flattened).
+            var allMulticasts = pipeline.Components.Where(c => c.ComponentClassId == "Microsoft.Multicast").ToList();
+            var multicastComponent = allMulticasts.FirstOrDefault(m => !allMulticasts.Any(o => o != m
+                    && o.Outputs.Any(out1 => FindDirectMulticast(pipeline, out1)?.RefId == m.RefId)))
+                ?? allMulticasts.FirstOrDefault();
             if (multicastComponent is not null)
             {
                 multicast = PlanMulticast(taskName, pipeline, multicastComponent, gaps);
@@ -2869,6 +2915,21 @@ public static class PackagePlanner
                 // already implies neither was found, per the mutual-exclusion checks above.
                 return new DataFlowPlan(taskName, pipeline, flatFileSource, oleDbSource, derivedColumn, lookup,
                     conditionalSplit, commandComponents[0], dataConversion, CopyMap: copyMap, ExcelSource: excelSource, OleDbCommand: oleDbCommandPlan, Aggregate: aggregate, RowCounts: rowCounts, XmlSource: xmlSourceComponent);
+            }
+
+            // A flow with no sink whose only job is counting: Source -> Row Count (-> Row Count ...). Read
+            // the source, count the rows into the variable(s), discard. Only when the pipeline is exactly one
+            // source plus Row Counts, so a count can never sit behind a filter/transform this tool skipped.
+            if (commandComponents.Count == 0 && conditionalSplit is null && multicast is null && pctSampling is null && aggregate is null && scd is null
+                && rowCounts is { Count: > 0 }
+                && pipeline.Components.Count(c => c.ComponentClassId != "Microsoft.RowCount") == 1
+                && pipeline.Components.Single(c => c.ComponentClassId != "Microsoft.RowCount").Inputs.Count == 0)
+            {
+                var terminal = rowCounts.Select(r => r.Component).FirstOrDefault(c => !pipeline.Paths.Any(p => c.Outputs.Any(o => o.RefId == p.StartId)))
+                    ?? rowCounts[0].Component;
+                return new DataFlowPlan(taskName, pipeline, flatFileSource, oleDbSource, derivedColumn, lookup,
+                    conditionalSplit, terminal, dataConversion, CopyMap: copyMap, ExcelSource: excelSource,
+                    OleDbCommand: new OleDbCommandPlan(terminal, "", []), Aggregate: aggregate, RowCounts: rowCounts, XmlSource: xmlSourceComponent);
             }
 
             gaps.Add(new GenerationGap(taskName,
@@ -3166,6 +3227,16 @@ public static class PackagePlanner
         {
             gaps.Add(new GenerationGap(taskName,
                 $"Sort '{sort.Name}' does not lead to this flow's own resolved destination '{destination.Name}' -- not supported"));
+            return (true, null);
+        }
+
+        // EliminateDuplicates=true makes the Sort drop duplicate rows. The standalone sorting
+        // wrapper only orders, so generating it would silently keep rows SSIS removes.
+        if (sort.Properties.Any(pr => pr.Name == "EliminateDuplicates"
+                && string.Equals(pr.Value, "true", StringComparison.OrdinalIgnoreCase)))
+        {
+            gaps.Add(new GenerationGap(taskName,
+                $"Sort '{sort.Name}' has EliminateDuplicates=true -- a standalone distinct Sort is not supported (only ordering is reproduced); generating it would keep duplicate rows SSIS removes"));
             return (true, null);
         }
 
@@ -3963,6 +4034,14 @@ public static class PackagePlanner
             c.ComponentClassId == "Microsoft.ConditionalSplit" && c.Inputs.Any(i => i.RefId == path.EndId));
     }
 
+    internal static PipelineComponentSpec? FindDirectMulticast(PipelineSpec pipeline, PipelineOutputSpec output)
+    {
+        var path = pipeline.Paths.FirstOrDefault(p => p.StartId == output.RefId);
+        if (path is null) return null;
+        return pipeline.Components.FirstOrDefault(c =>
+            c.ComponentClassId == "Microsoft.Multicast" && c.Inputs.Any(i => i.RefId == path.EndId));
+    }
+
     /// <summary>True when <paramref name="split"/> is fed directly by one of the Multicast's outputs.</summary>
     private static bool IsSplitBehindMulticast(PipelineSpec pipeline, PipelineComponentSpec split)
     {
@@ -4014,6 +4093,29 @@ public static class PackagePlanner
                         NestedSplit = nestedSplit,
                         NestedIndex = j,
                     });
+                continue;
+            }
+
+            // A Multicast chained straight into a second Multicast (three real client packages): a
+            // Multicast only copies every row to every output, so the cascade is equivalent to ONE
+            // Multicast whose branches are the leaves of both. Flattened here; the inner one's
+            // leaves are added in place of this output.
+            var chained = FindDirectMulticast(pipeline, output);
+            if (chained is not null)
+            {
+                var inner = PlanMulticast(taskName, pipeline, chained, gaps);
+                if (inner is null) return null; // inner already added the gap
+                if (inner.Branches.Any(b => b.NestedSplit is not null) && nestedSplit is not null)
+                {
+                    gaps.Add(new GenerationGap(taskName,
+                        $"Multicast '{multicastComponent.Name}' chains into '{chained.Name}', and both reach a Conditional Split -- only one nested split per flattened Multicast is supported"));
+                    return null;
+                }
+                foreach (var leaf in inner.Branches)
+                {
+                    if (leaf.NestedSplit is not null) nestedSplit = leaf.NestedSplit;
+                    branches.Add(leaf with { OutputName = $"{chained.Name} {leaf.OutputName}" });
+                }
                 continue;
             }
 
@@ -4298,6 +4400,7 @@ public static class PackagePlanner
         var derivedColumns = new List<PipelineComponentSpec>();
         var commands = new List<PipelineComponentSpec>();
         var branchDataConversions = new List<PipelineComponentSpec>();
+        var rowCountVariables = new List<string>();
         var currentOutputRefId = output.RefId;
 
         for (var hop = 0; hop < MaxBranchChainHops; hop++)
@@ -4349,14 +4452,26 @@ public static class PackagePlanner
             // the whole flow if ANY branch fails" invariant stays exactly as documented, since
             // this shape is unevidenced there and a split's branches are meant to be mutually
             // exclusive routing decisions, not "some branches are just counters".
-            if (componentKind == "Multicast" && next.ComponentClassId == "Microsoft.RowCount"
-                && !pipeline.Paths.Any(p => next.Outputs.Any(o => o.RefId == p.StartId)))
+            if (next.ComponentClassId == "Microsoft.RowCount" && componentKind is "Conditional Split" or "Multicast")
             {
-                var variableName = next.Properties.FirstOrDefault(p => p.Name == "VariableName")?.Value;
-                gaps.Add(new GenerationGap(taskName,
-                    $"{componentKind} '{splitComponent.Name}' output '{outputName}' counts rows into '{variableName ?? "(unknown variable)"}' via RowCount '{next.Name}', which nothing else in this package reads -- this count is not reproduced in generated code",
-                    IsBlocking: false));
-                return new ConditionalSplitBranchPlan(outputName, friendlyExpression, derivedColumns, Destination: null, Discarded: true);
+                var countVariable = next.RowCount?.VariableName ?? next.Properties.FirstOrDefault(p => p.Name == "VariableName")?.Value;
+                if (string.IsNullOrEmpty(countVariable))
+                {
+                    gaps.Add(new GenerationGap(taskName, $"{componentKind} '{splitComponent.Name}' output '{outputName}' passes through RowCount '{next.Name}', which names no variable -- not supported"));
+                    return null;
+                }
+                rowCountVariables.Add(countVariable);
+
+                var countOutput = next.Outputs.FirstOrDefault(o => o.IsErrorOut != true);
+                var countOnward = countOutput is null ? null : pipeline.Paths.FirstOrDefault(p => p.StartId == countOutput.RefId);
+                if (countOnward is null)
+                {
+                    // Dead end: the branch only counts. Nothing is written anywhere, the variable is.
+                    return new ConditionalSplitBranchPlan(outputName, friendlyExpression, derivedColumns, Destination: null, Discarded: true,
+                        RowCountVariables: rowCountVariables);
+                }
+                currentOutputRefId = countOutput!.RefId;
+                continue;
             }
 
             // Widened to include Flat File Destination for Multicast (added 2026-08-28): the real
@@ -4366,7 +4481,8 @@ public static class PackagePlanner
             // strict widening (adds an acceptance case, restricts nothing), so it's safe here too.
             if (next.ComponentClassId is "Microsoft.OLEDBDestination" or "Microsoft.FlatFileDestination" || next.AdoNetDestination is not null)
                 return new ConditionalSplitBranchPlan(outputName, friendlyExpression, derivedColumns, next, Commands: commands,
-                    DataConversions: branchDataConversions.Count > 0 ? branchDataConversions : null);
+                    DataConversions: branchDataConversions.Count > 0 ? branchDataConversions : null,
+                    RowCountVariables: rowCountVariables.Count > 0 ? rowCountVariables : null);
 
             // Gated to SCD only (Phase 7). An OLE DB Command is a per-row parameterized statement,
             // and a dimension load routinely needs one on a branch: the real evidenced package's

@@ -10,6 +10,7 @@ import PageInfo from "../components/PageInfo";
 import LoadingState from "../components/LoadingState";
 import ErrorState from "../components/ErrorState";
 import EmptyState from "../components/EmptyState";
+import Select from "../components/Select";
 
 /** Per-package detail view for the Generate Report -- replaces the old flat
  * markdown table (one row per package, no way to open anything it
@@ -144,7 +145,7 @@ export default function GenerateReportView({ workspace }: { workspace: Workspace
                 <label htmlFor="generate-package">Package</label>
               </h4>
               <div className="flex items-center gap-2">
-              <select
+              <Select
                 id="generate-package"
                 value={active.package}
                 onChange={(e) => setSelected(e.target.value)}
@@ -155,7 +156,7 @@ export default function GenerateReportView({ workspace }: { workspace: Workspace
                     {p.package}
                   </option>
                 ))}
-              </select>
+              </Select>
               <Link
                 to={`/workspaces/${workspace.id}/extracted/${encodeURIComponent(active.package)}`}
                 title="View extracted JSON"

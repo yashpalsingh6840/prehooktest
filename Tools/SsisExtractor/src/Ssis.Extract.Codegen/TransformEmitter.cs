@@ -72,6 +72,9 @@ public sealed class ComponentHolderRegistry
     /// <c>PackageGenerator.Generate</c>, the registry's only constructor site.</summary>
     public NamingService? Naming { get; init; }
 
+    /// <summary>Package <c>User::</c> variables a Derived Column may read via <c>ctx.Variables</c>.</summary>
+    public IReadOnlyDictionary<string, PackagePlanner.PackageVariableType>? PackageVariables { get; init; }
+
     private readonly HashSet<string> _usedNames = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _reservedNameByRefId = new(StringComparer.Ordinal);
     private readonly HashSet<string> _emittedRefIds = new(StringComparer.Ordinal);
@@ -434,6 +437,7 @@ public static class TransformEmitter
         // Derived Column (e.g. a Conditional Split's own shared "enrich" step) reference the SAME
         // static holder class instead of each emitting a byte-identical private copy of it.
         var holderMethodsByRefId = new Dictionary<string, (string ClassName, List<string> Lines)>();
+        var variableReferences = BuildVariableReferences(request.Holders?.PackageVariables);
         foreach (var column in resolved.Columns)
         {
             // The C# identifier EntityEmitter declared for this SAME raw external column name --
@@ -447,7 +451,7 @@ public static class TransformEmitter
             if (computedByName.TryGetValue(column.PipelineColumnName, out var derivedColumn) ||
                 replacedByName.TryGetValue(column.PipelineColumnName, out derivedColumn))
             {
-                var translated = TranslateDerivedColumn(derivedColumn, request.EntityName, destId, lineage, columnTypes, request.NullableColumnNames, convertedByName, copiedByName);
+                var translated = TranslateDerivedColumn(derivedColumn, request.EntityName, destId, lineage, columnTypes, request.NullableColumnNames, convertedByName, copiedByName, variableReferences);
                 if (translated is NotTranslatable notTranslatable)
                 {
                     gaps.Add(new GenerationGap($"{request.EntityName}.{column.ExternalColumnName}", notTranslatable.Reason));
@@ -525,7 +529,7 @@ public static class TransformEmitter
                     {
                         var derivedTranslated = TranslateDerivedColumn(
                             derivedSource, request.EntityName, column.ExternalColumnName, lineage, columnTypes,
-                            request.NullableColumnNames, convertedByName, copiedByName);
+                            request.NullableColumnNames, convertedByName, copiedByName, variableReferences);
                         converted = derivedTranslated is TranslatedOk derivedOk
                             ? TranslateDataConversionFromRawExpression(conversion, derivedOk.CSharpExpression)
                             : derivedTranslated;
@@ -1050,7 +1054,8 @@ public static class TransformEmitter
         DerivedExpression derivedColumn, string entityName, string destinationColumnName,
         LineageSpec lineage, Dictionary<string, PipelineOutputColumnSpec> columnTypes,
         IReadOnlySet<string>? nullableColumnNames, Dictionary<string, DataConversionColumnSpec> convertedByName,
-        Dictionary<string, CopyMapColumnSpec>? copiedByName = null)
+        Dictionary<string, CopyMapColumnSpec>? copiedByName = null,
+        IReadOnlyDictionary<string, ColumnReference>? variableReferences = null)
     {
         var expressionText = derivedColumn.FriendlyExpression ?? derivedColumn.Expression;
         if (expressionText is null)
@@ -1121,7 +1126,26 @@ public static class TransformEmitter
             references[edge.FromColumnName] = new ColumnReference($"row.{PackageGenerator.SanitizeIdentifier(edge.FromColumnName)}", mapped.Value, isNullable);
         }
 
+        if (variableReferences is not null)
+            foreach (var kv in variableReferences) references.TryAdd(kv.Key, kv.Value);
+
         return ExpressionTranslator.TranslateColumn(ast, entityName, destinationColumnName, references);
+    }
+
+    /// <summary>How a Derived Column reads a package variable: <c>@[User::X]</c> through
+    /// <c>ctx.Variables</c> (seeded with the design-time default, read with GetRequired so a missing
+    /// or mistyped value fails loudly), and <c>@[System::StartTime]</c> as the load's local start.</summary>
+    internal static Dictionary<string, ColumnReference> BuildVariableReferences(
+        IReadOnlyDictionary<string, PackagePlanner.PackageVariableType>? variables)
+    {
+        var map = new Dictionary<string, ColumnReference>(StringComparer.Ordinal)
+        {
+            ["System::StartTime"] = new ColumnReference("ctx.LoadedAtLocal", SsisType.DbTimeStamp),
+        };
+        if (variables is not null)
+            foreach (var kv in variables)
+                map[kv.Key] = new ColumnReference($"ctx.Variables!.GetRequired<{kv.Value.ClrTypeName}>(\"{kv.Key}\")", kv.Value.Type);
+        return map;
     }
 
     /// <summary>
@@ -1401,6 +1425,10 @@ public static class TransformEmitter
         if (csharpExpression.Contains("SsisFn.Trim(")) functionsUsed.Add("Trim");
         if (csharpExpression.Contains("SsisFn.Substring(")) functionsUsed.Add("Substring");
         if (csharpExpression.Contains("SsisFn.FindString(")) functionsUsed.Add("FindString");
+        if (csharpExpression.Contains("SsisFn.Len(")) functionsUsed.Add("Len");
+        if (csharpExpression.Contains("SsisFn.Left(")) functionsUsed.Add("Left");
+        if (csharpExpression.Contains("SsisFn.Right(")) functionsUsed.Add("Right");
+        if (csharpExpression.Contains("SsisFn.Replace(")) functionsUsed.Add("Replace");
         if (csharpExpression.Contains("SsisFn.DateDiffDays(")) functionsUsed.Add("DateDiffDays");
         if (csharpExpression.Contains("SsisFn.Str(")) functionsUsed.Add("Str");
         if (csharpExpression.Contains("SsisFn.ToNullableI4(")) functionsUsed.Add("ToNullableI4");
@@ -1429,9 +1457,12 @@ public static class TransformEmitter
     internal static SsisType? MapPipelineTypeToSsisType(string? dataType) => dataType?.ToLowerInvariant() switch
     {
         "wstr" or "str" => SsisType.WStr,
-        "i2" => SsisType.I2,
-        "i4" => SsisType.I4,
-        "i8" => SsisType.I8,
+        // Unsigned/small integers have no SsisType of their own; each maps to the narrowest signed
+        // type that holds every value, matching SsisPipelineTypeMap's CLR choices (ui1 -> byte,
+        // ui2 -> int, ui4/ui8 -> long), so expression typing agrees with the generated row type.
+        "i1" or "ui1" or "i2" => SsisType.I2,
+        "ui2" or "i4" => SsisType.I4,
+        "i8" or "ui4" or "ui8" => SsisType.I8,
         "r4" => SsisType.R4,
         "r8" => SsisType.R8,
         "numeric" or "decimal" or "currency" => SsisType.Numeric,

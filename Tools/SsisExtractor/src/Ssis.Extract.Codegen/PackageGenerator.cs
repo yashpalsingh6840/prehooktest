@@ -287,7 +287,7 @@ public static partial class PackageGenerator
         // doc comment. This is what lets a Derived Column shared upstream of a Conditional Split
         // (or reused across a Union-All-remerge pair of branches) get exactly ONE static holder
         // class, referenced identically from every branch that needs it.
-        var componentHolders = new ComponentHolderRegistry { Naming = naming };
+        var componentHolders = new ComponentHolderRegistry { Naming = naming, PackageVariables = PackagePlanner.BuildPackageVariableTypes(package) };
         // Entity name -> its own SQL destination component, for a single-destination flow's own
         // ordinary (non-Flat-File) sink -- populated here (where the destination component is
         // still directly in scope) and consumed AFTER PackageClassEmitter.Emit returns, since only
@@ -2519,6 +2519,22 @@ public static partial class PackageGenerator
     /// INTO, FOR XML/JSON/BROWSE, or OPTION clause (a derived table may not contain those). Anything else
     /// returns null and the caller keeps the in-memory join.
     /// </summary>
+    /// <summary>Wraps a plain SELECT as a derived table with an outer SELECT that renames each source column
+    /// (<paramref name="aliases"/>: source name -> output name). Same safety rules as <see cref="TryWrapOrderBy"/>.</summary>
+    internal static string? TryWrapAliases(string commandText, IReadOnlyDictionary<string, string> aliases)
+    {
+        var sql = commandText.Trim();
+        if (sql.EndsWith(';')) sql = sql[..^1].TrimEnd();
+        if (sql.Length == 0 || sql.Contains(';') || sql.Contains("--") || sql.Contains("/*")) return null;
+        if (!System.Text.RegularExpressions.Regex.IsMatch(sql, @"^SELECT\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return null;
+        if (System.Text.RegularExpressions.Regex.IsMatch(sql,
+                @"\bORDER\s+BY\b|\bINTO\b|\bFOR\s+(XML|JSON|BROWSE)\b|\bOPTION\s*\(",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return null;
+        static string Q(string n) => "[" + n.Replace("]", "]]") + "]";
+        var list = string.Join(", ", aliases.Select(kv => kv.Key == kv.Value ? Q(kv.Key) : $"{Q(kv.Key)} AS {Q(kv.Value)}"));
+        return $"SELECT {list} FROM ({sql}) AS s";
+    }
+
     internal static string? TryWrapOrderBy(string commandText, string keyColumn)
     {
         var sql = commandText.Trim();
@@ -2878,7 +2894,7 @@ public static partial class PackageGenerator
             var branch = split.Branches[i];
             if (branch.Discarded)
             {
-                branches.Add(new ProgramConditionalSplitBranch(branch.OutputName, "", "", null, Discarded: true));
+                branches.Add(new ProgramConditionalSplitBranch(branch.OutputName, "", "", null, Discarded: true, RowCountVariables: branch.RowCountVariables));
                 continue;
             }
             var branchDestination = branch.Destination!; // never null for a live branch
@@ -2948,7 +2964,7 @@ public static partial class PackageGenerator
             gaps.AddRange(branchTestResult.Gaps);
             branchTestFiles.AddRange(branchTestResult.Files);
 
-            branches.Add(new ProgramConditionalSplitBranch(branch.OutputName, entityName, branchTransformClassName, branch.Destination?.Name));
+            branches.Add(new ProgramConditionalSplitBranch(branch.OutputName, entityName, branchTransformClassName, branch.Destination?.Name, RowCountVariables: branch.RowCountVariables));
 
             if (resolvedAuth is null && ResolveDatabaseAuth(package, branchDestination) is { } auth)
                 resolvedAuth = auth;
@@ -3191,7 +3207,7 @@ public static partial class PackageGenerator
                 : new SqlFlowSink(branchDestination.Name, BulkCopySettings.Parse(branchDestination.OleDbDestination));
 
             branches.Add(new ProgramMulticastBranch(branch.OutputName, entityName, branchTransformClassName, sink,
-                RouteIndex: branch.NestedSplit is null ? -1 : branch.NestedIndex));
+                RouteIndex: branch.NestedSplit is null ? -1 : branch.NestedIndex, RowCountVariables: branch.RowCountVariables));
 
             if (!isFlatFile && resolvedAuth is null && ResolveDatabaseAuth(package, branchDestination) is { } auth)
                 resolvedAuth = auth;
@@ -3248,7 +3264,10 @@ public static partial class PackageGenerator
             testCandidates?.Add(new MulticastTestCandidate(flow.TaskName, rowTypeName, rowTypeNamespace, resolvedMulticastSource.Columns, testBranches));
         }
 
-        return new ProgramMulticastStep(flow.TaskName, programSource, rowTypeName, branches, nestedRouterClassName);
+        var countOnly = multicast.Branches.Where(b => b.Discarded && b.RowCountVariables is { Count: > 0 })
+            .Select(b => new ProgramMulticastCountOnlyBranch(b.OutputName, b.RowCountVariables!)).ToList();
+        return new ProgramMulticastStep(flow.TaskName, programSource, rowTypeName, branches, nestedRouterClassName,
+            countOnly.Count > 0 ? countOnly : null);
     }
 
     /// <summary>Phase 4 of the unsupported-component-types plan. Resolves a Percentage Sampling
@@ -3392,7 +3411,7 @@ public static partial class PackageGenerator
             gaps.AddRange(branchTestResult.Gaps);
             branchTestFiles.AddRange(branchTestResult.Files);
 
-            branches.Add(new ProgramConditionalSplitBranch(branch.OutputName, entityName, branchTransformClassName, branch.Destination?.Name));
+            branches.Add(new ProgramConditionalSplitBranch(branch.OutputName, entityName, branchTransformClassName, branch.Destination?.Name, RowCountVariables: branch.RowCountVariables));
 
             if (resolvedAuth is null && ResolveDatabaseAuth(package, branchDestination) is { } auth)
                 resolvedAuth = auth;
@@ -3804,6 +3823,14 @@ public static partial class PackageGenerator
         ComponentHolderRegistry? componentHolders = null, List<GeneratedFile>? testFiles = null)
     {
         var sourceComponent = flow.OleDbSource ?? flow.ExcelSource ?? flow.FlatFileSource;
+        // Count-only flow (Source -> Row Count, no sink): the "command" is a RowCount component.
+        if (commandPlan.Component.ComponentClassId == "Microsoft.RowCount" && sourceComponent is not null)
+        {
+            var drainSource = ResolveFlowSource(package, ns, naming, SanitizeIdentifier(flow.TaskName), flow, destinationForSqlCheck: null, fileSourceEntries, files, gaps, csvSampleCandidates: csvSampleCandidates);
+            if (drainSource is null) return null; // ResolveFlowSource already added the reason
+            return new ProgramOleDbCommandStep(flow.TaskName, drainSource.Value.Source, drainSource.Value.RowTypeName, "", [],
+                DrainOnly: true, RowCountVariableNames: (flow.RowCounts ?? []).Select(r => r.VariableName).ToList());
+        }
         if (sourceComponent is null)
         {
             gaps.Add(new GenerationGap(flow.TaskName, $"OLE DB Command '{commandPlan.Component.Name}' has no resolvable upstream source -- not supported"));
@@ -4415,6 +4442,12 @@ public static partial class PackageGenerator
         List<AggregateSourceTestCandidate>? testCandidates = null, List<CsvSampleCandidate>? csvSampleCandidates = null,
         List<ComponentTestEmitter.LookupTransformTestCandidate>? lookupTransformTestCandidates = null)
     {
+        // This composed shape does not wire the Multicast's own count-only branches, so a Row Count variable
+        // there is not reproduced -- said out loud rather than dropped.
+        foreach (var counted in flow.Multicast?.Branches.Where(b => b.Discarded && b.RowCountVariables is { Count: > 0 }) ?? [])
+            gaps.Add(new GenerationGap(flow.TaskName,
+                $"Multicast '{flow.Multicast!.Component.Name}' output '{counted.OutputName}' counts rows into '{string.Join(", ", counted.RowCountVariables!)}', which this Lookup-then-Aggregate flow does not reproduce in generated code",
+                IsBlocking: false));
         // Deliberately scoped to exactly one GroupBy column -- widening this composed shape to
         // several is a materially bigger, separate effort: the one real evidenced multi-GroupBy
         // Aggregate (DWH - FactOrders' own AGG_order_id, 10 GroupBy columns fed by FIVE
@@ -4778,9 +4811,21 @@ public static partial class PackageGenerator
                 if (RequiresRename(columnAliases))
                 {
                     var renames = string.Join(", ", columnAliases!.Where(kv => kv.Key != kv.Value).Select(kv => $"{kv.Key} -> {kv.Value}"));
+                    // The author's SQL text is NOT edited: it is kept byte-for-byte as a derived table and
+                    // an outer SELECT renames the columns to the union's own output names. Only when the
+                    // text is a plain SELECT (no ORDER BY/INTO/FOR XML/comments/';') that can legally sit
+                    // inside a derived table; anything else stays a gap.
+                    var wrapped = TryWrapAliases(payload.SqlCommand, columnAliases!);
+                    if (wrapped is null)
+                    {
+                        gaps.Add(new GenerationGap(taskName,
+                            $"OLE DB Source '{sourceName}' uses a SqlCommand, but its Union All/Merge maps its columns to differently-named output columns ({renames}), and that SQL cannot safely be wrapped in a derived table (needs a plain SELECT with no ';', comments, ORDER BY, INTO, FOR XML/JSON or OPTION). Alias it in the package instead, or rename the union's output columns to match."));
+                        return null;
+                    }
                     gaps.Add(new GenerationGap(taskName,
-                        $"OLE DB Source '{sourceName}' uses a SqlCommand, but its Union All/Merge maps its columns to differently-named output columns ({renames}). Honouring that needs the SELECT list aliased, and this tool never rewrites the author's own SQL -- alias it in the package instead, or rename the union's output columns to match."));
-                    return null;
+                        $"OLE DB Source '{sourceName}': its Union All/Merge renames columns ({renames}); the author's SQL is kept verbatim as a derived table and an outer SELECT applies the renames.",
+                        IsBlocking: false));
+                    return new SqlFlowSource(sourceName, wrapped);
                 }
                 gaps.Add(new GenerationGap(taskName, $"OLE DB Source '{sourceName}' uses a SqlCommand -- generated code assumes each result-set column is named/aliased exactly like the pipeline's own buffer column name; verify before running. This tool never rewrites the author's own SQL.", IsBlocking: false));
                 return new SqlFlowSource(sourceName, payload.SqlCommand);

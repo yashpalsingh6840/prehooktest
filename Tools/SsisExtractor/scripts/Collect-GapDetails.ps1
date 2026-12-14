@@ -29,10 +29,16 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $gd = Join-Path $PSScriptRoot 'Get-GapDetails.ps1'
-$ex = Join-Path $OutDir 'extract'
-$pk = Join-Path $ex 'packages'
+# -OutDir may be the output folder, its 'extract' folder, or the 'packages' folder itself.
 if (-not (Test-Path $gd)) { throw "not found: $gd" }
-if (-not (Test-Path $pk)) { throw "not found: $pk (OutDir must contain extract\packages)" }
+$o = (Resolve-Path $OutDir).Path.TrimEnd('\')
+if (@(Get-ChildItem -LiteralPath $o -Filter '*.spec.json' -File -ErrorAction SilentlyContinue).Count) {
+    $pk = $o; $ex = Split-Path $o -Parent; $saveDir = Split-Path $ex -Parent       # the packages folder
+} elseif (Test-Path (Join-Path $o 'packages')) {
+    $ex = $o; $pk = Join-Path $o 'packages'; $saveDir = Split-Path $o -Parent      # the extract folder
+} elseif (Test-Path (Join-Path $o 'extract\packages')) {
+    $ex = Join-Path $o 'extract'; $pk = Join-Path $ex 'packages'; $saveDir = $o     # the output folder
+} else { throw "no *.spec.json found under $o (give the output folder, its extract folder, or extract\packages)" }
 
 & {
     "##### 1. wiring: $($Wiring -join ', ')"
@@ -60,6 +66,6 @@ if (-not (Test-Path $pk)) { throw "not found: $pk (OutDir must contain extract\p
             }
         }
     }
-} *>&1 | Tee-Object -FilePath (Join-Path $OutDir 'gap-details-all.txt')
+} *>&1 | Tee-Object -FilePath (Join-Path $saveDir 'gap-details-all.txt')
 
-"`nSaved: $(Join-Path $OutDir 'gap-details-all.txt')"
+"`nSaved: $(Join-Path $saveDir 'gap-details-all.txt')"

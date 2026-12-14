@@ -11,4 +11,8 @@ public readonly record struct RowContext(long RowNumber, DateTime LoadedAtUtc, s
     /// (hand-written and generated test code). <see cref="LoadedAtLocal"/> equals <see cref="LoadedAtUtc"/>
     /// there, which is correct whenever the package's zone is UTC. Production steps always pass it.</summary>
     public RowContext(long RowNumber, DateTime LoadedAtUtc, string SourceName) : this(RowNumber, LoadedAtUtc, SourceName, LoadedAtUtc) { }
+
+    /// <summary>The package's variable bag, so a Derived Column can read <c>@[User::X]</c>. Null when the
+    /// step that built this context was not given one (hand-written or test construction).</summary>
+    public PackageVariables? Variables { get; init; }
 }

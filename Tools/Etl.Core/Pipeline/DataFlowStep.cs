@@ -30,7 +30,7 @@ public sealed class DataFlowStep<TRow, TEntity>(
         {
             await foreach (var row in source.ReadAsync(enumCt))
             {
-                var rowCtx = new RowContext(++read, load.StartedAtUtc, source.Name, load.StartedAtLocal);
+                var rowCtx = new RowContext(++read, load.StartedAtUtc, source.Name, load.StartedAtLocal) { Variables = load.Variables };
                 yield return transform.Map(row, in rowCtx);
             }
         }

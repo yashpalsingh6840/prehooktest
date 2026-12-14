@@ -64,6 +64,9 @@ public static class ExpressionTranslator
             if (inner is NotTranslatable) return inner;
 
             var expr = ((TranslatedOk)inner).CSharpExpression;
+            // An integral operand (e.g. (DT_STR,10,1252)((DT_I4)X + 1)) must become text first.
+            if (TryResolveOperandType(topCast.Operand, references) is { } opType && SsisTypes.IsIntegral(opType))
+                expr = $"SsisFn.Str({expr})";
             return new TranslatedOk($"WidthGuard.Wstr({expr}, {width}, nameof({entityName}.{columnName}), ctx.RowNumber)");
         }
 
@@ -173,6 +176,22 @@ public static class ExpressionTranslator
 
         StringLiteral s => new TranslatedOk(CSharpStringLiteral(s.Value)),
 
+        // TRUE/FALSE literal, e.g. a precedence-constraint guard `@[User::IsFileCurrent] == true`.
+        BoolLiteral b => new TranslatedOk(b.Value ? "true" : "false"),
+
+        // String functions, each oracle-verified in Ssis.Runtime.Expressions.Functions (LEN counts
+        // characters, LEFT/RIGHT error on a negative count and clamp an oversize one, REPLACE with an
+        // empty search string is a no-op). Evidenced by client packages: LEN in split/empty-row
+        // filters, LEFT/RIGHT/REPLACE in footer and masking Derived Columns.
+        FunctionCall { Name: var fnLen, Args.Count: 1 } len when fnLen.Equals("LEN", StringComparison.OrdinalIgnoreCase)
+            => WrapOneArgFunction("SsisFn.Len", len.Args[0], references),
+        FunctionCall { Name: var fnLeft, Args.Count: 2 } left when fnLeft.Equals("LEFT", StringComparison.OrdinalIgnoreCase)
+            => TranslateFunctionArgs("SsisFn.Left", left.Args, references),
+        FunctionCall { Name: var fnRight, Args.Count: 2 } right when fnRight.Equals("RIGHT", StringComparison.OrdinalIgnoreCase)
+            => TranslateFunctionArgs("SsisFn.Right", right.Args, references),
+        FunctionCall { Name: var fnRepl, Args.Count: 3 } repl when fnRepl.Equals("REPLACE", StringComparison.OrdinalIgnoreCase)
+            => TranslateFunctionArgs("SsisFn.Replace", repl.Args, references),
+
         // Added for Conditional Split condition translation (e.g. the "1000" in
         // Amount > 1000) -- no evidenced Derived Column expression needed a bare integer
         // literal as a VALUE before this, only as SUBSTRING's start/length arguments (handled
@@ -225,6 +244,13 @@ public static class ExpressionTranslator
         FunctionCall { Name: "DATEPART", Args.Count: 2 } datepart => TranslateDatePart(datepart, references),
 
         Cast { Type: SsisType.WStr or SsisType.Str } cast => TranslateIntToStringCast(cast, references),
+        Cast { Type: SsisType.I4 } intCast => TranslateIntCast(intCast, references),
+
+        // Numeric subtraction, e.g. RIGHT("0000000000" + ..., 10) never needs it, but a footer count
+        // minus a header does. Only when both operand types resolve to integral types.
+        BinaryExpr { Op: BinaryOp.Sub } sub when TryResolveOperandType(sub.Left, references) is { } sl
+            && TryResolveOperandType(sub.Right, references) is { } sr
+            && SsisTypes.IsIntegral(sl) && SsisTypes.IsIntegral(sr) => TranslateIntSub(sub, references),
 
         // Ternary (cond ? whenTrue : whenFalse) -- the AST/evaluator already exist and are
         // oracle-verified (Ssis.Runtime.Expressions.Ast.Conditional, gate 2's own corpus rows
@@ -366,6 +392,10 @@ public static class ExpressionTranslator
         ["TRIM"] = SsisType.WStr,
         ["SUBSTRING"] = SsisType.WStr,
         ["FINDSTRING"] = SsisType.I4,
+        ["LEN"] = SsisType.I4,
+        ["LEFT"] = SsisType.WStr,
+        ["RIGHT"] = SsisType.WStr,
+        ["REPLACE"] = SsisType.WStr,
         ["DATEDIFF"] = SsisType.I4,
         ["DATEADD"] = SsisType.DbTimeStamp,
     };
@@ -376,6 +406,13 @@ public static class ExpressionTranslator
         Reference r => references.TryGetValue(r.Name, out var resolved) ? resolved.Type : null,
         StringLiteral => SsisType.WStr,
         IntLiteral => SsisType.I4,
+        BoolLiteral => SsisType.Bool,
+        Cast c => c.Type,
+        BinaryExpr { Op: BinaryOp.Add or BinaryOp.Sub } b =>
+            TryResolveOperandType(b.Left, references) is { } lt && TryResolveOperandType(b.Right, references) is { } rt
+                ? (SsisTypes.IsNumeric(lt) && SsisTypes.IsNumeric(rt) ? SsisTypes.Promote(lt, rt)
+                    : SsisTypes.IsString(lt) && SsisTypes.IsString(rt) ? SsisType.WStr : null)
+                : null,
         FunctionCall f => KnownFunctionReturnTypes.TryGetValue(f.Name, out var t) ? t : null,
         _ => null,
     };
@@ -544,6 +581,16 @@ public static class ExpressionTranslator
             $"({((TranslatedOk)condition).CSharpExpression} ? {((TranslatedOk)whenTrue).CSharpExpression} : {((TranslatedOk)whenFalse).CSharpExpression})");
     }
 
+    private static TranslatedExpression TranslateIntSub(
+        BinaryExpr node, IReadOnlyDictionary<string, ColumnReference> references)
+    {
+        var left = TranslateValue(node.Left, references);
+        if (left is NotTranslatable) return left;
+        var right = TranslateValue(node.Right, references);
+        if (right is NotTranslatable) return right;
+        return new TranslatedOk($"({((TranslatedOk)left).CSharpExpression} - {((TranslatedOk)right).CSharpExpression})");
+    }
+
     private static TranslatedExpression TranslateNegate(
         UnaryExpr node, IReadOnlyDictionary<string, ColumnReference> references)
     {
@@ -564,8 +611,31 @@ public static class ExpressionTranslator
         if (cast.Operand is Reference r && references.TryGetValue(r.Name, out var resolved) && SsisTypes.IsIntegral(resolved.Type))
             return new TranslatedOk($"SsisFn.Str({resolved.CSharpExpression})");
 
+        // Any integral-typed operand expression: a (DT_I4) cast, an integer sum, LEN(...), FINDSTRING(...).
+        // e.g. the footer pattern (DT_STR,10,1252)((DT_I4)RowCount + (DT_I4)@[User::N]).
+        if (cast.Operand is not Reference && TryResolveOperandType(cast.Operand, references) is { } t && SsisTypes.IsIntegral(t))
+        {
+            var inner = TranslateValue(cast.Operand, references);
+            if (inner is TranslatedOk ok) return new TranslatedOk($"SsisFn.Str({ok.CSharpExpression})");
+            return inner;
+        }
+
         return new NotTranslatable(
-            "nested (DT_WSTR/DT_STR,n) cast is only supported directly over an integral reference, e.g. (DT_WSTR,10)EmployeeID");
+            "nested (DT_WSTR/DT_STR,n) cast is only supported over an integral reference or integral expression, e.g. (DT_WSTR,10)EmployeeID");
+    }
+
+    /// <summary>(DT_I4) over an already-integral operand: a plain checked narrowing/widening. A
+    /// float/numeric/string operand is NOT handled here (rounding and parse rules are measured
+    /// separately -- see NarrowR8ToI4 / ParseWstrToI4) and degrades to a gap.</summary>
+    private static TranslatedExpression TranslateIntCast(
+        Cast cast, IReadOnlyDictionary<string, ColumnReference> references)
+    {
+        if (TryResolveOperandType(cast.Operand, references) is { } t && SsisTypes.IsIntegral(t))
+        {
+            var inner = TranslateValue(cast.Operand, references);
+            return inner is TranslatedOk ok ? new TranslatedOk($"checked((int)({ok.CSharpExpression}))") : inner;
+        }
+        return new NotTranslatable("(DT_I4) cast is only supported over an integral operand (float/numeric rounding and string parsing are separate, measured conversions)");
     }
 
     private static string CSharpStringLiteral(string value) =>

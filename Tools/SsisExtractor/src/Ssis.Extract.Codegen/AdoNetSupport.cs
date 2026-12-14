@@ -93,21 +93,38 @@ internal static class SourceInfo
 
 internal static class AdoNetSupport
 {
-    /// <summary>"dbo"."CustomerExportLog" -> "[dbo].[CustomerExportLog]" -- confirmed real
-    /// double-quote shape from RBC_Demo_ETL's own ADO_DST_ExportLog, not assumed from
-    /// documentation. Null (not a best-effort guess) when the text doesn't match this exact
-    /// two-part quoted shape.</summary>
+    /// <summary>Every spelling of an ADO NET table name -> "[schema].[table]": bare <c>T</c>
+    /// (schema defaults to dbo -- an ASSUMPTION, SQL Server's own default schema for most logins, stated
+    /// here rather than hidden), <c>schema.T</c>, <c>[schema].[T]</c> and the confirmed real
+    /// double-quoted <c>"dbo"."CustomerExportLog"</c> (RBC_Demo_ETL's ADO_DST_ExportLog); parts may mix
+    /// quoting styles. Null for an empty part or a 3+ part (cross-database) name -- never a guess.</summary>
     public static string? NormalizeTableName(string? tableOrViewName)
     {
-        if (string.IsNullOrEmpty(tableOrViewName)) return null;
+        if (string.IsNullOrWhiteSpace(tableOrViewName)) return null;
 
-        var parts = tableOrViewName.Split("\".\"", StringSplitOptions.None);
-        if (parts.Length != 2) return null;
+        var parts = new List<string>();
+        var current = new System.Text.StringBuilder();
+        char? closer = null;
+        foreach (var c in tableOrViewName.Trim())
+        {
+            if (closer is { } cl)
+            {
+                if (c == cl) closer = null; else current.Append(c);
+            }
+            else if (c == '[') closer = ']';
+            else if (c == '"') closer = '"';
+            else if (c == '.') { parts.Add(current.ToString()); current.Clear(); }
+            else current.Append(c);
+        }
+        if (closer is not null) return null; // unterminated quote/bracket
+        parts.Add(current.ToString());
 
-        var schema = parts[0].TrimStart('"');
-        var table = parts[1].TrimEnd('"');
-        if (schema.Length == 0 || table.Length == 0) return null;
-
-        return $"[{schema}].[{table}]";
+        if (parts.Any(p => p.Trim().Length == 0)) return null;
+        return parts.Count switch
+        {
+            1 => $"[dbo].[{parts[0].Trim()}]",
+            2 => $"[{parts[0].Trim()}].[{parts[1].Trim()}]",
+            _ => null,
+        };
     }
 }

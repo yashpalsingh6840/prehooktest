@@ -24,6 +24,10 @@ public class AdoNetSupportTests
     [Theory]
     [InlineData("\"dbo\".\"CustomerExportLog\"", "[dbo].[CustomerExportLog]")]
     [InlineData("\"Sales\".\"Order\"", "[Sales].[Order]")]
+    [InlineData("StagingTableforMODFlatFile", "[dbo].[StagingTableforMODFlatFile]")] // bare name, real MODReportDaily_DI shape
+    [InlineData("dbo.CustomerExportLog", "[dbo].[CustomerExportLog]")]
+    [InlineData("[Sales].[Order]", "[Sales].[Order]")]
+    [InlineData("\"Sales\".[Order Lines]", "[Sales].[Order Lines]")]
     public void NormalizeTableName_ConvertsDoubleQuotedFormToBracketForm(string adoNetForm, string expected)
     {
         Assert.Equal(expected, AdoNetSupport.NormalizeTableName(adoNetForm));
@@ -32,10 +36,11 @@ public class AdoNetSupportTests
     [Theory]
     [InlineData(null)]
     [InlineData("")]
-    [InlineData("dbo.CustomerExportLog")] // already bracket/plain form, not ADO NET's own quoting
-    [InlineData("\"dbo\"")] // only one part -- no ".\"" separator
+    [InlineData("db.dbo.T")] // cross-database, three parts
+    [InlineData("\"dbo\".")] // empty table part
+    [InlineData("\"unterminated")]
     [InlineData("\"\".\"Table\"")] // empty schema
-    public void NormalizeTableName_ReturnsNull_ForAnythingNotTheEvidencedTwoPartQuotedShape(string? malformed)
+    public void NormalizeTableName_ReturnsNull_ForEmptyParts_CrossDatabaseNames_OrUnterminatedQuotes(string? malformed)
     {
         Assert.Null(AdoNetSupport.NormalizeTableName(malformed));
     }

@@ -314,7 +314,7 @@ public sealed record LookupPreload(
 /// transform pair, same naming convention EntityEmitter/TransformEmitter use for a
 /// single-destination flow, just once per branch instead of once per flow.</summary>
 public sealed record ProgramConditionalSplitBranch(string OutputName, string EntityName, string TransformClassName, string? DestinationComponentName = null,
-    bool Discarded = false);
+    bool Discarded = false, List<string>? RowCountVariables = null);
 
 /// <summary>One entry in a package's step sequence, in execution order -- a data flow, an
 /// Execute SQL Task or File System Task, or a Conditional Split (one source routed to N branches,
@@ -477,7 +477,11 @@ public sealed record ProgramConditionalSplitStep(
 /// File Destination and an OLE DB Destination) -- no evidenced Conditional Split ever needed
 /// this, so that record's own branches are still assumed uniformly SQL-sunk.</summary>
 public sealed record ProgramMulticastBranch(string OutputName, string EntityName, string TransformClassName, FlowSinkSpec Sink,
-    int RouteIndex = -1);
+    int RouteIndex = -1, List<string>? RowCountVariables = null);
+
+/// <summary>A Multicast output that only counts rows (a dead-end Microsoft.RowCount): no sink, the
+/// variables are the whole point.</summary>
+public sealed record ProgramMulticastCountOnlyBranch(string OutputName, List<string> RowCountVariables);
 
 /// <summary>One Multicast: one source, every row copied unconditionally to every branch -- no
 /// IRowRouter at all, unlike <see cref="ProgramConditionalSplitStep"/>.</summary>
@@ -486,7 +490,8 @@ public sealed record ProgramMulticastStep(
     FlowSourceSpec Source,
     string RowTypeName,
     List<ProgramMulticastBranch> Branches,
-    string? RouterClassName = null) : ProgramStep;
+    string? RouterClassName = null,
+    List<ProgramMulticastCountOnlyBranch>? CountOnlyBranches = null) : ProgramStep;
 
 /// <summary>
 /// One <c>Microsoft.SCD</c> output's downstream chain, as generated. Exactly one of the three shapes
@@ -558,7 +563,11 @@ public sealed record ProgramOleDbCommandStep(
     IReadOnlyList<string> ParameterColumnNames,
     // U7 (plan Wave U): the unit class (Mapping/{UnitClassName}.cs) holding Sql and Parameters(row). Null keeps the
     // step's own inline SQL text and parameter selector (direct construction in tests).
-    string? UnitClassName = null) : ProgramStep;
+    string? UnitClassName = null,
+    // Count-only flow (Source -> Row Count, no sink): no command at all; the source is read, counted
+    // into these variables and discarded (Etl.Core DrainStep).
+    bool DrainOnly = false,
+    IReadOnlyList<string>? RowCountVariableNames = null) : ProgramStep;
 
 /// <summary>Deprecated, always empty as of the emitter rewrite (see
 /// <c>Docs/Emitter-Rewrite-Plan.md</c>) -- a pre-flow Execute SQL Task is no longer hoisted ahead

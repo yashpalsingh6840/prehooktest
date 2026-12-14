@@ -9,6 +9,7 @@ import {
   type GenerateSettingsScope,
   type Workspace,
 } from "../api/client";
+import Select from "./Select";
 
 /**
  * Settings for `ssisx generate`: logging, storage, the SQL connection and email notifications,
@@ -287,7 +288,7 @@ export default function GenerateSettingsModal({ workspace, onClose }: { workspac
 
         <label className="mb-3 block text-xs text-gray-600">
           Editing
-          <select className={field} value={selected} onChange={(e) => setSelected(e.target.value)}>
+          <Select className={field} value={selected} onChange={(e) => setSelected(e.target.value)}>
             <option value="">Workspace default</option>
             {packageNames.map((p) => (
               <option key={p} value={p}>
@@ -295,18 +296,18 @@ export default function GenerateSettingsModal({ workspace, onClose }: { workspac
                 {rowFor(p) ? " (has settings)" : ""}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
 
         <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
           <Section title="Logging">
             <label className="block text-xs text-gray-600">
               Provider
-              <select className={field} value={form.provider} onChange={(e) => set("provider", e.target.value)}>
+              <Select className={field} value={form.provider} onChange={(e) => set("provider", e.target.value)}>
                 <option value="">{hint("provider")}</option>
                 <option value="ilogger">ilogger</option>
                 <option value="serilog">serilog</option>
-              </select>
+              </Select>
             </label>
             <div className="text-xs text-gray-600">
               Sinks <span className="text-gray-400">({hint("sinks")})</span>
@@ -325,33 +326,33 @@ export default function GenerateSettingsModal({ workspace, onClose }: { workspac
             </label>
             <label className="block text-xs text-gray-600">
               Level
-              <select className={field} value={form.level} onChange={(e) => set("level", e.target.value)}>
+              <Select className={field} value={form.level} onChange={(e) => set("level", e.target.value)}>
                 <option value="">{hint("level")}</option>
                 {LEVELS.map((l) => (
                   <option key={l} value={l}>
                     {l}
                   </option>
                 ))}
-              </select>
+              </Select>
             </label>
             <label className="block text-xs text-gray-600">
               Include scopes
-              <select className={field} value={form.includeScopes} onChange={(e) => set("includeScopes", e.target.value)}>
+              <Select className={field} value={form.includeScopes} onChange={(e) => set("includeScopes", e.target.value)}>
                 <option value="">{hint("includeScopes")}</option>
                 <option value="true">Yes</option>
                 <option value="false">No</option>
-              </select>
+              </Select>
             </label>
           </Section>
 
           <Section title="Storage">
             <label className="block text-xs text-gray-600">
               Mode
-              <select className={field} value={form.mode} onChange={(e) => set("mode", e.target.value)}>
+              <Select className={field} value={form.mode} onChange={(e) => set("mode", e.target.value)}>
                 <option value="">{hint("mode")}</option>
                 <option value="local">local</option>
                 <option value="s3">s3</option>
-              </select>
+              </Select>
             </label>
 
             {effectiveMode === "local" && (
@@ -385,11 +386,11 @@ export default function GenerateSettingsModal({ workspace, onClose }: { workspac
                 <p className="text-xs text-gray-400">Leave blank for AWS. Set for S3-compatible storage such as MinIO</p>
                 <label className="block text-xs text-gray-600">
                   Path-style addressing
-                  <select className={field} value={form.forcePathStyle} onChange={(e) => set("forcePathStyle", e.target.value)}>
+                  <Select className={field} value={form.forcePathStyle} onChange={(e) => set("forcePathStyle", e.target.value)}>
                     <option value="">{hint("forcePathStyle")}</option>
                     <option value="true">Yes</option>
                     <option value="false">No</option>
-                  </select>
+                  </Select>
                 </label>
                 <label className="block text-xs text-gray-600">
                   Prefix
@@ -407,11 +408,11 @@ export default function GenerateSettingsModal({ workspace, onClose }: { workspac
               <div className="text-xs font-medium text-gray-700">Environment switches</div>
               <label className="block text-xs text-gray-600">
                 Use S3 at runtime
-                <select className={field} value={form.useS3} onChange={(e) => set("useS3", e.target.value)}>
+                <Select className={field} value={form.useS3} onChange={(e) => set("useS3", e.target.value)}>
                   <option value="">{inheritSwitch("useS3")}</option>
                   <option value="false">Off</option>
                   <option value="true">On</option>
-                </select>
+                </Select>
               </label>
               <p className="text-xs text-gray-400">Default off. Turn on in upper environments - also settable via Storage__UseS3=true</p>
             </div>
@@ -450,11 +451,11 @@ export default function GenerateSettingsModal({ workspace, onClose }: { workspac
             </label>
             <label className="block text-xs text-gray-600">
               Authentication
-              <select className={field} value={form.authMode} onChange={(e) => set("authMode", e.target.value)}>
+              <Select className={field} value={form.authMode} onChange={(e) => set("authMode", e.target.value)}>
                 <option value="">{hint("authMode")}</option>
                 <option value="Windows">Windows</option>
                 <option value="SqlServer">SQL Server login</option>
-              </select>
+              </Select>
             </label>
             <label className="block text-xs text-gray-600">
               User
@@ -496,15 +497,15 @@ export default function GenerateSettingsModal({ workspace, onClose }: { workspac
             )}
             <label className="block text-xs text-gray-600">
               Encrypt
-              <select className={field} value={form.encrypt} onChange={(e) => set("encrypt", e.target.value)}>
+              <Select className={field} value={form.encrypt} onChange={(e) => set("encrypt", e.target.value)}>
                 <option value="">{hint("encrypt")}</option>
                 <option value="true">Yes</option>
                 <option value="false">No</option>
-              </select>
+              </Select>
             </label>
             <label className="block text-xs text-gray-600">
               Trust server certificate
-              <select
+              <Select
                 className={field}
                 value={form.trustServerCertificate}
                 onChange={(e) => set("trustServerCertificate", e.target.value)}
@@ -512,7 +513,7 @@ export default function GenerateSettingsModal({ workspace, onClose }: { workspac
                 <option value="">{hint("trustServerCertificate")}</option>
                 <option value="true">Yes</option>
                 <option value="false">No</option>
-              </select>
+              </Select>
             </label>
           </Section>
 
@@ -521,21 +522,21 @@ export default function GenerateSettingsModal({ workspace, onClose }: { workspac
               <div className="text-xs font-medium text-gray-700">Environment switches</div>
               <label className="block text-xs text-gray-600">
                 Send email
-                <select className={field} value={form.sendEmail} onChange={(e) => set("sendEmail", e.target.value)}>
+                <Select className={field} value={form.sendEmail} onChange={(e) => set("sendEmail", e.target.value)}>
                   <option value="">{inheritSwitch("sendEmail")}</option>
                   <option value="false">Off</option>
                   <option value="true">On</option>
-                </select>
+                </Select>
               </label>
               <p className="text-xs text-gray-400">Default off so lower environments never send mail. Also settable via Notification__SendEmail=true</p>
             </div>
             <label className="block text-xs text-gray-600">
               Notify on success
-              <select className={field} value={form.onSuccess} onChange={(e) => set("onSuccess", e.target.value)}>
+              <Select className={field} value={form.onSuccess} onChange={(e) => set("onSuccess", e.target.value)}>
                 <option value="">{hint("onSuccess")}</option>
                 <option value="true">Yes</option>
                 <option value="false">No</option>
-              </select>
+              </Select>
             </label>
             <label className="block text-xs text-gray-600">
               Success recipients (one per line or comma-separated)
@@ -549,11 +550,11 @@ export default function GenerateSettingsModal({ workspace, onClose }: { workspac
             </label>
             <label className="block text-xs text-gray-600">
               Notify on failure
-              <select className={field} value={form.onFailure} onChange={(e) => set("onFailure", e.target.value)}>
+              <Select className={field} value={form.onFailure} onChange={(e) => set("onFailure", e.target.value)}>
                 <option value="">{hint("onFailure")}</option>
                 <option value="true">Yes</option>
                 <option value="false">No</option>
-              </select>
+              </Select>
             </label>
             <label className="block text-xs text-gray-600">
               Failure recipients (one per line or comma-separated)
@@ -579,11 +580,11 @@ export default function GenerateSettingsModal({ workspace, onClose }: { workspac
             </label>
             <label className="block text-xs text-gray-600">
               Use SSL
-              <select className={field} value={form.smtpUseSsl} onChange={(e) => set("smtpUseSsl", e.target.value)}>
+              <Select className={field} value={form.smtpUseSsl} onChange={(e) => set("smtpUseSsl", e.target.value)}>
                 <option value="">{hint("smtpUseSsl")}</option>
                 <option value="true">Yes</option>
                 <option value="false">No</option>
-              </select>
+              </Select>
             </label>
           </Section>
         </div>

@@ -15,6 +15,7 @@ import ErrorState from "../components/ErrorState";
 import EmptyState from "../components/EmptyState";
 import PageInfo from "../components/PageInfo";
 import PackageSummaryCard from "../components/PackageSummaryCard";
+import Select from "../components/Select";
 
 type View = "pretty" | "raw";
 
@@ -96,7 +97,7 @@ export default function ExtractedData({ workspace }: { workspace: Workspace }) {
         <label htmlFor="extracted-package" className="text-sm font-medium text-gray-700">
           Package
         </label>
-        <select
+        <Select
           id="extracted-package"
           value={active}
           onChange={(e) =>
@@ -109,7 +110,7 @@ export default function ExtractedData({ workspace }: { workspace: Workspace }) {
               {p}
             </option>
           ))}
-        </select>
+        </Select>
 
         {hasWalkthrough && (
           <button

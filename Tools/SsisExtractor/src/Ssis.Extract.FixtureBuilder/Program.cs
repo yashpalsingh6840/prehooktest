@@ -164,6 +164,11 @@ internal static class Program
         {
             return BuildScriptComponentSourceFixture(args[0]);
         }
+        if (fixtureName == "derived-variable")
+        {
+            return BuildDerivedVariableFixture(args[0]);
+        }
+
         if (fixtureName == "ternary")
         {
             return BuildTernaryFixture(args[0]);
@@ -240,6 +245,11 @@ internal static class Program
         {
             return BuildIntNumericWidenFixture(args[0]);
         }
+        if (fixtureName == "data-conversion-date")
+        {
+            return BuildDataConversionDateFixture(args[0]);
+        }
+
         if (fixtureName == "data-conversion-types2")
         {
             return BuildDataConversionTypes2Fixture(args[0]);
@@ -267,6 +277,18 @@ internal static class Program
         if (fixtureName == "multicast")
         {
             return BuildMulticastFixture(args[0]);
+        }
+        if (fixtureName == "union-rename-alias")
+        {
+            return BuildUnionRenameAliasFixture(args[0]);
+        }
+        if (fixtureName == "source-rowcount")
+        {
+            return BuildSourceRowCountFixture(args[0]);
+        }
+        if (fixtureName == "multicast-chain-count")
+        {
+            return BuildMulticastChainCountFixture(args[0]);
         }
         if (fixtureName == "multicast-split")
         {
@@ -2076,6 +2098,66 @@ internal static class Program
     /// tests/Ssis.Extract.Tests/Fixtures/ (test-tier, not SSDT-registered), same as
     /// SyntheticFindStringTrim.dtsx.
     /// </summary>
+    /// <summary>OLE DB Source -> Derived Column reading package variables and System::StartTime -> OLE DB
+    /// Destination. Backing tables: synthetic-derived-variable-tables.sql.</summary>
+    private static int BuildDerivedVariableFixture(string outputPath)
+    {
+        var pkg = new RtPackage { Name = "SyntheticDerivedVariable" };
+        pkg.ProtectionLevel = Microsoft.SqlServer.Dts.Runtime.DTSProtectionLevel.DontSaveSensitive;
+        pkg.Variables.Add("Prefix", false, "User", "ACME-");
+        pkg.Variables.Add("Offset", false, "User", 100);
+
+        var sqlCm = pkg.Connections.Add("OLEDB");
+        sqlCm.Name = "CM_Sql";
+        sqlCm.ConnectionString = SqlConnectionString;
+
+        var dftHost = (RtTaskHost)pkg.Executables.Add("Microsoft.Pipeline");
+        dftHost.Name = "DFT_Load";
+        var pipe = (MainPipe)dftHost.InnerObject;
+
+        var srcMeta = AddOleDbComponent(pipe, "OLE DB Source", "Microsoft.OLEDBSource", sqlCm,
+            accessMode: 2, openRowset: null, sqlCommand: "SELECT ID, Name FROM dbo.SyntheticDerivedVariableInput");
+        ResolveOleDbMetadata(srcMeta, isDestination: false);
+
+        var meta = pipe.ComponentMetaDataCollection.New();
+        meta.ComponentClassID = "Microsoft.DerivedColumn";
+        var inst = meta.Instantiate();
+        inst.ProvideComponentProperties();
+        meta.Name = "DER_Enrich";
+        AttachPath(pipe, srcMeta.OutputCollection.Cast<IDTSOutput100>().First(o => !o.IsErrorOut), meta.InputCollection[0]);
+        inst.AcquireConnections(null);
+        inst.ReinitializeMetaData();
+        inst.ReleaseConnections();
+        var input = meta.InputCollection[0];
+        var virtualInput = input.GetVirtualInput();
+        foreach (IDTSVirtualInputColumn100 vcol in virtualInput.VirtualInputColumnCollection)
+            inst.SetUsageType(input.ID, virtualInput, vcol.LineageID, DTSUsageType.UT_READONLY);
+
+        var output = meta.OutputCollection[0];
+        var tagged = inst.InsertOutputColumnAt(output.ID, 0, "Tagged", "");
+        inst.SetOutputColumnDataTypeProperties(output.ID, tagged.ID, DataType.DT_WSTR, 60, 0, 0, 0);
+        inst.SetOutputColumnProperty(output.ID, tagged.ID, "FriendlyExpression", "@[User::Prefix] + Name");
+        inst.SetOutputColumnProperty(output.ID, tagged.ID, "Expression", "@[User::Prefix] + Name");
+        var shifted = inst.InsertOutputColumnAt(output.ID, 1, "Shifted", "");
+        inst.SetOutputColumnDataTypeProperties(output.ID, shifted.ID, DataType.DT_I4, 0, 0, 0, 0);
+        inst.SetOutputColumnProperty(output.ID, shifted.ID, "FriendlyExpression", "ID + @[User::Offset]");
+        inst.SetOutputColumnProperty(output.ID, shifted.ID, "Expression", "ID + @[User::Offset]");
+        var started = inst.InsertOutputColumnAt(output.ID, 2, "Started", "");
+        inst.SetOutputColumnDataTypeProperties(output.ID, started.ID, DataType.DT_DBTIMESTAMP, 0, 0, 0, 0);
+        inst.SetOutputColumnProperty(output.ID, started.ID, "FriendlyExpression", "@[System::StartTime]");
+        inst.SetOutputColumnProperty(output.ID, started.ID, "Expression", "@[System::StartTime]");
+
+        var destMeta = AddOleDbComponent(pipe, "OLE DB Destination", "Microsoft.OLEDBDestination", sqlCm,
+            accessMode: 3, openRowset: "[dbo].[SyntheticDerivedVariableTarget]");
+        AttachPath(pipe, meta.OutputCollection[0], destMeta.InputCollection[0]);
+        ResolveOleDbMetadata(destMeta, isDestination: true);
+
+        pkg.SaveToXML(out var xml, null);
+        File.WriteAllText(outputPath, xml, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        Console.WriteLine($"wrote {outputPath}");
+        return 0;
+    }
+
     private static int BuildTernaryFixture(string outputPath)
     {
         var pkg = new RtPackage { Name = "SyntheticTernary" };
@@ -5115,6 +5197,133 @@ internal static class Program
     /// deliberately different, non-ID order this time) already created and seeded on
     /// <c>.\SQLFORPOC_2022</c>/<c>SsisPoC</c>.
     /// </summary>
+    /// <summary>Like union-two-sources, but the right side's SqlCommand aliases Name AS Label and the Union All maps
+    /// that input column onto the output column "Name" -- a Union All column rename (the header-row export pattern).</summary>
+    private static int BuildUnionRenameAliasFixture(string outputPath)
+    {
+        var outDir = Path.Combine(TestFixturesDir(), "synthetic-union-rename-alias-output");
+        Directory.CreateDirectory(outDir);
+        var exportPath = Path.Combine(outDir, "union-export.csv");
+
+        var pkg = new RtPackage { Name = "SyntheticUnionRenameAlias" };
+        pkg.ProtectionLevel = Microsoft.SqlServer.Dts.Runtime.DTSProtectionLevel.DontSaveSensitive;
+
+        var sqlCm = pkg.Connections.Add("OLEDB");
+        sqlCm.Name = "CM_Sql";
+        sqlCm.ConnectionString = SqlConnectionString;
+
+        var ffCm = AddFlatFileDestinationConnectionManager(pkg, "CM_FF_Export", exportPath,
+            format: "Delimited", columnNamesInFirstDataRow: true,
+            ("ID", 20, false), ("Name", 50, true));
+
+        var dftHost = (RtTaskHost)pkg.Executables.Add("Microsoft.Pipeline");
+        dftHost.Name = "DFT_UnionRenameAlias";
+        var pipe = (MainPipe)dftHost.InnerObject;
+
+        // Deliberately NOT ordered by ID -- each side's own SELECT ... ORDER BY pins a known,
+        // non-ID-ascending row sequence per side, so the readback can tell "concatenation
+        // preserving each side's own order" apart from "something reorders within a side too."
+        var leftSrcMeta = AddOleDbComponent(pipe, "OLE DB Source Left", "Microsoft.OLEDBSource", sqlCm,
+            accessMode: 2, openRowset: null, sqlCommand: "SELECT ID, Name FROM dbo.SyntheticMergeProbeLeft ORDER BY ID DESC");
+        ResolveOleDbMetadata(leftSrcMeta, isDestination: false);
+
+        var rightSrcMeta = AddOleDbComponent(pipe, "OLE DB Source Right", "Microsoft.OLEDBSource", sqlCm,
+            accessMode: 2, openRowset: null, sqlCommand: "SELECT ID, Name AS Label FROM dbo.SyntheticMergeProbeRight");
+        ResolveOleDbMetadata(rightSrcMeta, isDestination: false);
+
+        var unionMeta = pipe.ComponentMetaDataCollection.New();
+        unionMeta.ComponentClassID = "Microsoft.UnionAll";
+        var unionInst = unionMeta.Instantiate();
+        unionInst.ProvideComponentProperties(); // resets Name -- see AddOleDbComponent's own comment
+        unionMeta.Name = "UNION_Rename";
+
+        // Second input created BEFORE any path is attached -- see
+        // BuildConditionalSplitRemergeFixture's own doc comment for why (InsertInput throws
+        // 0xC020800E unconditionally for this component; InputCollection.New() is the only
+        // recipe that works, and only while still in the just-constructed state). Both real
+        // inputs' own IDs captured up front and re-fetched via GetObjectByID below -- COM RCWs
+        // are not guaranteed stable across a ReinitializeMetaData() call (same lesson
+        // BuildConditionalSplitRemergeFixture already learned the hard way).
+        //
+        // <b>A real, previously-undocumented object-model fact, confirmed empirically:</b>
+        // attaching a path to an input (AttachPathAndPropagateNotifications) makes UnionAll
+        // auto-provision a FRESH spare input the instant that happens -- the exact same
+        // "auto-provisions a spare the instant a path attaches" behavior CLAUDE.md's Multicast
+        // section already documents for THAT component's OUTPUT side, confirmed here for
+        // UnionAll's INPUT side instead. ReinitializeMetaData() resolves the two REAL inputs
+        // (both end up with real columns) but leaves exactly one dangling, zero-column spare
+        // input behind. Unlike Multicast's own dangling spare OUTPUT (harmless -- an output
+        // simply never fires), a dangling spare INPUT with zero columns fails dtexec's own XML
+        // LOAD validation outright ("Error setting input object during XML load") -- so, unlike
+        // Multicast, it must be explicitly removed via RemoveObjectByID before saving, not just
+        // skipped downstream in codegen.
+        var unionFirstInputId = unionMeta.InputCollection[0].ID;
+        var leftOutput = leftSrcMeta.OutputCollection.Cast<IDTSOutput100>().Single(o => !o.IsErrorOut);
+        var rightOutput = rightSrcMeta.OutputCollection.Cast<IDTSOutput100>().Single(o => !o.IsErrorOut);
+
+        // Resolved INCREMENTALLY -- attach + resolve the first input alone, THEN create the
+        // second input, attach + resolve again -- rather than creating both inputs and
+        // attaching both paths before any ReinitializeMetaData() call (which left one dangling,
+        // zero-column spare input behind; explicit RemoveObjectByID cleanup of that spare still
+        // left the two REAL inputs in a shape dtexec's own XML loader rejected outright, so the
+        // spare wasn't the true cause after all).
+        AttachPath(pipe, leftOutput, unionMeta.InputCollection.GetObjectByID(unionFirstInputId));
+        unionInst.AcquireConnections(null);
+        unionInst.ReinitializeMetaData();
+        unionInst.ReleaseConnections();
+
+        var unionSecondInputId = unionMeta.InputCollection.New().ID;
+        AttachPath(pipe, rightOutput, unionMeta.InputCollection.GetObjectByID(unionSecondInputId));
+        unionInst.AcquireConnections(null);
+        unionInst.ReinitializeMetaData();
+        unionInst.ReleaseConnections();
+
+        foreach (var dangling in unionMeta.InputCollection.Cast<IDTSInput100>()
+                     .Where(i => i.ID != unionFirstInputId && i.ID != unionSecondInputId)
+                     .ToList())
+        {
+            unionMeta.InputCollection.RemoveObjectByID(dangling.ID);
+        }
+
+        // InputColumnCollection stays empty until each input's own virtual columns are marked
+        // used -- same rule as every other UnionAll/Merge/Sort input in this file.
+        var unionFirstInput = unionMeta.InputCollection.GetObjectByID(unionFirstInputId);
+        MarkInputColumnsUsed(unionInst, unionFirstInput, "ID", "Name");
+
+        var unionSecondInput = unionMeta.InputCollection.GetObjectByID(unionSecondInputId);
+        MarkInputColumnsUsed(unionInst, unionSecondInput, "ID", "Label");
+
+        // The second input's own columns are NOT auto-mapped -- same rule as every other
+        // UnionAll/Merge second input in this file.
+        var unionOutput = unionMeta.OutputCollection[0];
+        foreach (IDTSInputColumn100 inCol in unionSecondInput.InputColumnCollection)
+        {
+            var matchingOutputCol = unionOutput.OutputColumnCollection.Cast<IDTSOutputColumn100>()
+                .FirstOrDefault(oc => oc.Name == (inCol.Name == "Label" ? "Name" : inCol.Name))
+                ?? throw new InvalidOperationException($"fixture build error: UnionAll has no output column named '{inCol.Name}' to map the second input's own column onto.");
+            unionInst.SetInputColumnProperty(unionSecondInput.ID, inCol.ID, "OutputColumnLineageID", matchingOutputCol.LineageID);
+        }
+
+        var destMeta = pipe.ComponentMetaDataCollection.New();
+        destMeta.ComponentClassID = "Microsoft.FlatFileDestination";
+        var destInst = destMeta.Instantiate();
+        destInst.ProvideComponentProperties();
+        destMeta.Name = "Flat File Destination";
+        destInst.SetComponentProperty("Overwrite", true);
+
+        var destConn = destMeta.RuntimeConnectionCollection[0];
+        destConn.ConnectionManagerID = ffCm.ID;
+        destConn.ConnectionManager = DtsConvert.GetExtendedInterface(ffCm);
+
+        AttachPath(pipe, unionOutput, destMeta.InputCollection[0]);
+        ResolveOleDbMetadata(destMeta, isDestination: true);
+
+        pkg.SaveToXML(out var xml, null);
+        File.WriteAllText(outputPath, xml, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        Console.WriteLine($"wrote {outputPath}");
+        return 0;
+    }
+
     private static int BuildUnionTwoSourcesFixture(string outputPath)
     {
         var outDir = Path.Combine(TestFixturesDir(), "synthetic-union-two-sources-output");
@@ -7088,6 +7297,130 @@ internal static class Program
         return 0;
     }
 
+
+    /// <summary>
+    /// OLE DB Source -> Multicast A -> { Output 1 -> Multicast B -> { dest B1, dead-end RowCount
+    /// (User::CountDead) }, Output 2 -> RowCount (User::CountMid) -> dest B2 }, then a Script Task reading
+    /// both variables. Exercises a chained Multicast (flattened), a mid-chain Row Count and a dead-end
+    /// Row Count, all of which must WRITE their variable. Backing tables:
+    /// synthetic-multicast-chain-count-tables.sql.
+    /// </summary>
+    private static int BuildMulticastChainCountFixture(string outputPath)
+    {
+        var pkg = new RtPackage { Name = "SyntheticMulticastChainCount" };
+        pkg.ProtectionLevel = Microsoft.SqlServer.Dts.Runtime.DTSProtectionLevel.DontSaveSensitive;
+        var countDead = pkg.Variables.Add("CountDead", false, "User", 0);
+        var countMid = pkg.Variables.Add("CountMid", false, "User", 0);
+
+        var sqlCm = pkg.Connections.Add("OLEDB");
+        sqlCm.Name = "CM_Sql";
+        sqlCm.ConnectionString = SqlConnectionString;
+
+        var dftHost = (RtTaskHost)pkg.Executables.Add("Microsoft.Pipeline");
+        dftHost.Name = "DFT_ChainCount";
+        var pipe = (MainPipe)dftHost.InnerObject;
+
+        var srcMeta = AddOleDbComponent(pipe, "OLE DB Source", "Microsoft.OLEDBSource", sqlCm,
+            accessMode: 2, openRowset: null, sqlCommand: "SELECT ID, Name FROM dbo.SyntheticMulticastChainCountInput");
+        ResolveOleDbMetadata(srcMeta, isDestination: false);
+
+        IDTSComponentMetaData100 NewMulticast(string name, IDTSOutput100 from)
+        {
+            var meta = pipe.ComponentMetaDataCollection.New();
+            meta.ComponentClassID = "Microsoft.Multicast";
+            var inst = meta.Instantiate();
+            inst.ProvideComponentProperties();
+            meta.Name = name;
+            AttachPath(pipe, from, meta.InputCollection[0]);
+            inst.AcquireConnections(null);
+            inst.ReinitializeMetaData();
+            inst.ReleaseConnections();
+            return meta;
+        }
+
+        var srcOutput = srcMeta.OutputCollection.Cast<IDTSOutput100>().First(o => !o.IsErrorOut);
+        var mcA = NewMulticast("Multicast A", srcOutput);
+        var aFirst = mcA.OutputCollection.Cast<IDTSOutput100>().Single();
+        var mcB = NewMulticast("Multicast B", aFirst);
+        var aSecond = mcA.OutputCollection.Cast<IDTSOutput100>().Single(o => o.ID != aFirst.ID);
+
+        var bFirst = mcB.OutputCollection.Cast<IDTSOutput100>().Single();
+        var b1 = AddOleDbComponent(pipe, "OLE DB Destination B1", "Microsoft.OLEDBDestination", sqlCm,
+            accessMode: 3, openRowset: "[dbo].[SyntheticMulticastChainCountB1]");
+        AttachPath(pipe, bFirst, b1.InputCollection[0]);
+        ResolveOleDbMetadata(b1, isDestination: true);
+        var bSecond = mcB.OutputCollection.Cast<IDTSOutput100>().Single(o => o.ID != bFirst.ID);
+
+        IDTSComponentMetaData100 NewRowCount(string name, string variable, IDTSOutput100 from)
+        {
+            var rc = pipe.ComponentMetaDataCollection.New();
+            rc.ComponentClassID = "Microsoft.RowCount";
+            var inst = rc.Instantiate();
+            inst.ProvideComponentProperties();
+            rc.Name = name;
+            inst.SetComponentProperty("VariableName", variable);
+            AttachPath(pipe, from, rc.InputCollection[0]);
+            inst.AcquireConnections(null);
+            inst.ReinitializeMetaData();
+            inst.ReleaseConnections();
+            return rc;
+        }
+
+        NewRowCount("RC_Dead", "User::CountDead", bSecond);
+        var rcMid = NewRowCount("RC_Mid", "User::CountMid", aSecond);
+
+        var b2 = AddOleDbComponent(pipe, "OLE DB Destination B2", "Microsoft.OLEDBDestination", sqlCm,
+            accessMode: 3, openRowset: "[dbo].[SyntheticMulticastChainCountB2]");
+        AttachPath(pipe, rcMid.OutputCollection[0], b2.InputCollection[0]);
+        ResolveOleDbMetadata(b2, isDestination: true);
+
+        var logTask = AddScriptTask(pkg, "SCR_LogCounts", readOnlyVariables: $"{countDead.QualifiedName},{countMid.QualifiedName}");
+        pkg.PrecedenceConstraints.Add(dftHost, (Executable)logTask);
+
+        pkg.SaveToXML(out var xml, null);
+        File.WriteAllText(outputPath, xml, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        Console.WriteLine($"wrote {outputPath}");
+        return 0;
+    }
+
+
+
+    /// <summary>OLE DB Source -> Row Count (User::SrcCount), nothing else -- a sink-less count-only flow,
+    /// then a Script Task reading the variable. Reuses the synthetic-multicast-chain-count tables
+    /// (Input rows are counted; the fill logs the count into the Log table's CountDead column).</summary>
+    private static int BuildSourceRowCountFixture(string outputPath)
+    {
+        var pkg = new RtPackage { Name = "SyntheticSourceRowCount" };
+        pkg.ProtectionLevel = Microsoft.SqlServer.Dts.Runtime.DTSProtectionLevel.DontSaveSensitive;
+        var srcCount = pkg.Variables.Add("SrcCount", false, "User", 0);
+        var sqlCm = pkg.Connections.Add("OLEDB");
+        sqlCm.Name = "CM_Sql";
+        sqlCm.ConnectionString = SqlConnectionString;
+        var dftHost = (RtTaskHost)pkg.Executables.Add("Microsoft.Pipeline");
+        dftHost.Name = "DFT_CountOnly";
+        var pipe = (MainPipe)dftHost.InnerObject;
+        var srcMeta = AddOleDbComponent(pipe, "OLE DB Source", "Microsoft.OLEDBSource", sqlCm,
+            accessMode: 2, openRowset: null, sqlCommand: "SELECT ID, Name FROM dbo.SyntheticMulticastChainCountInput");
+        ResolveOleDbMetadata(srcMeta, isDestination: false);
+        var srcOutput = srcMeta.OutputCollection.Cast<IDTSOutput100>().First(o => !o.IsErrorOut);
+        var rc = pipe.ComponentMetaDataCollection.New();
+        rc.ComponentClassID = "Microsoft.RowCount";
+        var inst = rc.Instantiate();
+        inst.ProvideComponentProperties();
+        rc.Name = "RC_Src";
+        inst.SetComponentProperty("VariableName", "User::SrcCount");
+        AttachPath(pipe, srcOutput, rc.InputCollection[0]);
+        inst.AcquireConnections(null);
+        inst.ReinitializeMetaData();
+        inst.ReleaseConnections();
+        var logTask = AddScriptTask(pkg, "SCR_LogCount", readOnlyVariables: srcCount.QualifiedName);
+        pkg.PrecedenceConstraints.Add(dftHost, (Executable)logTask);
+        pkg.SaveToXML(out var xml, null);
+        File.WriteAllText(outputPath, xml, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        Console.WriteLine($"wrote {outputPath}");
+        return 0;
+    }
+
     private static int BuildMulticastFixture(string outputPath)
     {
         var pkg = new RtPackage { Name = "SyntheticMulticast" };
@@ -7328,6 +7661,53 @@ internal static class Program
     /// <c>tests/Ssis.Extract.Tests/Fixtures/synthetic-lookup-single-tables.sql</c>
     /// already created on <c>.\SQLFORPOC_2022</c>/<c>SsisPoC</c>.
     /// </summary>
+    private static int BuildDataConversionDateFixture(string outputPath)
+    {
+        var pkg = new RtPackage { Name = "SyntheticDataConversionDate" };
+        pkg.ProtectionLevel = Microsoft.SqlServer.Dts.Runtime.DTSProtectionLevel.DontSaveSensitive;
+
+        var sqlCm = pkg.Connections.Add("OLEDB");
+        sqlCm.Name = "CM_Sql";
+        sqlCm.ConnectionString = SqlConnectionString;
+
+        var dftHost = (RtTaskHost)pkg.Executables.Add("Microsoft.Pipeline");
+        dftHost.Name = "DFT_Coerce";
+        var pipe = (MainPipe)dftHost.InnerObject;
+
+        var srcMeta = AddOleDbComponent(pipe, "OLE DB Source", "Microsoft.OLEDBSource", sqlCm,
+            accessMode: 2, openRowset: null, sqlCommand: "SELECT ID, DateText FROM dbo.SyntheticDataConversionDateInput");
+        ResolveOleDbMetadata(srcMeta, isDestination: false);
+
+        var srcOutput = srcMeta.OutputCollection.Cast<IDTSOutput100>().First(o => !o.IsErrorOut);
+
+        var dconvMeta = pipe.ComponentMetaDataCollection.New();
+        dconvMeta.ComponentClassID = "Microsoft.DataConvert";
+        var dconvInst = dconvMeta.Instantiate();
+        dconvInst.ProvideComponentProperties(); // resets Name -- must set Name after this, see AddOleDbComponent's comment
+        dconvMeta.Name = "DCONV_Date";
+
+        AttachPath(pipe, srcOutput, dconvMeta.InputCollection[0]);
+        dconvInst.AcquireConnections(null);
+        dconvInst.ReinitializeMetaData();
+        dconvInst.ReleaseConnections();
+
+        var dconvInput = dconvMeta.InputCollection[0];
+        var dconvVirtualInput = dconvInput.GetVirtualInput();
+        var dconvOutput = dconvMeta.OutputCollection[0];
+
+        AddConvertedColumn(dconvMeta, dconvInst, dconvInput, dconvVirtualInput, dconvOutput, 0, "DateText", "Val_d", DataType.DT_DATE, 0, 0, 0, 0);
+
+        var destMeta = AddOleDbComponent(pipe, "OLE DB Destination", "Microsoft.OLEDBDestination", sqlCm,
+            accessMode: 3, openRowset: "[dbo].[SyntheticDataConversionDateTarget]");
+        AttachPath(pipe, dconvOutput, destMeta.InputCollection[0]);
+        ResolveOleDbMetadata(destMeta, isDestination: true);
+
+        pkg.SaveToXML(out var xml, null);
+        File.WriteAllText(outputPath, xml, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        Console.WriteLine($"wrote {outputPath}");
+        return 0;
+    }
+
     private static int BuildDataConversionTypes2Fixture(string outputPath)
     {
         var pkg = new RtPackage { Name = "SyntheticDataConversionTypes2" };

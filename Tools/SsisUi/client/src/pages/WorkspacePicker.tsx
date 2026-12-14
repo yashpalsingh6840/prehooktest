@@ -16,6 +16,7 @@ import ErrorState from "../components/ErrorState";
 import EmptyState from "../components/EmptyState";
 import { formatDateTime } from "../utils/formatDateTime";
 import NavIcon from "../components/NavIcon";
+import Select from "../components/Select";
 
 const emptyForm: WorkspaceInput = {
   name: "",
@@ -408,7 +409,7 @@ export default function WorkspacePicker() {
 
               <label className={labelCls}>
                 Framework
-                <select
+                <Select
                   className={inputCls}
                   value={form.framework}
                   onChange={(e) =>
@@ -420,7 +421,7 @@ export default function WorkspacePicker() {
                 >
                   <option value="net8.0">net8.0</option>
                   <option value="net10.0">net10.0</option>
-                </select>
+                </Select>
               </label>
 
               {formError && <ErrorState error={formError} />}

@@ -27,6 +27,7 @@ import LoadingState from "./LoadingState";
 import { invocationFor, type Assistant } from "./AiPromptModal";
 import { formatDateTime } from "../utils/formatDateTime";
 import AdvisoryRunsTab from "./AdvisoryRunsTab";
+import Select from "./Select";
 
 /** localStorage key for the package the popup is scoped to, per workspace. */
 function scopeStorageKey(workspaceId: string): string {
@@ -482,7 +483,7 @@ function PackageSelector({
       <label htmlFor="advisory-package" className="text-xs font-semibold text-gray-600">
         Package
       </label>
-      <select
+      <Select
         id="advisory-package"
         value={scope ?? ""}
         onChange={(e) => onChange(e.target.value || null)}
@@ -496,7 +497,7 @@ function PackageSelector({
             }`}
           </option>
         ))}
-      </select>
+      </Select>
     </div>
   );
 }

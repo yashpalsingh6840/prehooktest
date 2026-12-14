@@ -6,6 +6,7 @@ import SampleDataBrowser from "./SampleDataBrowser";
 import LoadingState from "../components/LoadingState";
 import ErrorState from "../components/ErrorState";
 import EmptyState from "../components/EmptyState";
+import Select from "../components/Select";
 
 /** A standalone "pick a package, see its sample data" page -- the same view
  * as Walkthrough's own Sample Data tab (/walkthrough/:pkg/sampledata), just
@@ -54,7 +55,7 @@ export default function SampleDataPage({ workspace }: { workspace: Workspace }) 
         <label htmlFor="sampledata-package" className="text-sm font-medium text-gray-700">
           Package
         </label>
-        <select
+        <Select
           id="sampledata-package"
           value={active}
           onChange={(e) =>
@@ -67,7 +68,7 @@ export default function SampleDataPage({ workspace }: { workspace: Workspace }) 
               {p}
             </option>
           ))}
-        </select>
+        </Select>
       </div>
 
       <SampleDataBrowser workspace={workspace} packageName={active} />

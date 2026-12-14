@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 using Microsoft.SqlServer.Dts.Runtime;
 
@@ -50,13 +51,18 @@ internal static class Program
     private const string Unset = "<<UNSET>>";
     private static int _counter;
 
-    private static int Main()
+    private static int Main(string[] args)
     {
         Console.OutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
         var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = false };
 
         stdout.WriteLine("# expression\toutcome\tvalue");
-        foreach (var expr in Cases)
+        // "--probe <file>": evaluate one expression per line from a file instead of the checked-in corpus,
+        // so a new feature can be measured without re-baselining ssis-expression-oracle.tsv.
+        var cases = args.Length == 2 && args[0] == "--probe"
+            ? File.ReadAllLines(args[1]).Where(l => l.Length > 0 && !l.StartsWith("#")).ToArray()
+            : Cases;
+        foreach (var expr in cases)
         {
             var (outcome, value) = Classify(expr);
             stdout.WriteLine($"{Escape(expr)}\t{outcome}\t{Escape(value ?? "")}");

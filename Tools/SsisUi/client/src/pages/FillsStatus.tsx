@@ -8,6 +8,7 @@ import EmptyState from "../components/EmptyState";
 import PageInfo from "../components/PageInfo";
 import ApplyFillsModal from "../components/ApplyFillsModal";
 import OutputFilesPanel from "../components/OutputFilesPanel";
+import Select from "../components/Select";
 
 const STATUS_COLORS: Record<FillStatus, BadgeColor> = {
   Applied: "green",
@@ -67,7 +68,7 @@ export default function FillsStatus({ workspace }: { workspace: Workspace }) {
       {packages.length > 0 && (
         <label className="flex items-center gap-1.5 text-sm text-gray-600">
           Package
-          <select
+          <Select
             value={pkg}
             onChange={(e) => setPkg(e.target.value)}
             className="rounded border border-gray-300 bg-white px-2 py-1 text-sm shadow-sm focus:border-blue-500 focus:outline-none"
@@ -78,7 +79,7 @@ export default function FillsStatus({ workspace }: { workspace: Workspace }) {
                 {p}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
       )}
       <button

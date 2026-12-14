@@ -11,6 +11,9 @@ public interface ILoadTask
 /// <summary>Run identity shared by every step in one package execution.</summary>
 public sealed record LoadContext(Guid RunId, DateTime StartedAtUtc, string PackageName, DateTime StartedAtLocal)
 {
+    /// <summary>The package's variable bag; steps copy it onto each <see cref="RowContext"/>.</summary>
+    public PackageVariables? Variables { get; init; }
+
     /// <summary>X4 (D9): three-argument form for construction sites that predate the local stamp;
     /// <see cref="StartedAtLocal"/> equals <see cref="StartedAtUtc"/> there.</summary>
     public LoadContext(Guid RunId, DateTime StartedAtUtc, string PackageName) : this(RunId, StartedAtUtc, PackageName, StartedAtUtc) { }

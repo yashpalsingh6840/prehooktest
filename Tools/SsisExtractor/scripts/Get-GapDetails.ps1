@@ -114,6 +114,7 @@ foreach ($path in $Package) {
     foreach ($c in $comps | Where-Object { $_.GetAttribute('componentClassID') -eq 'Microsoft.DerivedColumn' }) {
         foreach ($oc in $c.SelectNodes('.//*[local-name()="outputColumn"]')) {
             $fe = Prop $oc 'FriendlyExpression'
+            if (-not $fe) { $fe = Prop $oc 'Expression' }   # some outputs carry only the lineage-form Expression
             if ($fe) { Emit ("DERIVED '{0}'.{1} [{2}]: {3}" -f $c.GetAttribute('name'), $oc.GetAttribute('name'), $oc.GetAttribute('dataType'), (Cut $fe)) }
         }
     }
@@ -125,7 +126,11 @@ foreach ($path in $Package) {
     # 6. Script Components and Data Conversion targets
     foreach ($c in $comps | Where-Object { $_.GetAttribute('componentClassID') -eq 'Microsoft.ManagedComponentHost' }) {
         $outCols = @($c.SelectNodes('.//*[local-name()="output"][not(@isErrorOut="true")]/*[local-name()="outputColumns"]/*[local-name()="outputColumn"]') | ForEach-Object { $_.GetAttribute('name') })
-        Emit ("SCRIPT COMPONENT '{0}': adds {1} output column(s){2}" -f $c.GetAttribute('name'), $outCols.Count, $(if ($outCols.Count) { ': ' + ($outCols -join ',') } else { '' }))
+        # ManagedComponentHost also hosts ADO NET Source/Destination: show the type name and the non-empty settings
+        $utn = Prop $c 'UserComponentTypeName'
+        $set = @($c.SelectNodes('./*[local-name()="properties"]/*[local-name()="property"]') | Where-Object { $_.GetAttribute('name') -notin 'SourceCode','BinaryCode','UserComponentTypeName' -and $_.InnerText.Trim() } | ForEach-Object { "$($_.GetAttribute('name'))=$(Cut $_.InnerText 80)" })
+        Emit ("MANAGED COMPONENT '{0}' [{1}]: adds {2} output column(s){3}" -f $c.GetAttribute('name'), $utn, $outCols.Count, $(if ($outCols.Count -and $outCols.Count -le 12) { ': ' + ($outCols -join ',') } else { '' }))
+        if ($set.Count -and $utn -notmatch 'ScriptComponentHost') { Emit ("    settings: " + ($set -join '; ')) }
     }
     foreach ($c in $comps | Where-Object { $_.GetAttribute('componentClassID') -eq 'Microsoft.DataConvert' }) {
         $t = @($c.SelectNodes('.//*[local-name()="outputColumn"]') | ForEach-Object { "$($_.GetAttribute('name')):$($_.GetAttribute('dataType'))" })

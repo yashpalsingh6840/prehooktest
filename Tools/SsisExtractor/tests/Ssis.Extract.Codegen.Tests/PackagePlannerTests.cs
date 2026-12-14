@@ -1045,7 +1045,8 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
-        Assert.Contains(plan.Gaps, g => !g.IsBlocking && g.Reason.Contains("Multicast 'MCAST_Matched' output 'Multicast Output 2'") && g.Reason.Contains("User::MatchedRows"));
+        // The discarded RowCount branch now carries its variable so the generated code can write it.
+        Assert.Contains(plan.Flows.Single().Multicast!.Branches, b => b.Discarded && b.RowCountVariables!.Contains("User::MatchedRows"));
         Assert.DoesNotContain(plan.Gaps, g => g.IsBlocking);
 
         var flow = Assert.Single(plan.Flows);
@@ -1074,7 +1075,7 @@ public class PackagePlannerTests
 
         var plan = PackagePlanner.Plan(package);
 
-        Assert.Contains(plan.Gaps, g => !g.IsBlocking && g.Reason.Contains("User::RowsSeen"));
+        Assert.Contains(plan.Flows.Single().Multicast!.Branches, b => b.Discarded && b.RowCountVariables!.Contains("User::RowsSeen"));
         Assert.DoesNotContain(plan.Gaps, g => g.IsBlocking);
 
         var flow = Assert.Single(plan.Flows);
@@ -1276,6 +1277,20 @@ public class PackagePlannerTests
         var gap = Assert.Single(plan.Gaps);
         Assert.Contains("2 sort key(s)", gap.Reason);
         Assert.Contains("only exactly one (ascending) is supported", gap.Reason);
+        Assert.Empty(plan.Flows);
+    }
+
+    [Fact]
+    public void Plan_ReportsAGap_WhenAStandaloneSortEliminatesDuplicates()
+    {
+        // Only ordering is reproduced; silently keeping duplicates SSIS removes would be wrong.
+        var package = StandaloneSortPackage(distinct: true);
+
+        var plan = PackagePlanner.Plan(package);
+
+        var gap = Assert.Single(plan.Gaps);
+        Assert.True(gap.IsBlocking);
+        Assert.Contains("EliminateDuplicates=true", gap.Reason);
         Assert.Empty(plan.Flows);
     }
 
@@ -1698,7 +1713,7 @@ public class PackagePlannerTests
     /// graph (that richness is PackageGenerator's concern, exercised separately via the real
     /// fixture in Plan_ResolvesAStandaloneSort_... above).</summary>
     private static PackageSpec StandaloneSortPackage(
-        IReadOnlyList<SortKeySpec>? sortKeys = null, bool secondSort = false, bool sortConnectsToDestination = true)
+        IReadOnlyList<SortKeySpec>? sortKeys = null, bool secondSort = false, bool sortConnectsToDestination = true, bool distinct = false)
     {
         var source = new PipelineComponentSpec
         {
@@ -1716,6 +1731,7 @@ public class PackagePlannerTests
             Inputs = [new PipelineInputSpec { RefId = $"{refId}.Input", Name = "Input", Columns = [new PipelineInputColumnSpec { RefId = $"{refId}.Input.Columns[ID]", CachedName = "ID", LineageId = inLineageId }] }],
             Outputs = [new PipelineOutputSpec { RefId = $"{refId}.Output", Name = "Output", Columns = [new PipelineOutputColumnSpec { RefId = $"{refId}.Output.Columns[ID]", Name = "ID", DataType = "i4", LineageId = outLineageId }] }],
             Sort = new SortPayload { Keys = keys.ToList() },
+            Properties = distinct ? [new PipelinePropertySpec { Name = "EliminateDuplicates", Value = "true" }] : [],
         };
 
         var sort = BuildSort("SORT", "SORT_ById", sortKeys ?? [new SortKeySpec { ColumnName = "ID", Position = 1 }], "LIN_ID", "LIN_SORT_ID");

@@ -11,6 +11,9 @@ public enum TokenKind
     Identifier,
     /// <summary>An <c>@[Namespace::Name]</c> reference -- <see cref="Token.Text"/> holds the inside text, e.g. "User::X".</summary>
     AtReference,
+    /// <summary>A bracketed column name, <c>[Column 0]</c> or the qualified form <c>[Component].Column</c> /
+    /// <c>[Component].[Column]</c> -- <see cref="Token.Text"/> holds the column part, <see cref="Token.Qualifier"/> the component.</summary>
+    BracketIdentifier,
     Plus, Minus, Star, Slash, Percent,
     Eq, NotEq, Lt, Gt, Le, Ge,
     AndAnd, OrOr, Not,
@@ -19,7 +22,7 @@ public enum TokenKind
     Eof,
 }
 
-public readonly record struct Token(TokenKind Kind, string Text, int Position);
+public readonly record struct Token(TokenKind Kind, string Text, int Position, string? Qualifier = null);
 
 /// <summary>
 /// Tokenizes an SSIS expression. Covers the syntax the extractor's <c>ExpressionHarvester</c>
@@ -57,6 +60,7 @@ public sealed class Lexer(string source)
         if (c == '"') return LexString();
         if (char.IsDigit(c)) return LexNumber();
         if (c == '@' && Peek(1) == '[') return LexAtReference();
+        if (c == '[') return LexBracketIdentifier();
         if (char.IsLetter(c) || c == '_') return LexIdentifier();
 
         // Two-character operators must be checked before their one-character prefix.
@@ -160,6 +164,39 @@ public sealed class Lexer(string source)
         var text = _s[contentStart.._pos];
         _pos++; // ']'
         return new Token(TokenKind.AtReference, text, start);
+    }
+
+    private string ReadBracketed()
+    {
+        var start = _pos;
+        _pos++; // '['
+        var contentStart = _pos;
+        while (_pos < _s.Length && _s[_pos] != ']') _pos++;
+        if (_pos >= _s.Length) throw new SsisExpressionError($"unterminated [...] identifier starting at position {start}");
+        var text = _s[contentStart.._pos];
+        _pos++; // ']'
+        return text;
+    }
+
+    /// <summary>[Name] or the qualified [Component].Name / [Component].[Name]. The inside text is kept
+    /// verbatim (a trailing space inside the brackets is part of the real column name).</summary>
+    private Token LexBracketIdentifier()
+    {
+        var start = _pos;
+        var first = ReadBracketed();
+        if (Peek(0) != '.' || !(char.IsLetter(Peek(1)) || Peek(1) == '_' || Peek(1) == '['))
+            return new Token(TokenKind.BracketIdentifier, first, start);
+
+        _pos++; // '.'
+        string column;
+        if (_s[_pos] == '[') column = ReadBracketed();
+        else
+        {
+            var cs = _pos;
+            while (_pos < _s.Length && (char.IsLetterOrDigit(_s[_pos]) || _s[_pos] == '_')) _pos++;
+            column = _s[cs.._pos];
+        }
+        return new Token(TokenKind.BracketIdentifier, column, start, first);
     }
 
     private Token LexIdentifier()

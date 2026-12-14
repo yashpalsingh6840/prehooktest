@@ -10,6 +10,7 @@ import BarChart, { type BarDatum } from "../components/BarChart";
 import LoadingState from "../components/LoadingState";
 import ErrorState from "../components/ErrorState";
 import EmptyState from "../components/EmptyState";
+import Select from "../components/Select";
 
 /** `Run-Coverage.ps1`'s own table header order -- see
  * Tools/SsisExtractor/scripts/Run-Coverage.ps1. Indices below are derived
@@ -195,7 +196,7 @@ export default function CoveragePage({ workspace }: { workspace: Workspace }) {
         <label htmlFor="coverage-package" className="text-sm font-medium text-gray-700">
           Package
         </label>
-        <select
+        <Select
           id="coverage-package"
           value={selectedPackage}
           onChange={(e) => setSelectedPackage(e.target.value)}
@@ -207,7 +208,7 @@ export default function CoveragePage({ workspace }: { workspace: Workspace }) {
               {p}
             </option>
           ))}
-        </select>
+        </Select>
         {data?.available && (
           <button
             type="button"

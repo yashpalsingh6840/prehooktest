@@ -11,6 +11,7 @@ import {
 import EmptyState from "./EmptyState";
 import LoadingState from "./LoadingState";
 import ErrorState from "./ErrorState";
+import Select from "./Select";
 
 type Filter = TriageCategory | "all" | "decided";
 
@@ -103,7 +104,7 @@ export default function ValidationTriageTab({ workspace }: { workspace: Workspac
           className="bg-green-50 text-green-800"
           onClick={() => setChosen("decided")}
         />
-        <select
+        <Select
           value={pkg}
           onChange={(e) => setPkg(e.target.value)}
           className="ml-auto rounded border border-gray-300 bg-white px-2 py-1 text-sm"
@@ -115,7 +116,7 @@ export default function ValidationTriageTab({ workspace }: { workspace: Workspac
               {p}
             </option>
           ))}
-        </select>
+        </Select>
       </div>
 
       {shown.length === 0 ? (

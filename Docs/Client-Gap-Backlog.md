@@ -18,6 +18,27 @@ Several screenshots showed messages the current source no longer produces. Re-ru
   planner expands the nested split into leaf branches, new Etl.Core `RoutedBranch`, fixture
   `SyntheticMulticastSplit.dtsx`, matched real dtexec row for row.
 
+- **First batch (2026-12-13), built and verified; all uncommitted:**
+  * Expression parser/translator: bracketed `[Column 0]` and qualified `[Component].Column` names (qualifier is carried but
+    resolution is by column name); LEN, LEFT, RIGHT, REPLACE; `(DT_I4)` over integral operands; `(DT_STR/WSTR,n[,cp])` over
+    integral expressions; integer `-`; TRUE/FALSE literals in guards/conditions; pipeline types ui1/i1/ui2/ui4/ui8 now map in
+    expressions (ui1 -> I2 etc.). Unit tests in ExpressionTranslatorTests.
+  * AdoNetSupport.NormalizeTableName accepts bare `T` (schema defaults to dbo, stated assumption), `schema.T`, `[s].[T]`,
+    `"s"."T"`; 3-part names stay a gap.
+  * Row Count variable WRITES on Conditional Split / Multicast branches (mid-chain and dead-end): new Etl.Core
+    `CountingBranch`; dead-end count branches are emitted as `CountingBranch(DiscardBranch)`. Lookup-then-Aggregate composed flows
+    still do NOT reproduce a Multicast count branch (non-blocking advisory says so).
+  * Chained Multicast flattened (root Multicast chosen; inner leaves added). Fixture SyntheticMulticastChainCount.dtsx matched real
+    dtexec (B1=B2=4 rows) and the generated exe (CountDead=4, CountMid=4 read by a ported Script Task).
+  * Sink-less `Source -> Row Count` flow: new Etl.Core `DrainStep` (reuses ProgramOleDbCommandStep with DrainOnly). Fixture
+    SyntheticSourceRowCount.dtsx: dtexec success, generated exe wrote SrcCount=4.
+  * Union All column rename: an OLE DB SqlCommand side is wrapped as a derived table (`SELECT [a] AS [b] FROM (<author SQL>) AS s`);
+    author SQL stays verbatim; unwrappable SQL (ORDER BY, ';', comments, INTO, FOR XML, OPTION) stays a blocking gap. Fixture
+    SyntheticUnionRenameAlias.dtsx run through the generated exe only (the object-model Union fixtures do not load in dtexec).
+  * NOT done from the batch: item 3 legacy GUIDs (no package on this machine to verify properties; need the component
+    properties for {4ADA7EAA...} and {874F7595...}); `@[User::X]`/`@[System::X]` in a Derived Column (needs PackageVariables plumbed
+    into transforms; no package it unblocks alone); DT_STR numeric cast of a `ui1` *column reference* is covered by the integral rule.
+
 ## Open: need the real shape before building
 1. **BPSABalances: Conditional Split case 'Remove Footer value'**, "unsupported expression shape: FunctionCall".
    Translator supports only ISNULL, UPPER, TRIM, SUBSTRING, FINDSTRING, DATEDIFF, DATEADD in conditions.
@@ -232,8 +253,92 @@ Several screenshots showed messages the current source no longer produces. Re-ru
 - **CPC2N600 legacy GUIDs:** Flat File Source {D23FD76B...} (already mapped), OLE DB Destination {4ADA7EAA-136C-4215-8098-D7A7C27FC0D1} and Script Component
   {874F7595-FB5F-40FF-96AF-FBFF8250E3EF} (both unmapped). Likely the SSIS 2008 ids for OLE DB Destination / Script Component; VERIFY by the components'
   properties (OpenRowset/AccessMode for the destination, SourceCode for the script) before mapping.
+- **Wiring results (2nd Get-GapDetails run):**
+  * MODReportDaily_DI: DFT 1 = Flat File Source 'MOD Flat File' -> Script Component (adds Column 1..38; in 'Input 0' / out 'Output 0': a line-parsing
+    transform) -> 'storing the rows in staging table' = an ADO NET DESTINATION (input named 'ADO NET Destination Input', not a script: the
+    Script Component listing in the tool was just ManagedComponentHost). DFT 2 = ADO NET Source 'staging table from wbdata' -> Flat File Destination.
+    The gap "destination has no OpenRowset" is the ADO NET Destination (SQL-command/table setting unknown). STILL NEED: that component's settings
+    (TableOrViewName / SqlCommand / UseBulkInsertWhenPossible); Get-GapDetails now prints them for managed components.
+  * MODCashFlow 'GetCashFlowRowCount': Flat File Source -> Row Count (CashFlowRowCount), nothing else: a sink-less flow over a FLAT FILE (items 2/11/15
+    also cover an OLE DB source: both need "read, count, set variable").
+  * MODCashFlow 'Write practise account data to Mod' and N600CashFlow 'Write CashFlow to MOD output' (SAME shape): OLE DB Source -> Multicast;
+    output 1 -> Derived Column -> Union All (input 1); output 2 -> Aggregate (no GroupBy, row count) -> Derived Column 1 (footer line) -> Union All
+    (input 2); Union All -> Sort (EliminateDuplicates=false, by SortOrder) -> Flat File Destination. It is a header/detail/FOOTER export: detail rows
+    plus ONE aggregate-derived footer row. Footer (MODCashFlow): "**** FOOTER ****" + RIGHT("0000000000" + (DT_STR,10,1252)((DT_I4)RowCount +
+    (DT_I4)@[User::CashFlowRowCount]),10); (N600CashFlow, no variable): ... (DT_STR,10,1252)RowCount ...
+    DESIGN NOTE: a Multicast whose branches CONVERGE needs the source read ONCE and shared (a buffering tee source in Etl.Core giving one
+    IRowSource per Multicast output), then the existing Union/Aggregate/Derived-Column machinery composes over those sources. Needs: Aggregate with no
+    GroupBy (already built, emitWhenEmpty), Union All with computed branches, RIGHT, DT_STR/DT_I4 casts, variable read in an expression.
+  * N600CashFlow 'Load Client link data to DB': Flat File Source -> Conditional Split; DataLine -> Derived Column -> OLE DB Destination; HeaderLine -> Flat
+    File Destination; default output unconnected (a discard, already handled). Needs only LEN + bracketed names + the header-line Flat File Destination.
+  * SFReport: ADO NET Source (8 columns incl. ApplicationRcvd ui1) -> Derived Column (headers literal; AppReceivedString) -> Flat File Destination.
+    C1/C2 expressions still not visible (script now falls back to the lineage-form Expression); C6 = the ui1 column.
+- **3rd Get-GapDetails run (2026-12-13):**
+  * **PerformanceStaging is a TABLE; its package is CUVImport** (same package as item 20, the IsFileCurrent constraints). CUVImport: Derived Column
+    'Reformat CUVDate'.ReformattedCUVDate = `SUBSTRING(CUVDate,1,4) + "-" + SUBSTRING(CUVDate,5,2) + "-" + SUBSTRING(CUVDate,7,2)` (YYYYMMDD -> yyyy-MM-dd text),
+    then Data Conversion 'Parse incoming data types' converts: UnitTypeId:str, UnitId:str, CUVType:str, CUVValue:decimal, MktValue:decimal, NetContrib:decimal,
+    MktValueChg:decimal, LineNumber:i4, CUVDate:date. Three error-detail Derived Column sets feed [dbo].[ErrorDetail] (Data Conversion ERROR OUTPUT redirect) and
+    'Validate CUV value' splits on `[Parse incoming data types].CUVValue < 0`. NEW expression needs found here: (a) QUALIFIED column references
+    `[Component].Column` (also WM `[EMPLOYEE_Q2 Source].ID`), (b) variables in a Derived Column: user `@[User::AuditId]`, `@[User::JobName]` and SYSTEM
+    `@[System::StartTime]` (typed date), (c) `"|"`-joined concatenations of mixed str/decimal columns. A Script Component 'Generate Line Numbers' adds LineNumber
+    (existing script-column seam). Data Conversion error redirect + decimal scale: not yet known (decimal precision/scale of the converted columns not printed).
+  * **AccountInfoExport**: source SQL for 'Header Row' is a SINGLE LITERAL HEADER ROW, no column dependence:
+    `Select '**** HEADER ****'+'OBIS'+ space(6) + CONVERT(VARCHAR,GETDATE(),112) + substring(CONVERT(VARCHAR,GETDATE(),121),12,2) + ... + space(80)+'ALL'+space(87)+'0001' as Header`.
+    Its Union All maps column `Header` -> union output `AccountGroupData` (item 19). Same flow: Row Count 'Data Row Counter' -> User::RowCounter, READ by a property on
+    the next Data Flow Task 'Add Footer to File'; Sort 'Distinct' EliminateDuplicates=true; Script Component 'Footer Row' adds 1 column (Footer). Another header/detail/footer export.
+    The 'Header Row' SQL is run as-is; the fix for item 19 is the union-side rename, not rewriting this SQL.
+  * Input data files for PN6OPTDN / PN6BRRSP / ImportTradeCount / CUVImport are on other machines (D:\OBIS\..., G:\inputdata\..., C:\Temp\...), so no sample data lines.
+    Date text patterns are already known from the expressions; decimal text format for CUVImport (plain `1234.56` vs thousands separators/parentheses) NOT known.
+  * **MODReportDaily_DI ADO NET Destination settings**: the run used the OLD Get-GapDetails (no 'MANAGED COMPONENT' lines), so still missing; read them by hand
+    in the XML: component 'storing the rows in staging table' -> properties TableOrViewName, SqlCommand, UseBulkInsertWhenPossible.
+  * **SFReport C1/C2**: still no expression found; only `headers` ("C1|C2|...|C8" literal) and `AppReceivedString`. 'DataFlowTaskRecord.C1/.C2' are likely the
+    Flat File Destination's columns; their source expression is not among the printed ones. NEED: search the SFReport XML/package JSON for `name="C1"`.
+- **ROOT CAUSE FOUND for item 23 (MODReportDaily_DI "destination has no OpenRowset"):** the ADO NET Destination 'storing the rows in staging table' has
+  TableOrViewName = `StagingTableforMODFlatFile` (bare, unquoted, no schema), UseBulkInsertWhenPossible = true, connection manager `wbdata`.
+  AdoNetSupport.NormalizeTableName only accepts the two-part double-quoted form `"schema"."table"` and returns null for anything else, so a plain name gives
+  "no OpenRowset". CONCRETE FIX: accept every spelling of an ADO NET table name: bare `T`, `schema.T`, `[schema].[T]`, `"schema"."T"` (per-part strip of []/"),
+  defaulting the schema to dbo for a one-part name (state the dbo assumption). Applies to ADO NET Source TableOrViewName too (same helper). The flow itself is:
+  Flat File Source 'MOD Flat File' -> Script Component (parses a line into Column..Column 38) -> ADO NET Destination mapping those columns BY NAME to external
+  columns with SPACES (InternetID, Program, 'Client Type CAT', 'Single Quote Count For CAT', 'Chain Count For CAT', ...): identifier sanitization already covers the names;
+  the Script Component column seam covers the parse. No more evidence needed for this item.
+- **SFReport output connection manager (Flat File, Delimited):** columns C1..C8, delimiter `|`, ColumnNamesInFirstDataRow=True, text qualifier `<none>`
+  (TextQualified="True" per column), HeaderRowDelimiter CRLF, RowDelimiter empty (carried by the last column), C1 = DT_WSTR (130) MaximumWidth 200, C2..C8 =
+  DT_STR (129). So the destination writes a header row of C1..C8 and the Derived Column 'headers' emits the literal "C1|C2|...|C8" -- the gaps
+  'DataFlowTaskRecord.C1/.C2 unsupported expression shape: FunctionCall' come from whatever feeds C1/C2. STILL NEED: the Flat File Destination's input
+  column mapped to ExternalColumns[C1] and [C2] (its lineageId names the source column/expression).
+- **SFReport C1/C2 RESOLVED (item 12):** the Derived Column does IN-PLACE masking of two ADO NET Source columns (inputColumn usageType="readWrite", so
+  the expression lives on the input column): AccountNumber = `REPLACE(AccountNumber,LEFT(AccountNumber,6),"XXXXXX")` and ctUserID =
+  `REPLACE(ctUserID,LEFT(ctUserID,4),"XXXX")` (these are the output file columns C1/C2). Needs REPLACE and LEFT in the translator (both oracle-verified in
+  Ssis.Runtime.Expressions) and the in-place readWrite path (already supported since 2026-09). Other outputs: `headers` (literal, wstr 23) and `AppReceivedString`
+  = `((DT_STR,3,1252)ApplicationRcvd) == "0" ? "N" : "Y"` over a `ui1` column (item 13: needs ui1 mapped AND a DT_STR cast of a numeric, rendered as its decimal text).
+  FUNCTION LIST NOW EVIDENCED: LEN, RIGHT, LEFT, REPLACE (+ SUBSTRING/TRIM/UPPER/FINDSTRING already), casts DT_STR(n,1252)/DT_I4/DT_DATE.
 - **Still missing:** MODCashFlow/N600CashFlow wiring (Multicast + Aggregate topology), SFReport C1/C2 (not among the printed expressions), AccountInfoExport
   SourceSql, PerformanceStaging decimal samples, date destination SQL types.
 
 ## Not tool gaps
 - Tier-3 gaps have no fill mechanism by design. The Gaps page lists them; Apply Fills only covers fillable gaps.
+
+
+## Second batch (2026-12-14)
+
+### Built and verified
+* **`@[User::X]` / `@[System::StartTime]` in a Derived Column.** `RowContext.Variables` (set by the steps from `LoadContext.Variables`, which the
+  generated package class sets to its `packageVariables`). A Derived Column reads `ctx.Variables!.GetRequired<T>("User::X")`; `System::StartTime`
+  maps to `ctx.LoadedAtLocal`. Every referenced `User::` variable is seeded with its design-time default (planner `derivedColumnSeeds`). Starter
+  transform tests seed only the variables the transform's own expressions reference. Fixture `SyntheticDerivedVariable.dtsx`: real dtexec and the
+  generated exe both give `ACME-Alice / 101 / <start time>` for the 3 seeded rows. Other `System::` variables are still a gap.
+* **Standalone Sort with EliminateDuplicates=true** now raises a blocking gap (it used to be silently treated as a plain sort and kept duplicates).
+  A Sort over a nested Union already handled distinct and is unchanged. Real distinct support is NOT built.
+
+### DT_DATE measured (real SSIS evaluator via the oracle `--probe` mode, and real dtexec for Data Conversion). Machine culture: en-US. NOT yet built.
+* Expression `(DT_DATE)"text"` and Data Conversion to DT_DATE use the SAME parse rule. OK: `2020-01-15`, `01-15-2020`, `01/15/2020`, `2020/01/15`,
+  `2020-1-5`, `20-01-15` (= 2020-01-15), `12/31/2020`, whitespace-padded, and with a time (`2020-01-15 13:45:10`; time of day is kept).
+  `05-06-2020` = May 6 (month first, en-US). ERRORS: `20200115` (no separators), empty string, month 13, `2020-02-30`, `0000-00-00`, `abc`.
+  `0001-01-01` parses as **2001-01-01** (year 1 is read as a two-digit year); `1899-12-30` is the zero date (displays as a bare time).
+* In an EXPRESSION an unparsable value is a hard evaluation error; in a Data Conversion (IgnoreFailure) it yields NULL and the row survives
+  (13 of 13 rows landed; `20200115`, `''`, `2020-02-30`, `abc` -> NULL; NULL -> NULL) -- same convention as DT_I4/DT_R8/DT_DBTIMESTAMP.
+* DT_DATE keeps the time (a DT_DBDATE cast drops it). `(DT_WSTR)` of a DT_DATE is culture-formatted (`1/15/2020`, `1/15/2020 1:45:10 PM`).
+* **Culture risk:** the parse follows the machine locale, so `MM-dd-yyyy` vs `dd-MM-yyyy` is ambiguous when both parts are <= 12. A generated
+  parser must pin the order (the evidenced packages all use month-first or ISO). Needs a decision before building.
+* To build DT_DATE (items 14, 18, 21, 22): type in SsisType/parser/evaluator/translator, pipeline type `date` and flat-file `DT_DATE` -> DateTime,
+  Data Conversion `date` target. Probe fixture + tables: `SyntheticDataConversionDate.dtsx`, `synthetic-data-conversion-date-tables.sql`.

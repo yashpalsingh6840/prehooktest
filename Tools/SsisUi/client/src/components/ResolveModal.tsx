@@ -22,6 +22,7 @@ import ErrorState from "./ErrorState";
 import LoadingState from "./LoadingState";
 import { CopyButton, invocationFor, type Assistant } from "./AiPromptModal";
 import { readAdvisoryAssistant } from "./AdvisoryModal";
+import Select from "./Select";
 
 function scopeStorageKey(workspaceId: string): string {
   return `ssisui.resolveScope.${workspaceId}`;
@@ -303,7 +304,7 @@ export default function ResolveModal({
                 <label htmlFor="resolve-package" className="text-xs font-semibold text-gray-600">
                   Package
                 </label>
-                <select
+                <Select
                   id="resolve-package"
                   value={scope ?? ""}
                   onChange={(e) => setScope(e.target.value || null)}
@@ -320,7 +321,7 @@ export default function ResolveModal({
                       {`${p.name} - ${p.open.new} new, ${p.open.unreviewed} unreviewed, ${p.open.known} known`}
                     </option>
                   ))}
-                </select>
+                </Select>
 
               </div>
 

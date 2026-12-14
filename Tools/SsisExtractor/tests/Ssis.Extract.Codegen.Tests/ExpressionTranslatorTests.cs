@@ -16,6 +16,65 @@ public class ExpressionTranslatorTests
         refs.ToDictionary(r => r.Name, r => new ColumnReference(r.CSharpExpression, r.Type, r.IsNullable));
 
     [Fact]
+    public void Parse_AcceptsBracketedAndQualifiedColumnNames()
+    {
+        var r = Assert.IsType<Reference>(SsisExpression.Parse("[Column 0]"));
+        Assert.Equal("Column 0", r.Name);
+        Assert.Null(r.Qualifier);
+        var q = Assert.IsType<Reference>(SsisExpression.Parse("[Parse incoming data types].CUVValue"));
+        Assert.Equal("CUVValue", q.Name);
+        Assert.Equal("Parse incoming data types", q.Qualifier);
+        var q2 = Assert.IsType<Reference>(SsisExpression.Parse("[Comp].[AutoSwitch_Date ]"));
+        Assert.Equal("AutoSwitch_Date ", q2.Name);
+    }
+
+    [Fact]
+    public void TranslateCondition_TranslatesTheFooterFilter_WithBracketedNamesAndLenSubstring()
+    {
+        var ast = SsisExpression.Parse("LEN([ADP currency code]) != 0 && SUBSTRING([ADP currency code],1,12) != \"RECORDCOUNT=\"");
+        var refs = Refs(("ADP currency code", "row.ADPCurrencyCode", SsisType.WStr));
+        var ok = Assert.IsType<TranslatedOk>(ExpressionTranslator.TranslateCondition(ast, refs));
+        Assert.Equal("((SsisFn.Len(row.ADPCurrencyCode) != 0) && !string.Equals(SsisFn.Substring(row.ADPCurrencyCode, 1, 12), \"RECORDCOUNT=\", System.StringComparison.Ordinal))", ok.CSharpExpression);
+    }
+
+    [Fact]
+    public void TranslateColumn_TranslatesReplaceLeftMasking()
+    {
+        var ast = SsisExpression.Parse("REPLACE(AccountNumber,LEFT(AccountNumber,6),\"XXXXXX\")");
+        var refs = Refs(("AccountNumber", "row.AccountNumber", SsisType.WStr));
+        var ok = Assert.IsType<TranslatedOk>(ExpressionTranslator.TranslateColumn(ast, "T", "C1", refs));
+        Assert.Equal("SsisFn.Replace(row.AccountNumber, SsisFn.Left(row.AccountNumber, 6), \"XXXXXX\")", ok.CSharpExpression);
+    }
+
+    [Fact]
+    public void TranslateColumn_TranslatesTheFooterRightPadWithIntegerCasts()
+    {
+        var ast = SsisExpression.Parse("\"**** FOOTER ****\" + RIGHT(\"0000000000\" + (DT_STR,10,1252)RowCount, 10)");
+        var refs = Refs(("RowCount", "row.RowCount", SsisType.I4));
+        var ok = Assert.IsType<TranslatedOk>(ExpressionTranslator.TranslateColumn(ast, "T", "F", refs));
+        Assert.Equal("$\"**** FOOTER ****{SsisFn.Right($\"0000000000{SsisFn.Str(row.RowCount)}\", 10)}\"", ok.CSharpExpression);
+    }
+
+    [Fact]
+    public void TranslateColumn_TranslatesAStrCastOfAnIntegerSum_AndAUi1StyleColumn()
+    {
+        var ast = SsisExpression.Parse("(DT_STR,10,1252)((DT_I4)RowCount + (DT_I4)@[User::N])");
+        var refs = Refs(("RowCount", "row.RowCount", SsisType.I4), ("User::N", "variables.Get<int>(\"User::N\")", SsisType.I4));
+        var ok = Assert.IsType<TranslatedOk>(ExpressionTranslator.TranslateColumn(ast, "T", "F", refs));
+        Assert.Equal("WidthGuard.Wstr(SsisFn.Str((checked((int)(row.RowCount)) + checked((int)(variables.Get<int>(\"User::N\"))))), 10, nameof(T.F), ctx.RowNumber)", ok.CSharpExpression);
+    }
+
+    [Fact]
+    public void TranslateCondition_TranslatesBoolLiteralComparisons()
+    {
+        var refs = Refs(("User::IsFileCurrent", "v.Get<bool>(\"User::IsFileCurrent\")", SsisType.Bool));
+        var t = Assert.IsType<TranslatedOk>(ExpressionTranslator.TranslateCondition(SsisExpression.Parse("@[User::IsFileCurrent] == true"), refs));
+        Assert.Equal("(v.Get<bool>(\"User::IsFileCurrent\") == true)", t.CSharpExpression);
+        var f = Assert.IsType<TranslatedOk>(ExpressionTranslator.TranslateCondition(SsisExpression.Parse("@[User::IsFileCurrent] == FALSE"), refs));
+        Assert.Equal("(v.Get<bool>(\"User::IsFileCurrent\") == false)", f.CSharpExpression);
+    }
+
+    [Fact]
     public void TranslateColumn_ProducesTheExactHandWrittenFullNameExpression()
     {
         // (DT_WSTR,101)(FirstName + " " + LastName) -- the real DER_MergeColumns.FullName expression.
@@ -88,7 +147,7 @@ public class ExpressionTranslatorTests
         // LEN() is real SSIS syntax and the runtime evaluator supports it -- but it's outside
         // what this translator has evidence for across both real PoC packages, so it must be
         // reported, never silently mistranslated.
-        var ast = SsisExpression.Parse("LEN(FirstName)");
+        var ast = SsisExpression.Parse("TOKEN(FirstName,\",\",1)");
         var refs = Refs(("FirstName", "row.FirstName", SsisType.WStr));
 
         var result = ExpressionTranslator.TranslateColumn(ast, "Employee", "X", refs);
@@ -408,7 +467,7 @@ public class ExpressionTranslatorTests
         // (TranslateIntToStringCast), but TryResolveOperandType has no Cast case -- genuinely
         // still unresolvable on either side, unlike UPPER/TRIM/SUBSTRING/FINDSTRING above, all
         // of which now resolve via KnownFunctionReturnTypes.
-        var ast = SsisExpression.Parse("(DT_WSTR,10)A == (DT_WSTR,10)B");
+        var ast = SsisExpression.Parse("-A == -B");
         var refs = Refs(("A", "row.A", SsisType.I4), ("B", "row.B", SsisType.I4));
 
         var result = ExpressionTranslator.TranslateCondition(ast, refs);

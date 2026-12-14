@@ -118,7 +118,9 @@ public class LookupFlowTests
         var result = PackageGenerator.Generate(package, namespacePrefix: null);
 
         Assert.DoesNotContain(result.Gaps, g => g.IsBlocking);
-        Assert.Contains(result.Gaps, g => g.Reason.Contains("User::RowsSeen"));
+        // The count-only branch now WRITES the variable (CountingBranch) instead of an advisory.
+        var discardClass = result.Files.Single(f => f.RelativePath == "SyntheticMulticastDiscard.cs").Content;
+        Assert.Contains("packageVariables, \"User::RowsSeen\")", discardClass);
 
         var classFile = result.Files.Single(f => f.RelativePath == "SyntheticMulticastDiscard.cs").Content;
         // Exactly one branch wired -- the discarded one contributes no ProgramMulticastBranch,

@@ -476,7 +476,7 @@ public static class TransformTestEmitter
             foreach (var name in rowLiteralOrder)
                 f.Add($"            {name} = {(overridesById.TryGetValue(name, out var ov) ? ov : rowLiterals[name])},");
             f.Add("        };");
-            f.Add($"        var ctx = new RowContext(RowNumber: 1, LoadedAtUtc: {fixedLoadedAtUtc}, SourceName: {Literal(request.TransformClassName)});");
+            f.Add(CtxDecl(request, fixedLoadedAtUtc, Literal(request.TransformClassName)));
             f.Add("");
             f.Add($"        var result = new {request.TransformClassName}().Map(row, ctx);");
             f.Add("");
@@ -491,7 +491,7 @@ public static class TransformTestEmitter
             foreach (var name in rowLiteralOrder)
                 f.Add($"            {name} = {(overridesById.TryGetValue(name, out var ov) ? ov : rowLiterals[name])},");
             f.Add("        };");
-            f.Add($"        var ctx = new RowContext(RowNumber: 1, LoadedAtUtc: {fixedLoadedAtUtc}, SourceName: {Literal(request.TransformClassName)});");
+            f.Add(CtxDecl(request, fixedLoadedAtUtc, Literal(request.TransformClassName)));
             f.Add("");
             f.Add($"        // {comment}");
             f.Add($"        Assert.Throws<{exceptionTypeName}>(() => new {request.TransformClassName}().Map(row, ctx));");
@@ -632,7 +632,7 @@ public static class TransformTestEmitter
             lines.Add("        {");
             lines.AddRange(rowInitLines);
             lines.Add("        };");
-            lines.Add($"        var ctx = new RowContext(RowNumber: 1, LoadedAtUtc: {fixedLoadedAtUtc}, SourceName: {Literal(request.TransformClassName)});");
+            lines.Add(CtxDecl(request, fixedLoadedAtUtc, Literal(request.TransformClassName)));
             lines.Add("");
             lines.Add($"        var result = new {request.TransformClassName}().Map(row, ctx);");
             lines.Add("");
@@ -768,7 +768,7 @@ public static class TransformTestEmitter
             lines.Add("        {");
             lines.AddRange(rowInitLines);
             lines.Add("        };");
-            lines.Add($"        var ctx = new RowContext(RowNumber: 1, LoadedAtUtc: {fixedLoadedAtUtc}, SourceName: {Literal(className)});");
+            lines.Add(CtxDecl(request, fixedLoadedAtUtc, Literal(className)));
             lines.Add($"        Assert.Equal({literal}, {className}.{method}(row, ctx));");
             lines.Add("    }");
         }
@@ -1096,6 +1096,24 @@ public static class TransformTestEmitter
         }
         flexLength = remainder / plan.FlexOccurrences;
         return true;
+    }
+
+    /// <summary>The <c>var ctx = ...</c> statement(s) every generated transform test starts with. When
+    /// the package declares <c>User::</c> variables a Derived Column may read, the context also carries
+    /// a <c>PackageVariables</c> seeded with their design-time defaults, as the real package seeds them.</summary>
+    private static string CtxDecl(TransformTestRequest request, string fixedLoadedAtUtc, string sourceNameLiteral)
+    {
+        var declared = request.Holders?.PackageVariables;
+        var expressionText = string.Concat((request.DerivedColumns ?? [])
+            .SelectMany(d => d.Outputs).SelectMany(o => o.Columns)
+            .Select(c => c.FriendlyExpression ?? c.Expression ?? ""));
+        var vars = declared?.Where(kv => expressionText.Contains($"@[{kv.Key}]", StringComparison.Ordinal))
+            .ToDictionary(kv => kv.Key, kv => kv.Value);
+        var ctx = $"var ctx = new RowContext(RowNumber: 1, LoadedAtUtc: {fixedLoadedAtUtc}, SourceName: {sourceNameLiteral})";
+        if (vars is not { Count: > 0 }) return $"        {ctx};";
+        var sets = string.Concat(vars.OrderBy(kv => kv.Key, StringComparer.Ordinal)
+            .Select(kv => $"\n        variables.Set(\"{kv.Key}\", {kv.Value.CSharpLiteral});"));
+        return $"        var variables = new PackageVariables();{sets}\n        {ctx} {{ Variables = variables }};";
     }
 
     private static Dictionary<string, SsisValue> BuildLinearConcatEnv(DerivedColumnWidthCase candidate, int flexLength)

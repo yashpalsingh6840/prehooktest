@@ -160,6 +160,7 @@ public sealed class Parser
         if (Check(TokenKind.Integer)) return new IntLiteral(long.Parse(Advance().Text, CultureInfo.InvariantCulture));
         if (Check(TokenKind.Float)) return new FloatLiteral(double.Parse(Advance().Text, CultureInfo.InvariantCulture));
         if (Check(TokenKind.AtReference)) return new Reference(Advance().Text);
+        if (Check(TokenKind.BracketIdentifier)) { var bt = Advance(); return new Reference(bt.Text, bt.Qualifier); }
 
         if (Check(TokenKind.Identifier))
         {

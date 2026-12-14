@@ -1241,6 +1241,54 @@ public class PackageGeneratorTests
     }
 
     [Fact]
+    public void Generate_WiresASinkLessSourceToRowCountFlow_AsACountOnlyDrainStep()
+    {
+        // SyntheticSourceRowCount.dtsx: OLE DB Source -> Row Count (User::SrcCount), no sink. The generated
+        // exe counted 4 rows into the variable (a Script Task fill logged it), as the source holds 4.
+        var package = LoadSyntheticFixture("SyntheticSourceRowCount.dtsx");
+
+        var result = PackageGenerator.Generate(package, namespacePrefix: null);
+
+        Assert.DoesNotContain(result.Gaps, g => g.IsBlocking && !g.Reason.Contains("Script Task"));
+        var packageClass = Assert.Single(result.Files, f => f.RelativePath == "SyntheticSourceRowCount.cs").Content;
+        Assert.Contains("new DrainStep<", packageClass);
+        Assert.Contains("packageVariables, \"User::SrcCount\")", packageClass);
+    }
+
+    [Fact]
+    public void Generate_AppliesAUnionAllColumnRename_ByWrappingTheAuthorsSqlAsADerivedTable()
+    {
+        // SyntheticUnionRenameAlias.dtsx: the right side aliases Name AS Label and the Union maps Label -> Name.
+        // The generated exe wrote left rows then right rows (Label values under Name). Not dtexec-run: the
+        // object-model Union fixtures do not load in dtexec (pre-existing limitation, same as SyntheticUnionTwoSources).
+        var package = LoadSyntheticFixture("SyntheticUnionRenameAlias.dtsx");
+
+        var result = PackageGenerator.Generate(package, namespacePrefix: null);
+
+        Assert.DoesNotContain(result.Gaps, g => g.IsBlocking);
+        var packageClass = Assert.Single(result.Files, f => f.RelativePath == "SyntheticUnionRenameAlias.cs").Content;
+        Assert.Contains("SELECT [ID], [Label] AS [Name] FROM (SELECT ID, Name AS Label FROM dbo.SyntheticMergeProbeRight) AS s", packageClass);
+    }
+
+    [Fact]
+    public void Generate_FlattensAChainedMulticast_AndReproducesRowCountVariablesOnBranches()
+    {
+        // SyntheticMulticastChainCount.dtsx: Multicast A -> { Multicast B -> { dest, dead-end RowCount
+        // (CountDead) }, RowCount (CountMid) -> dest }. Real dtexec: both destinations get all 4 rows;
+        // the generated exe wrote CountDead=4, CountMid=4 into the package variables.
+        var package = LoadSyntheticFixture("SyntheticMulticastChainCount.dtsx");
+
+        var result = PackageGenerator.Generate(package, namespacePrefix: null);
+
+        Assert.DoesNotContain(result.Gaps, g => g.IsBlocking && !g.Reason.Contains("Script Task"));
+        var packageClass = Assert.Single(result.Files, f => f.RelativePath == "SyntheticMulticastChainCount.cs").Content;
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(packageClass, "new MulticastStep<").Cast<object>());
+        Assert.Contains("packageVariables, \"User::CountDead\")", packageClass);
+        Assert.Contains("packageVariables, \"User::CountMid\")", packageClass);
+        Assert.Contains("new DiscardBranch<", packageClass);
+    }
+
+    [Fact]
     public void Generate_WiresAConditionalSplitFlowWithNoPerBranchTransform_ThroughSortAndMerge()
     {
         // SyntheticSortMergeRemerge.dtsx: Conditional Split -> Sort -> Sort -> Merge -> one
@@ -2381,5 +2429,24 @@ public class PackageGeneratorTests
         var classFile = Assert.Single(result.Files, f => f.RelativePath == "SyntheticScd.cs");
         const string call = "_results.Add(await step.RunAsync(uow, _load, ct));";
         Assert.Equal(1, classFile.Content.Split(call).Length - 1);
+    }
+
+    [Fact]
+    public void Generate_ReadsPackageVariablesInADerivedColumn_ThroughRowContext()
+    {
+        // SyntheticDerivedVariable.dtsx: Tagged <- @[User::Prefix] + Name, Shifted <- ID + @[User::Offset],
+        // Started <- @[System::StartTime]. Real dtexec gave ACME-Alice / 101 and the local start time.
+        var package = LoadSyntheticFixture("SyntheticDerivedVariable.dtsx");
+
+        var result = PackageGenerator.Generate(package, namespacePrefix: null);
+
+        var all = string.Concat(result.Files.Select(f => f.Content));
+        Assert.Contains("ctx.Variables!.GetRequired<string>(\"User::Prefix\")", all);
+        Assert.Contains("(row.ID + ctx.Variables!.GetRequired<int>(\"User::Offset\"))", all);
+        Assert.Contains("=> ctx.LoadedAtLocal;", all);
+        var classFile = Assert.Single(result.Files, f => f.RelativePath == "SyntheticDerivedVariable.cs");
+        Assert.Contains("packageVariables.Set(\"User::Prefix\", \"ACME-\");", classFile.Content);
+        Assert.Contains("{ Variables = packageVariables }", classFile.Content);
+        Assert.DoesNotContain(result.Gaps, g => g.IsBlocking);
     }
 }

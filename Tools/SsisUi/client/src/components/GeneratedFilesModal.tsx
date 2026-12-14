@@ -7,6 +7,7 @@ import MarkdownView from "./MarkdownView";
 import LoadingState from "./LoadingState";
 import ErrorState from "./ErrorState";
 import EmptyState from "./EmptyState";
+import Select from "./Select";
 
 export type GeneratedFilesTab = "files" | "tests";
 
@@ -122,7 +123,7 @@ export default function GeneratedFilesModal({
           >
             ‹
           </button>
-          <select
+          <Select
             value={active ?? ""}
             onChange={(e) => select(e.target.value)}
             disabled={files.length === 0}
@@ -135,7 +136,7 @@ export default function GeneratedFilesModal({
                 {f}
               </option>
             ))}
-          </select>
+          </Select>
           <button
             type="button"
             className={stepBtn}

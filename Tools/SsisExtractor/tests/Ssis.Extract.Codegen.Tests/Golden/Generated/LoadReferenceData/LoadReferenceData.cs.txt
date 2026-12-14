@@ -51,7 +51,7 @@ internal sealed partial class LoadReferenceDataPackage(IServiceProvider services
         var tzId = Config()["Package:TimeZoneId"];
         var tz = string.IsNullOrWhiteSpace(tzId) ? TimeZoneInfo.Local : TimeZoneInfo.FindSystemTimeZoneById(tzId);
         var startedAtLocal = TimeZoneInfo.ConvertTimeFromUtc(startedAtUtc, tz);
-        _load = new LoadContext(Guid.NewGuid(), startedAtUtc, PackageName, startedAtLocal);
+        _load = new LoadContext(Guid.NewGuid(), startedAtUtc, PackageName, startedAtLocal) { Variables = packageVariables };
         var stopwatch = Stopwatch.StartNew();
         using var runScope = Logger.BeginScope("Package={Package} RunId={RunId}", PackageName, _load.RunId);
 

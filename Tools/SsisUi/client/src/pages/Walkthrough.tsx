@@ -14,6 +14,7 @@ import PageInfo from "../components/PageInfo";
 import TabNav from "../components/TabNav";
 import PackageComponents from "./PackageComponents";
 import SampleDataBrowser from "./SampleDataBrowser";
+import Select from "../components/Select";
 
 type Tab = "report" | "components" | "sampledata";
 const TAB_KEYS = new Set<string>(["report", "components", "sampledata"]);
@@ -68,7 +69,7 @@ export default function Walkthrough({ workspace }: { workspace: Workspace }) {
           <label htmlFor="walkthrough-package" className="text-sm font-medium text-gray-700">
             Package
           </label>
-          <select
+          <Select
             id="walkthrough-package"
             value={active.package}
             onChange={(e) =>
@@ -83,7 +84,7 @@ export default function Walkthrough({ workspace }: { workspace: Workspace }) {
                 {p.package}
               </option>
             ))}
-          </select>
+          </Select>
           <span className="text-xs text-gray-400">
             ({data.packages.length} package{data.packages.length === 1 ? "" : "s"})
           </span>

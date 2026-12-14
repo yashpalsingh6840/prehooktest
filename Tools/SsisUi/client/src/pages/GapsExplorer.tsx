@@ -10,6 +10,7 @@ import LoadingState from "../components/LoadingState";
 import ErrorState from "../components/ErrorState";
 import EmptyState from "../components/EmptyState";
 import PageInfo from "../components/PageInfo";
+import Select from "../components/Select";
 
 type Filter = "all" | "blocking" | "advisory";
 
@@ -367,7 +368,7 @@ function Toolbar({
         </span>
         <label className="ml-2 flex items-center gap-1.5 text-sm text-gray-600">
           Package
-          <select
+          <Select
             value={packageFilter}
             onChange={(e) => onPackageChange(e.target.value)}
             className="rounded border border-gray-300 bg-white px-2 py-1 text-sm shadow-sm focus:border-blue-500 focus:outline-none"
@@ -378,7 +379,7 @@ function Toolbar({
                 {p}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
       </div>
     </>

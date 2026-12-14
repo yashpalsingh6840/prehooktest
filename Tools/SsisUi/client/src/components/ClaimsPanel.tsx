@@ -12,6 +12,7 @@ import LoadingState from "./LoadingState";
 import ErrorState from "./ErrorState";
 import EmptyState from "./EmptyState";
 import NavIcon from "./NavIcon";
+import Select from "./Select";
 
 const STATUSES: WalkthroughStatus[] = ["NotValidated", "Validated", "Blocked"];
 
@@ -85,7 +86,7 @@ function ClaimRow({
     <tr className="border-t border-gray-100 hover:bg-gray-50">
       <td className="break-all px-3 py-2 font-mono text-xs">{claim.RuleId}</td>
       <td className="px-3 py-2">
-        <select
+        <Select
           value={status}
           onChange={(e) => setStatus(e.target.value as WalkthroughStatus)}
           className={`rounded border px-2 py-1 text-xs font-semibold ${STATUS_SELECT_CLASSES[STATUS_COLORS[status]]}`}
@@ -95,7 +96,7 @@ function ClaimRow({
               {s}
             </option>
           ))}
-        </select>
+        </Select>
       </td>
       <td className="px-3 py-2">
         <input

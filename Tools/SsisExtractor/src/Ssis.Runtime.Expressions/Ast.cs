@@ -29,9 +29,11 @@ public sealed class NullLiteral(SsisType type) : ExprNode
 }
 
 /// <summary>A bare identifier (Derived Column's FriendlyExpression form, e.g. "FirstName") or an <c>@[Namespace::Name]</c> reference -- both resolved from the caller-supplied environment, keyed by <see cref="Name"/> exactly as written.</summary>
-public sealed class Reference(string name) : ExprNode
+public sealed class Reference(string name, string? qualifier = null) : ExprNode
 {
     public string Name { get; } = name;
+    /// <summary>The component part of a qualified <c>[Component].Column</c> reference, else null.</summary>
+    public string? Qualifier { get; } = qualifier;
 }
 
 public sealed class FunctionCall(string name, List<ExprNode> args) : ExprNode

@@ -27,6 +27,10 @@ public static class SsisFnEmitter
         if (functionsUsed.Contains("Trim")) bodies.Add(TrimBody());
         if (functionsUsed.Contains("Substring")) bodies.Add(SubstringBody());
         if (functionsUsed.Contains("FindString")) bodies.Add(FindStringBody());
+        if (functionsUsed.Contains("Len")) bodies.Add(LenBody());
+        if (functionsUsed.Contains("Left")) bodies.Add(LeftBody());
+        if (functionsUsed.Contains("Right")) bodies.Add(RightBody());
+        if (functionsUsed.Contains("Replace")) bodies.Add(ReplaceBody());
         if (functionsUsed.Contains("DateDiffDays")) bodies.Add(DateDiffDaysBody());
         if (functionsUsed.Contains("Str")) bodies.Add(StrBody());
         if (functionsUsed.Contains("ToNullableI4")) bodies.Add(ToNullableI4Body());
@@ -94,6 +98,39 @@ public static class SsisFnEmitter
         "        var take = Math.Min(length, value.Length - zeroBasedStart);",
         "        return value.Substring(zeroBasedStart, take);",
         "    }",
+    ];
+
+    private static List<string> LenBody() =>
+    [
+        "    /// <summary>LEN() -- character count (oracle-verified).</summary>",
+        "    public static int Len(string value) => value.Length;",
+    ];
+
+    private static List<string> LeftBody() =>
+    [
+        "    /// <summary>LEFT(expression, count) -- a negative count is a hard error, an oversize count clamps to the string.</summary>",
+        "    public static string Left(string value, int count)",
+        "    {",
+        "        if (count < 0) throw new ArgumentOutOfRangeException(nameof(count), count, \"SSIS LEFT errors when count < 0.\");",
+        "        return value[..Math.Min(count, value.Length)];",
+        "    }",
+    ];
+
+    private static List<string> RightBody() =>
+    [
+        "    /// <summary>RIGHT(expression, count) -- a negative count is a hard error, an oversize count clamps to the string.</summary>",
+        "    public static string Right(string value, int count)",
+        "    {",
+        "        if (count < 0) throw new ArgumentOutOfRangeException(nameof(count), count, \"SSIS RIGHT errors when count < 0.\");",
+        "        return value[(value.Length - Math.Min(count, value.Length))..];",
+        "    }",
+    ];
+
+    private static List<string> ReplaceBody() =>
+    [
+        "    /// <summary>REPLACE(expression, search, replacement) -- ordinal; an empty search string returns the input unchanged.</summary>",
+        "    public static string Replace(string value, string search, string replacement) =>",
+        "        search.Length == 0 ? value : value.Replace(search, replacement, StringComparison.Ordinal);",
     ];
 
     private static List<string> TrimBody() =>

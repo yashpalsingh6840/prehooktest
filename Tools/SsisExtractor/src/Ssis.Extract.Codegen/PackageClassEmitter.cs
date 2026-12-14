@@ -253,7 +253,7 @@ public static class PackageClassEmitter
         var usesStandaloneSort = flows.Any(f => f.SortKey is not null);
         var usesMapping = flows.Count > 0 || splits.Count > 0 || multicasts.Count > 0 || scds.Count > 0 || dataFlowLoops.Count > 0 || forLoops.Count > 0
             || request.Steps.OfType<ProgramSqlStep>().Any() || request.Steps.OfType<ProgramSecondaryConnectionSqlStep>().Any()
-            || request.Steps.OfType<ProgramForEachFileLoopStep>().Any() || oleDbCommands.Count > 0;
+            || request.Steps.OfType<ProgramForEachFileLoopStep>().Any() || oleDbCommands.Any(c => !c.DrainOnly);
         var usesScriptTasks = request.Steps.Any(s => s is ProgramScriptTaskStep);
         // Phase 6.9: a direct SQL or an Excel source is no longer a disqualifier on its own -- each
         // gets its own {Method}FakeOverride seam from EmitSourceMethod below. U1 (Wave U): a composite
@@ -269,6 +269,13 @@ public static class PackageClassEmitter
         var ns = request.RootNamespace;
         var className = ClassName(request.PackageName);
         string Str(string value) => ProgramEmitter.CSharpStringLiteral(value);
+        // Wraps a branch expression in one CountingBranch per Row Count variable on its chain.
+        string WrapCounting(string rowType, string branchExpr, List<string>? variables)
+        {
+            if (variables is null) return branchExpr;
+            foreach (var v in variables) branchExpr = $"new CountingBranch<{rowType}>({branchExpr}, packageVariables, {Str(v)})";
+            return branchExpr;
+        }
 
         // Every method AND field name on the generated class shares one identifier namespace --
         // a container named the same as an infra helper (vanishingly unlikely, SSIS object names
@@ -966,7 +973,7 @@ public static class PackageClassEmitter
                         methods.Line("var errorRowNumber = 0L;");
                         methods.OpenBlock("foreach (var raw in csvSource.ErrorRows)");
                         methods.Line($"var errorRow = new {errorRoute.ErrorRowTypeName}(raw.RawRow, raw.ErrorCode, raw.ErrorColumn);");
-                        methods.Line("var errorCtx = new RowContext(++errorRowNumber, _load.StartedAtUtc, csvSource.Name, _load.StartedAtLocal);");
+                        methods.Line("var errorCtx = new RowContext(++errorRowNumber, _load.StartedAtUtc, csvSource.Name, _load.StartedAtLocal) { Variables = packageVariables };");
                         methods.Line("errorBranch.Add(errorRow, in errorCtx);");
                         methods.CloseBlock();
                         methods.Line("var errorWritten = await errorBranch.FlushAsync(uow, ct);");
@@ -1068,7 +1075,7 @@ public static class PackageClassEmitter
                         {
                             // An unconnected split output: SSIS drops these rows. Kept in the list so
                             // the router's branch index still lines up.
-                            splitBranches.Line($"new DiscardBranch<{splitStep.RowTypeName}>({Str(branch.OutputName)}){comma}");
+                            splitBranches.Line($"{WrapCounting(splitStep.RowTypeName, $"new DiscardBranch<{splitStep.RowTypeName}>({Str(branch.OutputName)})", branch.RowCountVariables)}{comma}");
                             continue;
                         }
                         // Constructed directly, not resolved by type -- two or more branches CAN
@@ -1076,11 +1083,13 @@ public static class PackageClassEmitter
                         // over the same generic transform registration if this were DI-resolved;
                         // a generated transform class never has constructor dependencies, so
                         // `new` is always safe and simpler.
-                        splitBranches.Line($"new ConditionalSplitBranch<{splitStep.RowTypeName}, {branch.EntityName}>(");
+                        var splitCountOpen = string.Concat((branch.RowCountVariables ?? []).Select(v => $"new CountingBranch<{splitStep.RowTypeName}>("));
+                        var splitCountClose = string.Concat((branch.RowCountVariables ?? []).AsEnumerable().Reverse().Select(v => $", packageVariables, {Str(v)})"));
+                        splitBranches.Line($"{splitCountOpen}new ConditionalSplitBranch<{splitStep.RowTypeName}, {branch.EntityName}>(");
                         splitBranches.Indent();
                         splitBranches.Line($"{Str(branch.OutputName)},");
                         splitBranches.Line($"new {branch.TransformClassName}(),");
-                        splitBranches.Line($"{SqlSinkExpr(branch.EntityName, branch.DestinationComponentName)}){comma}");
+                        splitBranches.Line($"{SqlSinkExpr(branch.EntityName, branch.DestinationComponentName)}){splitCountClose}{comma}");
                         splitBranches.Dedent();
                     }
                     splitBranches.Dedent();
@@ -1101,23 +1110,31 @@ public static class PackageClassEmitter
                     for (var i = 0; i < multicastStep.Branches.Count; i++)
                     {
                         var branch = multicastStep.Branches[i];
-                        var comma = i < multicastStep.Branches.Count - 1 ? "," : "";
+                        var comma = i < multicastStep.Branches.Count - 1 || multicastStep.CountOnlyBranches is { Count: > 0 } ? "," : "";
                         var sinkExpr = branch.Sink is FlatFileFlowSink ffs
                             ? FlatFileSinkText(branch.EntityName, ffs, multicastBranches.IndentColumns)
                             : SqlSinkExpr(branch.EntityName, branch.Sink.ComponentName);
                         // A leaf of a Conditional Split behind this Multicast: wrapped so it only gets
                         // the rows the split's router selects for it (RoutedBranch, Etl.Core).
                         var routed = branch.RouteIndex >= 0 && multicastStep.RouterClassName is not null;
+                        var mcCountOpen = string.Concat((branch.RowCountVariables ?? []).Select(v => $"new CountingBranch<{multicastStep.RowTypeName}>("));
+                        var mcCountClose = string.Concat((branch.RowCountVariables ?? []).AsEnumerable().Reverse().Select(v => $", packageVariables, {Str(v)})"));
                         multicastBranches.Line(routed
-                            ? $"new RoutedBranch<{multicastStep.RowTypeName}>(new ConditionalSplitBranch<{multicastStep.RowTypeName}, {branch.EntityName}>("
-                            : $"new ConditionalSplitBranch<{multicastStep.RowTypeName}, {branch.EntityName}>(");
+                            ? $"new RoutedBranch<{multicastStep.RowTypeName}>({mcCountOpen}new ConditionalSplitBranch<{multicastStep.RowTypeName}, {branch.EntityName}>("
+                            : $"{mcCountOpen}new ConditionalSplitBranch<{multicastStep.RowTypeName}, {branch.EntityName}>(");
                         multicastBranches.Indent();
                         multicastBranches.Line($"{Str(branch.OutputName)},");
                         multicastBranches.Line($"new {branch.TransformClassName}(),");
                         multicastBranches.Line(routed
-                            ? $"{sinkExpr}), new {multicastStep.RouterClassName}(), {branch.RouteIndex}){comma}"
-                            : $"{sinkExpr}){comma}");
+                            ? $"{sinkExpr}){mcCountClose}, new {multicastStep.RouterClassName}(), {branch.RouteIndex}){comma}"
+                            : $"{sinkExpr}){mcCountClose}{comma}");
                         multicastBranches.Dedent();
+                    }
+                    var countOnlyList = multicastStep.CountOnlyBranches ?? [];
+                    for (var ci = 0; ci < countOnlyList.Count; ci++)
+                    {
+                        var countOnly = countOnlyList[ci];
+                        multicastBranches.Line($"{WrapCounting(multicastStep.RowTypeName, $"new DiscardBranch<{multicastStep.RowTypeName}>({Str(countOnly.OutputName)})", countOnly.RowCountVariables)}{(ci < countOnlyList.Count - 1 ? "," : "")}");
                     }
                     multicastBranches.Dedent();
                     multicastBranches.Line("]");
@@ -1211,6 +1228,14 @@ public static class PackageClassEmitter
                 case ProgramOleDbCommandStep cmdStep:
                     var cmdSourceMethodName = EmitSourceMethod(cmdStep.RowTypeName, cmdStep.Source);
                     methods.Line($"var source = {cmdSourceMethodName}({SourceCallArgs(cmdStep.Source)});");
+                    if (cmdStep.DrainOnly)
+                    {
+                        foreach (var countVariable in cmdStep.RowCountVariableNames ?? [])
+                            methods.Line($"source = new CountingRowSource<{cmdStep.RowTypeName}>({Str(cmdStep.StepName + ".RowCount")}, source, packageVariables, {Str(countVariable)});");
+                        methods.Line($"var step = new DrainStep<{cmdStep.RowTypeName}>({Str(cmdStep.StepName)}, source, Log<DrainStep<{cmdStep.RowTypeName}>>());");
+                        methods.Line("_results.Add(await step.RunAsync(uow, _load, ct));");
+                        break;
+                    }
                     methods.Line($"var step = new OleDbCommandStep<{cmdStep.RowTypeName}>(");
                     methods.Indent();
                     methods.Line($"{Str(cmdStep.StepName)},");
@@ -1458,7 +1483,7 @@ public static class PackageClassEmitter
         run.Line("var tzId = Config()[\"Package:TimeZoneId\"];");
         run.Line("var tz = string.IsNullOrWhiteSpace(tzId) ? TimeZoneInfo.Local : TimeZoneInfo.FindSystemTimeZoneById(tzId);");
         run.Line("var startedAtLocal = TimeZoneInfo.ConvertTimeFromUtc(startedAtUtc, tz);");
-        run.Line("_load = new LoadContext(Guid.NewGuid(), startedAtUtc, PackageName, startedAtLocal);");
+        run.Line("_load = new LoadContext(Guid.NewGuid(), startedAtUtc, PackageName, startedAtLocal) { Variables = packageVariables };");
         run.Line("var stopwatch = Stopwatch.StartNew();");
         // Every log line from here to the end of RunAsync carries Package and RunId as scope
         // properties (a using declaration: the scope ends with the method, so no re-indent needed).
